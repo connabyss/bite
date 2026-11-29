@@ -1,0 +1,90 @@
+name: weekly helper
+
+# Once a week Claude Code makes ONE small, narrow improvement and opens a pull request for connabyss to review.
+# It never merges. Anti-spam rules, checked before Claude starts (so a skipped week costs nothing):
+#   - last week's helper pull request (label weekly-helper) is still open: skip this week
+#   - no ANTHROPIC_API_KEY secret: skip
+# Claude is told to stay away from every file an open pull request already changes, to follow AGENTS.md,
+# and to open nothing when it finds nothing worth a pull request (it then says why in the run log).
+# Cost cap per run: Sonnet, 40 turns, $1.50, 30 minutes.
+on:
+  schedule:
+    - cron: "23 15 * * 1"   # Mondays 15:23 UTC (10:23 AM Eastern)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-helper
+  cancel-in-progress: false
+
+jobs:
+  helper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - name: skip if last week's pull request is still open
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then echo "no ANTHROPIC_API_KEY secret: skipping"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          gh label create weekly-helper --repo "$REPO" --color c5def5 --description "Opened by the weekly helper" 2>/dev/null || true
+          open=$(gh pr list --repo "$REPO" --label weekly-helper --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then echo "last week's helper pull request is still open: skipping"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+          gh pr list --repo "$REPO" --state open --limit 100 --json number,title,files \
+            --jq '.[] | "#\(.number) \(.title): \([.files[].path] | join(", "))"' > "$RUNNER_TEMP/open_prs.txt"
+          echo "open pull requests and the files they change:"; cat "$RUNNER_TEMP/open_prs.txt"
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.go == 'true'
+        with:
+          fetch-depth: 50
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.go == 'true'
+        with:
+          python-version: "3.12"
+      - name: install the project and its test tools
+        if: steps.gate.outputs.go == 'true'
+        run: python -m pip install -e ".[test]"
+      - name: Claude makes one small improvement
+        if: steps.gate.outputs.go == 'true'
+        uses: anthropics/claude-code-action@f9fffe565bf81a7fcadb308a9d688a74e3b029f7  # v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            You are the weekly helper for ${{ github.repository }}. The owner, connabyss, is learning to code and
+            wants one small, real improvement a week, opened as a pull request he reviews. Read AGENTS.md and
+            CONTRIBUTING.md first and follow them exactly (tests, rules, pull request title style).
+
+            Open pull requests and the files they change are in ${{ runner.temp }}/open_prs.txt. Do NOT touch any
+            file listed there, and don't redo work an open pull request or open issue already covers
+            (check with `gh issue list` and `gh pr list`).
+
+            Pick ONE narrow thing, in this order of preference: a real bug you can prove with a failing test; a
+            missing test for code that has none; a doc or README claim that no longer matches the code; a small
+            clarity fix. Keep the diff small (aim under 80 changed lines). No new dependencies, no version bumps,
+            no workflow or CI changes, no reformatting, no renames.
+
+            Run the test command from AGENTS.md (TEST COMMAND: python -m pytest -n auto) and make sure it passes. A bug fix must come
+            with a test you saw fail without the fix.
+
+            If you find nothing worth a pull request, change nothing and just explain why in your final message.
+
+            Otherwise: create a branch named weekly-helper/<short-topic>, commit (message = the pull request title,
+            plus a line `Assisted-by: Claude Code`), push it, and open ONE pull request with
+            `gh pr create --base ${{ github.event.repository.default_branch }} --label weekly-helper --assignee connabyss`.
+            Fill in .github/pull_request_template.md if the repo has one. The body must end with a "Plain 3-line
+            lesson" section: three short lines teaching what the change shows about coding. Plain US English.
+          claude_args: |
+            --model sonnet
+            --max-turns 40
+            --max-budget-usd 1.50
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(git:*),Bash(gh pr create:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh issue list:*),Bash(gh issue view:*),Bash(python -m pytest:*)"
