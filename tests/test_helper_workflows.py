@@ -24,7 +24,7 @@ def test_referee_runs_trusted_code_and_cannot_run_commands():
     # it never answers itself or the other Claude workflow, and only one waits per pull request
     # only named review bots wake it, never github-actions (Bite, itself) or claude[bot]
     gate = REFEREE.split("    if: |", 1)[1].split("runs-on:", 1)[0]
-    assert gate.count('fromJSON(\'["coderabbitai[bot]","copilot-pull-request-reviewer[bot]"]\')') == 2
+    assert gate.count('fromJSON(\'["coderabbitai[bot]","copilot-pull-request-reviewer[bot]","Copilot"]\')') == 2
     assert "github-actions" not in gate and "claude[bot]" not in gate and "endsWith" not in gate
     assert "cancel-in-progress: true" in REFEREE
 
@@ -37,11 +37,20 @@ def test_weekly_helper_skips_while_its_last_pull_request_is_open():
 def test_referee_accepts_the_review_bots_that_wake_it():
     # it only ever starts from a bot's review or comment, and claude-code-action refuses bot-started runs
     # unless they are allowed (past-forever #53: "Workflow initiated by non-human actor: coderabbitai")
-    assert 'allowed_bots: "coderabbitai,copilot-pull-request-reviewer"' in REFEREE
+    # a Copilot review runs as the actor `Copilot`, which the action normalizes to `copilot`
+    assert 'allowed_bots: "coderabbitai,copilot-pull-request-reviewer,copilot"' in REFEREE
     # its job name must not clash with past-forever's test job "referee"
     assert "\n  bot-referee:\n" in REFEREE
     # its concurrency lives on the filtered job: a human's comment (skipped job) must not cancel a bot's run
     assert REFEREE.index("concurrency:") > REFEREE.index("\n  bot-referee:\n")
+
+
+def test_claude_code_action_is_pinned_to_a_commit_not_the_tag_object():
+    # f9fffe5 is the v1 tag object; GitHub resolves it, but a pin should name the commit itself (v1^{})
+    workflows = sorted(FLOWS.glob("*.yml"))
+    uses = [line.split("@", 1)[1].split()[0] for w in workflows
+            for line in w.read_text(encoding="utf-8").splitlines() if "anthropics/claude-code-action@" in line]
+    assert uses and set(uses) == {"4411a9e9b0283becf4b924f7bce360fd7756c78c"}
 
 
 def _gather(monkeypatch, tmp_path, talk):
