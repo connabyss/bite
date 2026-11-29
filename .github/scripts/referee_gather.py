@@ -44,12 +44,15 @@ def main():
     # our own comments START with their marker; a bot that merely quotes a marker still counts as a voice
     def ours(c, mark):
         return (c.get("body") or "").lstrip().startswith(mark)
+    # only a verdict github-actions posted counts as the referee's own; anyone else's copy is just a comment
+    def verdict(c):
+        return ours(c, MARK) and (c.get("user") or {}).get("login") == "github-actions[bot]"
     # the verdict records the newest bot remark it weighed (<!-- referee-seen: ... -->), so a remark that lands
     # while the verdict is being written still counts as new; older verdicts fall back to their edit time
     last_verdict = max((SEEN.search(c["body"]).group(1) if SEEN.search(c["body"]) else c["updated_at"]
-                        for c in talk if ours(c, MARK)), default="")
+                        for c in talk if verdict(c)), default="")
     # the referee never weighs itself or the auto-fixer (bot-autofix.yml), which acts on its verdict
-    talk = [c for c in talk if not ours(c, MARK) and not ours(c, AUTOFIX)]
+    talk = [c for c in talk if not verdict(c) and not ours(c, AUTOFIX)]
 
     voices, asks, newest, parts = set(), False, "", []
     for r in reviews:

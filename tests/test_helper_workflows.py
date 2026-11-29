@@ -22,7 +22,10 @@ def test_referee_runs_trusted_code_and_cannot_run_commands():
     assert "ref: ${{ github.event.repository.default_branch }}" in REFEREE
     assert "--disallowedTools Bash" in REFEREE
     # it never answers itself or the other Claude workflow, and only one waits per pull request
-    assert "!= 'github-actions[bot]'" in REFEREE and "!= 'claude[bot]'" in REFEREE
+    # only named review bots wake it, never github-actions (Bite, itself) or claude[bot]
+    gate = REFEREE.split("    if: |", 1)[1].split("runs-on:", 1)[0]
+    assert gate.count('fromJSON(\'["coderabbitai[bot]","copilot-pull-request-reviewer[bot]"]\')') == 2
+    assert "github-actions" not in gate and "claude[bot]" not in gate and "endsWith" not in gate
     assert "cancel-in-progress: true" in REFEREE
 
 
@@ -34,7 +37,7 @@ def test_weekly_helper_skips_while_its_last_pull_request_is_open():
 def test_referee_accepts_the_review_bots_that_wake_it():
     # it only ever starts from a bot's review or comment, and claude-code-action refuses bot-started runs
     # unless they are allowed (past-forever #53: "Workflow initiated by non-human actor: coderabbitai")
-    assert 'allowed_bots: "*"' in REFEREE
+    assert 'allowed_bots: "coderabbitai,copilot-pull-request-reviewer"' in REFEREE
     # its job name must not clash with past-forever's test job "referee"
     assert "\n  bot-referee:\n" in REFEREE
     # its concurrency lives on the filtered job: a human's comment (skipped job) must not cancel a bot's run
@@ -84,5 +87,9 @@ def test_referee_counts_a_remark_that_lands_while_the_verdict_is_written(monkeyp
     # an older verdict without the note falls back to its edit time
     verdict["body"] = "<!-- bot-referee -->\nverdict"
     assert _gather(monkeypatch, tmp_path, [bite, verdict]) == "run=false"
+    # a copy of the marker posted by someone else is not the referee's verdict
+    verdict["user"] = {"login": "someone", "type": "User"}
+    assert _gather(monkeypatch, tmp_path, [bite, verdict]) == "run=true"
     flow = (FLOWS / "bot-referee.yml").read_text(encoding="utf-8")
     assert "<!-- referee-seen: $SEEN -->" in flow and "SEEN: ${{ steps.gather.outputs.seen }}" in flow
+    assert 'select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- bot-referee -->")))' in flow
