@@ -35,6 +35,8 @@ def test_workflow_is_capped_and_gated():
     # the gate runs from the default branch, and claude-code-action must be told which bots may start it
     assert "ref: ${{ github.event.repository.default_branch }}" in FLOW
     assert "allowed_bots: coderabbitai" in FLOW
+    # claude[bot]'s own pull requests must still be able to run the tests (the gate already checked the author)
+    assert 'restrict_untrusted_prs: "false"' in FLOW
     assert "WebFetch" in FLOW.split("--disallowedTools", 1)[1].splitlines()[0]
     assert "git push --force" not in FLOW
     # the push rule names the one branch exactly: a trailing * would also allow HEAD:main or --force

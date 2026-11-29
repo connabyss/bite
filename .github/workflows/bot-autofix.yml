@@ -102,6 +102,9 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # the review that started this run comes from a bot; the gate above already checked the pull request
           allowed_bots: coderabbitai,copilot-pull-request-reviewer,greptile-apps,gemini-code-assist,sourcery-ai,cursor
+          # the gate above admits only same-repo branches from connabyss or claude[bot]; the action would otherwise
+          # treat claude[bot] as an author without write access and block the tests the prompt requires
+          restrict_untrusted_prs: "false"
           prompt: |
             You are the review-bot fixer for pull request #${{ env.PR }} in ${{ github.repository }}, round
             ${{ steps.gather.outputs.round }} of at most 2. The branch ${{ steps.gather.outputs.head_ref }} is
