@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings. Kept quiet on purpose: real bugs over nitpicks.
+language: "en-US"
+early_access: false
+tone_instructions: "Plain, short, friendly US English. Point out real bugs and risks first. Skip style nitpicks."
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: true
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!bite_proof/**"
+  path_instructions:
+    - path: "**/*.py"
+      instructions: >-
+        A bug fix must come with a test that fails without it. Flag a fix with no such test.
+        Paths use pathlib and text files open with encoding="utf-8" (CI runs on Windows too).
+        Tests must stay offline: no API key, no network, no real clone.
+    - path: "bite.py"
+      instructions: >-
+        Flag any widening of SAFE_COMMANDS, SAFE_GIT, DANGER or REVIEW_ONLY_DEFAULT, and any
+        fallback from an API key to a Claude login.
+    - path: "pyproject.toml"
+      instructions: "Flag any change to version: a version bump publishes a release to PyPI."
+chat:
+  auto_reply: true
