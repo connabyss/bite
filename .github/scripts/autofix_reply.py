@@ -4,12 +4,14 @@ ones that are fixed or skipped, and post or update the one summary comment.
 Reads $AUTOFIX_OUT/threads.json and handled.json (from autofix_gather.py) and replies.json and summary.md
 (from Claude). Threads it saw go on the summary comment's handled list, and the round count goes up, even when
 Claude or a reply failed: those are handed to the maintainer in the summary instead of retried by the bot.
+With --reserve (before Claude starts) it only records the round, so a run whose last step fails still counts.
 Needs GH_TOKEN, REPO, PR, ROUND and RUN_URL. Standard library only.
 """
 import json
 import os
 import pathlib
 import subprocess
+import sys
 
 MARK = "<!-- bot-autofix -->"
 FIXER = "github-actions[bot]"  # this script posts as the workflow's GITHUB_TOKEN; only its comments are trusted
@@ -37,6 +39,39 @@ def load(name, default):
         return default
 
 
+def good(r):
+    """Claude writes replies.json, so only an entry with a numeric comment_id and a text action counts."""
+    return (isinstance(r, dict) and isinstance(r.get("comment_id"), int) and not isinstance(r.get("comment_id"), bool)
+            and isinstance(r.get("action", "maintainer"), str))
+
+
+def post(text):
+    """Write the one summary comment (update the fixer's latest, or post it). Raises if GitHub refuses."""
+    body_file = OUT / "comment.md"
+    body_file.write_text(text, encoding="utf-8")
+    ids = gh("api", "--paginate", f"repos/{REPO}/issues/{PR}/comments",
+             "--jq", f'.[] | select(.user.login == "{FIXER}" and (.body | contains("{MARK}"))) | .id').split()
+    if ids:
+        gh("api", "-X", "PATCH", f"repos/{REPO}/issues/comments/{ids[-1]}", "-F", f"body=@{body_file}")
+        print(f"updated comment {ids[-1]}")
+    else:
+        gh("pr", "comment", PR, "--repo", REPO, "--body-file", str(body_file))
+        print("posted the summary comment")
+
+
+def markers(handled, reviews):
+    return [MARK, f"<!-- rounds: {os.environ['ROUND']} -->", f"<!-- handled: {json.dumps(sorted(handled))} -->",
+            f"<!-- reviews: {json.dumps(sorted(reviews))} -->"]
+
+
+def reserve():
+    """Count the round on GitHub before Claude spends anything. If this fails, the job stops: no paid run goes
+    uncounted, so the 2-round cap holds even when the last step can't post."""
+    post("\n".join([*markers(load("handled.json", []), load("reviews.json", [])), "### Bot autofix", "",
+                     f"Round {os.environ['ROUND']} is running.", "",
+                     f"<sub>At most 2 rounds per pull request. Latest run: {os.environ['RUN_URL']}</sub>"]))
+
+
 def main():
     threads = {t["comment_id"]: t for t in load("threads.json", [])}
     handled = set(load("handled.json", []))
@@ -52,7 +87,7 @@ def main():
         replies = []
     # Claude writes this file, so never trust its shape: a bad entry is just an unanswered thread, and the
     # round still gets counted below
-    replies = [r for r in replies if isinstance(r, dict)] if isinstance(replies, list) else []
+    replies = [r for r in replies if good(r)] if isinstance(replies, list) else []
     for r in replies:
         cid = r.get("comment_id")
         t = threads.get(cid)
@@ -73,21 +108,10 @@ def main():
               for cid, t in threads.items() if cid not in answered]
     handled |= set(threads)  # answered or not, a thread is never retried by the bot: a human takes over
 
-    text = "\n".join([MARK, f"<!-- rounds: {os.environ['ROUND']} -->", f"<!-- handled: {json.dumps(sorted(handled))} -->",
-                      f"<!-- reviews: {json.dumps(sorted(reviews))} -->",
-                      "### Bot autofix", "", summary, "",
+    text = "\n".join([*markers(handled, reviews), "### Bot autofix", "", summary, "",
                       *lines, "", f"<sub>At most 2 rounds per pull request. Latest run: {os.environ['RUN_URL']}</sub>"])
-    body_file = OUT / "comment.md"
-    body_file.write_text(text, encoding="utf-8")
-    ids = gh("api", "--paginate", f"repos/{REPO}/issues/{PR}/comments",
-             "--jq", f'.[] | select(.user.login == "{FIXER}" and (.body | contains("{MARK}"))) | .id').split()
-    if ids:
-        gh("api", "-X", "PATCH", f"repos/{REPO}/issues/comments/{ids[-1]}", "-F", f"body=@{body_file}")
-        print(f"updated comment {ids[-1]}")
-    else:
-        gh("pr", "comment", PR, "--repo", REPO, "--body-file", str(body_file))
-        print("posted the summary comment")
+    post(text)
 
 
 if __name__ == "__main__":
-    main()
+    reserve() if sys.argv[1:] == ["--reserve"] else main()

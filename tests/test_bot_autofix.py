@@ -49,6 +49,8 @@ def test_workflow_is_capped_and_gated():
     wait, fix = FLOW.split("\n  autofix:\n", 1)
     assert "cancel-in-progress: true" in wait and "sleep 480" in wait
     assert "cancel-in-progress: false" in fix and "needs: wait" in fix and "sleep" not in fix
+    # the round is counted on GitHub before the paid step, so a failed last step can't hide a run
+    assert fix.index("autofix_reply.py --reserve") < fix.index("anthropics/claude-code-action@")
 
 
 def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=()):
@@ -167,7 +169,7 @@ def test_quiet_when_threads_are_resolved_or_already_answered(tmp_path, monkeypat
     assert not load(tmp_path, monkeypatch, PR, [late], [REVIEW], [THREAD], [summary(1, handled=[11])]).main()
 
 
-def reply_run(tmp_path, monkeypatch, files, failing=()):
+def reply_run(tmp_path, monkeypatch, files, failing=(), call="main"):
     out = tmp_path / "out"
     out.mkdir()
     (out / "threads.json").write_text(json.dumps([{"thread_id": "T1", "comment_id": 11, "path": "a.py", "line": 3}]),
@@ -185,7 +187,7 @@ def reply_run(tmp_path, monkeypatch, files, failing=()):
         calls.append(args)
         return subprocess.CompletedProcess(args, 1 if any(f in " ".join(args) for f in failing) else 0, "", "")
     mod.run = fake
-    mod.main()
+    getattr(mod, call)()
     return calls, (out / "comment.md").read_text(encoding="utf-8")
 
 
@@ -206,7 +208,21 @@ def test_unfinished_round_never_claims_nothing_changed(tmp_path, monkeypatch):
 
 def test_a_malformed_replies_file_still_counts_the_round(tmp_path, monkeypatch):
     # Claude writes replies.json; a bad shape must not crash before the round and handled list are saved
-    for i, bad in enumerate(('["x"]', '{"comment_id": 11}', '[{"comment_id": 11, "action": "fixed", "reply": null}]')):
+    for i, bad in enumerate(('["x"]', '{"comment_id": 11}', '[{"comment_id": 11, "action": "fixed", "reply": null}]',
+                             '[{"comment_id": []}]', '[{"comment_id": 11, "action": ["fixed"]}]')):
         (tmp_path / str(i)).mkdir()
         calls, comment = reply_run(tmp_path / str(i), monkeypatch, {"replies.json": bad})
         assert "<!-- rounds: 1 -->" in comment and "<!-- handled: [11] -->" in comment
+
+
+def test_the_round_is_counted_before_claude_runs_and_a_refusal_stops_the_job(tmp_path, monkeypatch):
+    (tmp_path / "ok").mkdir()
+    calls, comment = reply_run(tmp_path / "ok", monkeypatch, {"reviews.json": "[900]"}, call="reserve")
+    assert "<!-- rounds: 1 -->" in comment and "<!-- reviews: [900] -->" in comment and "is running" in comment
+    assert any("comment" in " ".join(c) for c in calls)  # it actually posted
+    (tmp_path / "refused").mkdir()
+    try:
+        reply_run(tmp_path / "refused", monkeypatch, {}, failing=["issues/7/comments"], call="reserve")
+    except RuntimeError:
+        return
+    raise AssertionError("a refused round count must fail the job before the paid step")

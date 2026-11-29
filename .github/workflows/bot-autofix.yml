@@ -73,6 +73,13 @@ jobs:
           if [ ! -f .github/scripts/autofix_gather.py ]; then echo "autofix scripts not on the default branch yet: off"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 .github/scripts/autofix_gather.py
           cp .github/scripts/autofix_reply.py /tmp/autofix_reply.py
+      - name: count this round before anything is spent (stops here if GitHub refuses)
+        if: steps.gather.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ROUND: ${{ steps.gather.outputs.round }}
+        run: python3 /tmp/autofix_reply.py --reserve
       - uses: actions/checkout@v7
         if: steps.gather.outputs.run == 'true'
         with:
