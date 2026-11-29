@@ -53,6 +53,8 @@ def test_workflow_is_capped_and_gated():
     assert "cancel-in-progress: false" in fix and "needs: wait" in fix and "sleep" not in fix
     # the round is counted on GitHub before the paid step, so a failed last step can't hide a run
     assert fix.index("autofix_reply.py --reserve") < fix.index("anthropics/claude-code-action@")
+    # a refused reservation means Claude never ran, so the last step must not mark anything handled
+    assert "if: always() && steps.reserve.outcome == 'success'" in fix
 
 
 def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=()):
