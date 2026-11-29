@@ -128,7 +128,7 @@ jobs:
             --model sonnet
             --max-turns 30
             --max-budget-usd 1.00
-            --allowedTools "Read,Write,Edit,Grep,Glob,Bash(python -m pytest:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+            --allowedTools "Read,Write,Edit,Grep,Glob,Bash(python -m pytest:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:${{ steps.gather.outputs.head_ref }}),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
             --disallowedTools WebFetch,WebSearch
       - name: answer and resolve the threads, update the one summary comment
         if: always() && steps.gather.outputs.run == 'true'

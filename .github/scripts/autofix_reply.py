@@ -50,6 +50,9 @@ def main():
         summary = summary or ("The fixer didn't finish this round. It may already have pushed part of a fix, so check "
                               "the latest commit. The threads below are left for you; type @claude to ask for help.")
         replies = []
+    # Claude writes this file, so never trust its shape: a bad entry is just an unanswered thread, and the
+    # round still gets counted below
+    replies = [r for r in replies if isinstance(r, dict)] if isinstance(replies, list) else []
     for r in replies:
         cid = r.get("comment_id")
         t = threads.get(cid)
@@ -57,7 +60,7 @@ def main():
             continue
         action = r.get("action", "maintainer")
         label = {"fixed": "Fixed", "skipped": "Skipped"}.get(action, "Left for the maintainer")
-        body = f"{label} (bot autofix, round {os.environ['ROUND']}): {r.get('reply', '').strip()}"
+        body = f"{label} (bot autofix, round {os.environ['ROUND']}): {str(r.get('reply') or '').strip()}"
         if run("api", f"repos/{REPO}/pulls/{PR}/comments/{cid}/replies", "-f", f"body={body}").returncode:
             lines.append(f"- Couldn't post the reply, left open for you: `{t['path']}` line {t['line']} ({label})")
             continue  # never resolve a thread whose answer didn't land

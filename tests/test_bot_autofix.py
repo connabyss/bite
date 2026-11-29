@@ -37,6 +37,9 @@ def test_workflow_is_capped_and_gated():
     assert "allowed_bots: coderabbitai" in FLOW
     assert "WebFetch" in FLOW.split("--disallowedTools", 1)[1].splitlines()[0]
     assert "git push --force" not in FLOW
+    # the push rule names the one branch exactly: a trailing * would also allow HEAD:main or --force
+    assert "Bash(git push origin HEAD:${{ steps.gather.outputs.head_ref }})" in FLOW
+    assert "git push origin HEAD:*" not in FLOW
     # pinned to a commit (a tag object's sha doesn't load), and the tool list quoted so its spaces survive
     assert "claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c" in FLOW
     assert '--allowedTools "Read,' in FLOW
@@ -195,3 +198,11 @@ def test_unfinished_round_never_claims_nothing_changed(tmp_path, monkeypatch):
     calls, comment = reply_run(tmp_path, monkeypatch, {})
     assert "may already have pushed part of a fix" in comment and "nothing was changed" not in comment
     assert "left for you: `a.py` line 3" in comment
+
+
+def test_a_malformed_replies_file_still_counts_the_round(tmp_path, monkeypatch):
+    # Claude writes replies.json; a bad shape must not crash before the round and handled list are saved
+    for i, bad in enumerate(('["x"]', '{"comment_id": 11}', '[{"comment_id": 11, "action": "fixed", "reply": null}]')):
+        (tmp_path / str(i)).mkdir()
+        calls, comment = reply_run(tmp_path / str(i), monkeypatch, {"replies.json": bad})
+        assert "<!-- rounds: 1 -->" in comment and "<!-- handled: [11] -->" in comment
