@@ -228,3 +228,12 @@ def test_the_round_is_counted_before_claude_runs_and_a_refusal_stops_the_job(tmp
     except RuntimeError:
         return
     raise AssertionError("a refused round count must fail the job before the paid step")
+
+
+def test_a_referee_fix_it_counts_only_when_claude_can_read_it(tmp_path, monkeypatch):
+    referee = {"user": {"login": "github-actions[bot]"}, "updated_at": "2026-11-29T03:00:00Z",
+               "body": "<!-- bot-referee -->\nfix it: None crashes here " + "z" * 500}
+    assert load(tmp_path, monkeypatch, PR, [COMMIT], [], [], [referee]).main()  # fits: a real ask
+    left_out = load(tmp_path, monkeypatch, PR, [COMMIT], [], [], [referee])
+    left_out.LIMIT = 300
+    assert not left_out.main() and outputs(tmp_path)["run"] == "false"

@@ -160,9 +160,11 @@ def main():
 
     for c in talk:
         if is_bot(c["user"]["login"]) and MARK not in (c.get("body") or ""):
-            parts.append((f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clean(c['body'])}", None))
-            if "<!-- bot-referee -->" in c["body"] and c["user"]["login"] == FIXER and c["updated_at"] > last_push:
-                new_ask |= "fix it" in c["body"].lower()
+            referee_ask = ("<!-- bot-referee -->" in c["body"] and c["user"]["login"] == FIXER
+                           and c["updated_at"] > last_push and "fix it" in c["body"].lower())
+            # like a review ask, the referee's "fix it" counts only if its comment fits in what Claude reads
+            parts.append((f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clean(c['body'])}",
+                          (None, True) if referee_ask else None))
 
     kept, size, left_out = [], 0, 0
     for section, thread in todo_parts:
@@ -179,7 +181,8 @@ def main():
         kept.append(section)
         size += len(section)
         if ask:
-            asked_reviews.add(ask[0])
+            if ask[0] is not None:
+                asked_reviews.add(ask[0])
             new_ask |= ask[1]
     if left_out:
         kept.append(f"## Note\n\n{left_out} more section(s) were too long to include; they stay for a later round.")
