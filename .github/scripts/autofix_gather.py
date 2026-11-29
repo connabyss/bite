@@ -134,10 +134,10 @@ def main():
             continue
         m = re.search(r"Actionable comments posted:\s*(\d+)", body)
         asked = r["state"] == "CHANGES_REQUESTED" or bool(m and int(m.group(1)) > 0)
-        if asked and r["id"] not in seen:  # a review whose asks an earlier round already weighed never re-runs
-            asked_reviews.add(r["id"])
-            new_ask |= (r.get("submitted_at") or "") > last_push
-        parts.append(f"## Review by {login} ({r['state']}, {r.get('submitted_at')})\n\n{clean(body)}")
+        # a review whose asks an earlier round already weighed never re-runs; a new one counts only once its
+        # body actually fits in what Claude reads (see below)
+        ask = (r["id"], (r.get("submitted_at") or "") > last_push) if asked and r["id"] not in seen else None
+        parts.append((f"## Review by {login} ({r['state']}, {r.get('submitted_at')})\n\n{clean(body)}", ask))
 
     for t in all_threads:
         cs = t["comments"]["nodes"]
@@ -156,11 +156,11 @@ def main():
         if todo:
             todo_parts.append((section, {"thread_id": t["id"], "comment_id": root, "path": t["path"], "line": t["line"]}))
         else:
-            parts.append(section)
+            parts.append((section, None))
 
     for c in talk:
         if is_bot(c["user"]["login"]) and MARK not in (c.get("body") or ""):
-            parts.append(f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clean(c['body'])}")
+            parts.append((f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clean(c['body'])}", None))
             if "<!-- bot-referee -->" in c["body"] and c["user"]["login"] == FIXER and c["updated_at"] > last_push:
                 new_ask |= "fix it" in c["body"].lower()
 
@@ -172,12 +172,15 @@ def main():
         kept.append(section)
         open_threads.append(thread)
         size += len(section)
-    for section in parts:
+    for section, ask in parts:
         if size + len(section) > LIMIT:
-            left_out += 1
+            left_out += 1  # a review left out stays unseen, so its ask waits for a later round
             continue
         kept.append(section)
         size += len(section)
+        if ask:
+            asked_reviews.add(ask[0])
+            new_ask |= ask[1]
     if left_out:
         kept.append(f"## Note\n\n{left_out} more section(s) were too long to include; they stay for a later round.")
 

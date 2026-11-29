@@ -110,6 +110,16 @@ def test_a_thread_too_long_to_send_stays_pending(tmp_path, monkeypatch):
     assert "None crashes here" in bots and "x" * 500 not in bots and "stay for a later round" in bots
 
 
+def test_a_review_left_out_for_length_is_not_marked_seen(tmp_path, monkeypatch):
+    # the open thread fills the limit, so the review's body never reaches Claude: its ask must stay pending
+    long_review = dict(REVIEW, body="**Actionable comments posted: 1**\n" + "y" * 500)
+    mod = load(tmp_path, monkeypatch, PR, [COMMIT], [long_review], [THREAD])
+    mod.LIMIT = 300
+    assert mod.main()
+    assert json.loads((tmp_path / "out" / "reviews.json").read_text(encoding="utf-8")) == []
+    assert "y" * 500 not in (tmp_path / "out" / "bots.md").read_text(encoding="utf-8")
+
+
 def test_sees_graphql_bots_without_the_bot_suffix_and_drops_strangers(tmp_path, monkeypatch):
     # GraphQL says "greptile-apps", not "greptile-apps[bot]"; its actor type is what marks it a bot
     note = dict(THREAD["comments"]["nodes"][0], author={"login": "greptile-apps", "__typename": "Bot"})
