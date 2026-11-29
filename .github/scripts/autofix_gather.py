@@ -20,6 +20,7 @@ import subprocess
 MARK = "<!-- bot-autofix -->"
 FIXER = "github-actions[bot]"  # who posts the summary comment; only its comments are trusted
 MAX_ROUNDS = 2
+LIMIT = 400_000  # characters of bot feedback handed to Claude in one round
 AUTHORS = {"connabyss", "claude[bot]"}  # whose pull requests it may push to
 REPO, PR = os.environ["REPO"], os.environ["PR"]
 OUT = pathlib.Path(os.environ.get("AUTOFIX_OUT", "autofix"))
@@ -46,8 +47,9 @@ def gh(*args):
 
 
 def fixer_state(talk):
-    """(rounds run, thread ids answered) from the fixer's own summary comment; other authors are ignored."""
-    rounds, handled = 0, set()
+    """(rounds run, thread ids answered, review ids seen) from the fixer's own summary comment; other authors
+    are ignored."""
+    rounds, handled, seen = 0, set(), set()
     for c in talk:
         body = c.get("body") or ""
         if MARK not in body or (c.get("user") or {}).get("login") != FIXER:
@@ -56,7 +58,9 @@ def fixer_state(talk):
         rounds = max(rounds, int(m.group(1)) if m else 1)
         m = re.search(r"<!-- handled: (\[.*?\]) -->", body)
         handled |= set(json.loads(m.group(1))) if m else set()
-    return rounds, handled
+        m = re.search(r"<!-- reviews: (\[.*?\]) -->", body)
+        seen |= set(json.loads(m.group(1))) if m else set()
+    return rounds, handled, seen
 
 
 def api(path):
@@ -86,11 +90,6 @@ def clean(text):
     return re.sub(r"<!--.*?-->", "", text or "", flags=re.S).strip()
 
 
-def clip(text, n):
-    text = clean(text)
-    return text if len(text) <= n else text[:n] + "\n[... cut ...]"
-
-
 def say(run, why, **extra):
     print(f"run: {run} ({why})")
     with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a", encoding="utf-8") as f:
@@ -110,7 +109,7 @@ def main():
         return say(False, f"opened by {pr['user']['login']}: the fixer only works on {sorted(AUTHORS)}")
 
     talk = api(f"repos/{REPO}/issues/{PR}/comments")
-    rounds, handled = fixer_state(talk)  # counted per run, so a round that changed nothing still counts
+    rounds, handled, seen = fixer_state(talk)  # counted per run, so a round that changed nothing still counts
     if rounds >= MAX_ROUNDS:
         return say(False, f"already ran {rounds} rounds (cap {MAX_ROUNDS}): the rest is for a human")
 
@@ -120,7 +119,9 @@ def main():
     reviews = api(f"repos/{REPO}/pulls/{PR}/reviews")
     all_threads = threads()
 
-    parts, open_threads, new_ask = [], [], False
+    # Sections go to Claude whole, never cut mid-comment. Threads to handle come first; one that doesn't fit
+    # in LIMIT stays pending for a later round (never marked handled), and other sections are left out.
+    todo_parts, parts, open_threads, new_ask, asked_reviews = [], [], [], False, set()
     for r in reviews:
         login = r["user"]["login"]
         body = r.get("body") or ""
@@ -128,8 +129,10 @@ def main():
             continue
         m = re.search(r"Actionable comments posted:\s*(\d+)", body)
         asked = r["state"] == "CHANGES_REQUESTED" or bool(m and int(m.group(1)) > 0)
-        new_ask |= asked and (r.get("submitted_at") or "") > last_push
-        parts.append(f"## Review by {login} ({r['state']}, {r.get('submitted_at')})\n\n{clip(body, 12000)}")
+        if asked and r["id"] not in seen:  # a review whose asks an earlier round already weighed never re-runs
+            asked_reviews.add(r["id"])
+            new_ask |= (r.get("submitted_at") or "") > last_push
+        parts.append(f"## Review by {login} ({r['state']}, {r.get('submitted_at')})\n\n{clean(body)}")
 
     for t in all_threads:
         cs = t["comments"]["nodes"]
@@ -138,24 +141,44 @@ def main():
         root = cs[0]["databaseId"]
         state = "resolved" if t["isResolved"] else ("outdated" if t["isOutdated"] else "open")
         todo = state != "resolved" and root not in handled
-        if todo:
-            open_threads.append({"thread_id": t["id"], "comment_id": root, "path": t["path"], "line": t["line"]})
-        convo = "\n\n".join(f"**{(c['author'] or {}).get('login')}** ({c['createdAt']}):\n{clip(c['body'], 6000)}"
+        convo = "\n\n".join(f"**{(c['author'] or {}).get('login')}** ({c['createdAt']}):\n{clean(c['body'])}"
                             for c in cs)
-        parts.append(f"## Thread comment_id={root} on {t['path']} line {t['line']} [{state}"
-                     f"{', TO HANDLE' if todo else ', already handled'}]\n\n{convo}")
+        section = (f"## Thread comment_id={root} on {t['path']} line {t['line']} [{state}"
+                   f"{', TO HANDLE' if todo else ', already handled'}]\n\n{convo}")
+        if todo:
+            todo_parts.append((section, {"thread_id": t["id"], "comment_id": root, "path": t["path"], "line": t["line"]}))
+        else:
+            parts.append(section)
 
     for c in talk:
         if is_bot(c["user"]["login"]) and MARK not in (c.get("body") or ""):
-            parts.append(f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clip(c['body'], 12000)}")
+            parts.append(f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clean(c['body'])}")
             if "<!-- bot-referee -->" in c["body"] and c["user"]["login"] == FIXER and c["updated_at"] > last_push:
                 new_ask |= "fix it" in c["body"].lower()
 
+    kept, size, left_out = [], 0, 0
+    for section, thread in todo_parts:
+        if size + len(section) > LIMIT:
+            left_out += 1
+            continue
+        kept.append(section)
+        open_threads.append(thread)
+        size += len(section)
+    for section in parts:
+        if size + len(section) > LIMIT:
+            left_out += 1
+            continue
+        kept.append(section)
+        size += len(section)
+    if left_out:
+        kept.append(f"## Note\n\n{left_out} more section(s) were too long to include; they stay for a later round.")
+
     if not open_threads and not new_ask:
-        return say(False, "no unhandled bot thread and no new ask since the last push")
+        return say(False, "no unhandled bot thread that fits and no new ask since the last push")
 
     OUT.mkdir(exist_ok=True)
-    (OUT / "bots.md").write_text("\n\n---\n\n".join(parts)[:150000], encoding="utf-8")
+    (OUT / "bots.md").write_text("\n\n---\n\n".join(kept), encoding="utf-8")
+    (OUT / "reviews.json").write_text(json.dumps(sorted(seen | asked_reviews)), encoding="utf-8")
     (OUT / "threads.json").write_text(json.dumps(open_threads, indent=1), encoding="utf-8")
     (OUT / "diff.patch").write_text(gh("pr", "diff", PR, "--repo", REPO)[:150000], encoding="utf-8")
     (OUT / "handled.json").write_text(json.dumps(sorted(handled)), encoding="utf-8")

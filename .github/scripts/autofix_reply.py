@@ -40,6 +40,7 @@ def load(name, default):
 def main():
     threads = {t["comment_id"]: t for t in load("threads.json", [])}
     handled = set(load("handled.json", []))
+    reviews = load("reviews.json", [])  # reviews whose asks this or an earlier round weighed
     replies = load("replies.json", None)
     summary_path = OUT / "summary.md"
     summary = summary_path.read_text(encoding="utf-8").strip() if summary_path.exists() else ""
@@ -70,6 +71,7 @@ def main():
     handled |= set(threads)  # answered or not, a thread is never retried by the bot: a human takes over
 
     text = "\n".join([MARK, f"<!-- rounds: {os.environ['ROUND']} -->", f"<!-- handled: {json.dumps(sorted(handled))} -->",
+                      f"<!-- reviews: {json.dumps(sorted(reviews))} -->",
                       "### Bot autofix", "", summary, "",
                       *lines, "", f"<sub>At most 2 rounds per pull request. Latest run: {os.environ['RUN_URL']}</sub>"])
     body_file = OUT / "comment.md"

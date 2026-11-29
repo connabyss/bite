@@ -37,6 +37,9 @@ def test_workflow_is_capped_and_gated():
     assert "allowed_bots: coderabbitai" in FLOW
     assert "WebFetch" in FLOW.split("--disallowedTools", 1)[1].splitlines()[0]
     assert "git push --force" not in FLOW
+    # pinned to a commit (a tag object's sha doesn't load), and the tool list quoted so its spaces survive
+    assert "claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c" in FLOW
+    assert '--allowedTools "Read,' in FLOW
 
 
 def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=()):
@@ -61,7 +64,7 @@ def outputs(tmp_path):
 
 PR = {"state": "open", "user": {"login": "connabyss"}, "head": {"ref": "fix-x", "repo": {"full_name": "o/r"}}}
 COMMIT = {"commit": {"message": "fix: x", "committer": {"date": "2026-11-29T01:00:00Z"}}}
-REVIEW = {"user": {"login": "coderabbitai[bot]"}, "state": "COMMENTED", "submitted_at": "2026-11-29T03:00:00Z",
+REVIEW = {"id": 900, "user": {"login": "coderabbitai[bot]"}, "state": "COMMENTED", "submitted_at": "2026-11-29T03:00:00Z",
           "body": "**Actionable comments posted: 1**"}
 THREAD = {"id": "T1", "isResolved": False, "isOutdated": False, "path": "a.py", "line": 3,
           "comments": {"nodes": [{"databaseId": 11, "body": "None crashes here", "createdAt": "2026-11-29T03:00:00Z",
@@ -77,9 +80,28 @@ def test_runs_on_an_open_bot_thread(tmp_path, monkeypatch):
     assert (tmp_path / "out" / "diff.patch").read_text(encoding="utf-8") == "+fake diff"
 
 
-def summary(rounds, handled=(), login="github-actions[bot]"):
+def summary(rounds, handled=(), login="github-actions[bot]", reviews=()):
     return {"user": {"login": login}, "updated_at": "2026-11-29T05:00:00Z",
-            "body": f"<!-- bot-autofix -->\n<!-- rounds: {rounds} -->\n<!-- handled: {json.dumps(list(handled))} -->\nDone."}
+            "body": f"<!-- bot-autofix -->\n<!-- rounds: {rounds} -->\n<!-- handled: {json.dumps(list(handled))} -->\n"
+                    f"<!-- reviews: {json.dumps(list(reviews))} -->\nDone."}
+
+
+def test_a_review_an_earlier_round_weighed_never_starts_another(tmp_path, monkeypatch):
+    # a body-only ask (no thread) that round 1 skipped: no new push, but it must not start round 2
+    assert load(tmp_path, monkeypatch, PR, [COMMIT], [REVIEW], []).main()
+    assert json.loads((tmp_path / "out" / "reviews.json").read_text(encoding="utf-8")) == [900]
+    assert not load(tmp_path, monkeypatch, PR, [COMMIT], [REVIEW], [], [summary(1, reviews=[900])]).main()
+
+
+def test_a_thread_too_long_to_send_stays_pending(tmp_path, monkeypatch):
+    big = dict(THREAD, id="T2", comments={"nodes": [dict(THREAD["comments"]["nodes"][0], databaseId=22, body="x" * 500)]})
+    mod = load(tmp_path, monkeypatch, PR, [COMMIT], [], [THREAD, big])
+    mod.LIMIT = 300
+    assert mod.main()
+    sent = json.loads((tmp_path / "out" / "threads.json").read_text(encoding="utf-8"))
+    assert [t["comment_id"] for t in sent] == [11]  # 22 was never shown to Claude, so it is not marked handled
+    bots = (tmp_path / "out" / "bots.md").read_text(encoding="utf-8")
+    assert "None crashes here" in bots and "x" * 500 not in bots and "stay for a later round" in bots
 
 
 def test_never_touches_forks_or_other_peoples_pull_requests(tmp_path, monkeypatch):
@@ -139,7 +161,7 @@ def test_reply_failure_leaves_the_thread_open_for_the_maintainer(tmp_path, monke
                                failing=["comments/11/replies"])
     assert not any("graphql" in c for c in calls)  # never resolved
     assert "Couldn't post the reply, left open for you" in comment and "- Fixed:" not in comment
-    assert "<!-- rounds: 1 -->" in comment
+    assert "<!-- rounds: 1 -->" in comment and "<!-- reviews: [] -->" in comment
 
 
 def test_unfinished_round_never_claims_nothing_changed(tmp_path, monkeypatch):
