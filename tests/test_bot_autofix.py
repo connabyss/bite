@@ -55,6 +55,12 @@ def test_workflow_is_capped_and_gated():
     assert fix.index("autofix_reply.py --reserve") < fix.index("anthropics/claude-code-action@")
     # a refused reservation means Claude never ran, so the last step must not mark anything handled
     assert "if: always() && steps.reserve.outcome == 'success'" in fix
+    # the action resets these to the base branch before Claude runs (restore-config.ts SENSITIVE_PATHS), so a
+    # plain git add -A would commit that reset and undo the author's own edits to them
+    assert "git add -A &&" not in fix
+    for path in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".claude", ".mcp.json", ".claude.json",
+                 ".gitmodules", ".ripgreprc", ".husky"):
+        assert f"':!{path}'" in fix, path
 
 
 def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=()):

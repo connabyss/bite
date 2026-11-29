@@ -124,10 +124,13 @@ jobs:
             3. Run the tests: python -m pytest -n auto -q. If they fail because of your change, fix it or undo
                that change. Never commit with failing tests.
             4. If you changed anything, make exactly ONE commit and push it to ${{ steps.gather.outputs.head_ref }}:
-                 git add -A && git commit -m "fix: address review bot findings (round ${{ steps.gather.outputs.round }})" \
+                 git add -A -- . ':!AGENTS.md' ':!CLAUDE.md' ':!CLAUDE.local.md' ':!.claude' ':!.mcp.json' \
+                   ':!.claude.json' ':!.gitmodules' ':!.ripgreprc' ':!.husky'
+                 git commit -m "fix: address review bot findings (round ${{ steps.gather.outputs.round }})" \
                    -m "<one line per fix>" -m "Bot-autofix-round: ${{ steps.gather.outputs.round }}" -m "Assisted-by: Claude Code"
                  git push origin HEAD:${{ steps.gather.outputs.head_ref }}
-               Never force-push.
+               Never force-push. Keep the excluded paths in the git add line: before you start, the action
+               resets them to the base branch, so staging them would undo the author's own changes.
             5. Write ./.autofix/replies.json: a JSON list with one entry per TO HANDLE thread, using the
                comment_id from bots.md: {"comment_id": 123, "action": "fixed" or "skipped" or "maintainer",
                "reply": "one or two short plain sentences: what you changed, or why it is not needed"}.
