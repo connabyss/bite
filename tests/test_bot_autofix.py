@@ -40,6 +40,8 @@ def test_workflow_is_capped_and_gated():
     # pinned to a commit (a tag object's sha doesn't load), and the tool list quoted so its spaces survive
     assert "claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c" in FLOW
     assert '--allowedTools "Read,' in FLOW
+    # on the pull request that adds it, main has no gate script yet: the job must stay off, not go red
+    assert "if [ ! -f .github/scripts/autofix_gather.py ]" in FLOW
 
 
 def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=()):

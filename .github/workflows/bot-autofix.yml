@@ -57,6 +57,8 @@ jobs:
           HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
         run: |
           if [ "$HAS_KEY" != "true" ]; then echo "no ANTHROPIC_API_KEY secret: autofix off"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # the pull request that adds this workflow runs it before main has the scripts: stay off, don't fail
+          if [ ! -f .github/scripts/autofix_gather.py ]; then echo "autofix scripts not on the default branch yet: off"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 .github/scripts/autofix_gather.py
           cp .github/scripts/autofix_reply.py /tmp/autofix_reply.py
       - uses: actions/checkout@v7
