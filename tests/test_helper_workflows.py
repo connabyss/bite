@@ -58,7 +58,7 @@ def _gather(monkeypatch, tmp_path, talk):
     monkeypatch.setattr(gather, "OUT", tmp_path / "referee")
     monkeypatch.setattr(gather.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="diff"))
     gather.main()
-    return out.read_text(encoding="utf-8").strip()
+    return out.read_text(encoding="utf-8").splitlines()[0]
 
 
 def test_referee_does_not_weigh_the_auto_fixer(monkeypatch, tmp_path):
@@ -70,3 +70,19 @@ def test_referee_does_not_weigh_the_auto_fixer(monkeypatch, tmp_path):
     # the auto-fixer's (or the referee's own) comment is not a second voice
     assert _gather(monkeypatch, tmp_path, said("<!-- bot-autofix --> fixed it")) == "run=false"
     assert _gather(monkeypatch, tmp_path, said("<!-- bot-referee --> verdict")) == "run=false"
+    # a bot that only quotes a marker is still a voice
+    assert _gather(monkeypatch, tmp_path, said("Bite: is `<!-- bot-autofix -->` safe here?")) == "run=true"
+
+
+def test_referee_counts_a_remark_that_lands_while_the_verdict_is_written(monkeypatch, tmp_path):
+    actions = {"login": "github-actions[bot]", "type": "Bot"}
+    bite = {"user": actions, "updated_at": "2026-01-01T00:02:00Z", "body": "<!-- bite-check --> Bite: ok"}
+    # the verdict weighed remarks up to 00:01 but was written at 00:03, after Bite spoke at 00:02
+    verdict = {"user": actions, "updated_at": "2026-01-01T00:03:00Z",
+               "body": "<!-- bot-referee -->\n<!-- referee-seen: 2026-01-01T00:01:00Z -->\nverdict"}
+    assert _gather(monkeypatch, tmp_path, [bite, verdict]) == "run=true"
+    # an older verdict without the note falls back to its edit time
+    verdict["body"] = "<!-- bot-referee -->\nverdict"
+    assert _gather(monkeypatch, tmp_path, [bite, verdict]) == "run=false"
+    flow = (FLOWS / "bot-referee.yml").read_text(encoding="utf-8")
+    assert "<!-- referee-seen: $SEEN -->" in flow and "SEEN: ${{ steps.gather.outputs.seen }}" in flow

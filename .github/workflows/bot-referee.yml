@@ -94,9 +94,10 @@ jobs:
         if: steps.gather.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          SEEN: ${{ steps.gather.outputs.seen }}
         run: |
           [ -s referee/verdict.md ] || { echo "Claude wrote no verdict"; exit 1; }
-          { echo '<!-- bot-referee -->'; echo '### Bot referee'; echo; cat referee/verdict.md; echo;
+          { echo '<!-- bot-referee -->'; echo "<!-- referee-seen: $SEEN -->"; echo '### Bot referee'; echo; cat referee/verdict.md; echo;
             echo "<sub>One comment per pull request, updated each round. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</sub>"; } > referee/comment.md
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | contains("<!-- bot-referee -->")) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@referee/comment.md >/dev/null; echo "updated comment $id"
