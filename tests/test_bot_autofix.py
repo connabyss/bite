@@ -3,16 +3,33 @@ forks or other people's pull requests, and stop after two rounds. Offline: GitHu
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FLOW = (ROOT / ".github" / "workflows" / "bot-autofix.yml").read_text(encoding="utf-8")
 GATHER = ROOT / ".github" / "scripts" / "autofix_gather.py"
+REPLY = ROOT / ".github" / "scripts" / "autofix_reply.py"
+
+
+def no_real_processes(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"a real process started: {args[0]}")
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
+def import_script(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_workflow_is_capped_and_gated():
     assert "--model sonnet" in FLOW and "--max-turns 30" in FLOW and "--max-budget-usd 1.00" in FLOW
     assert "timeout-minutes:" in FLOW and "cancel-in-progress: true" in FLOW
+    # on the job, not the workflow: a human's review (job skipped) must never cancel a waiting bot run
+    assert FLOW.index("concurrency:") > FLOW.index("    if: |")
     assert FLOW.count("anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}") == 1
     assert "HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}" in FLOW
     # the gate runs from the default branch, and claude-code-action must be told which bots may start it
@@ -27,14 +44,14 @@ def load(tmp_path, monkeypatch, pr, commits=(), reviews=(), threads=(), talk=())
     monkeypatch.setenv("PR", "7")
     monkeypatch.setenv("AUTOFIX_OUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh_out"))
-    spec = importlib.util.spec_from_file_location("autofix_gather", GATHER)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    no_real_processes(monkeypatch)
+    mod = import_script(GATHER, "autofix_gather")
     pages = {"repos/o/r/pulls/7/commits": list(commits), "repos/o/r/pulls/7/reviews": list(reviews),
              "repos/o/r/issues/7/comments": list(talk)}
     mod.api = lambda path: pages[path]
     mod.threads = lambda: list(threads)
-    mod.gh = lambda *args: json.dumps(pr) if args == ("api", "repos/o/r/pulls/7") else ""
+    replies = {("api", "repos/o/r/pulls/7"): json.dumps(pr), ("pr", "diff", "7", "--repo", "o/r"): "+fake diff"}
+    mod.gh = lambda *args: replies[args]
     return mod
 
 
@@ -44,7 +61,6 @@ def outputs(tmp_path):
 
 PR = {"state": "open", "user": {"login": "connabyss"}, "head": {"ref": "fix-x", "repo": {"full_name": "o/r"}}}
 COMMIT = {"commit": {"message": "fix: x", "committer": {"date": "2026-11-29T01:00:00Z"}}}
-ROUND = {"commit": {"message": "fix: bots\n\nBot-autofix-round: 1", "committer": {"date": "2026-11-29T02:00:00Z"}}}
 REVIEW = {"user": {"login": "coderabbitai[bot]"}, "state": "COMMENTED", "submitted_at": "2026-11-29T03:00:00Z",
           "body": "**Actionable comments posted: 1**"}
 THREAD = {"id": "T1", "isResolved": False, "isOutdated": False, "path": "a.py", "line": 3,
@@ -58,6 +74,12 @@ def test_runs_on_an_open_bot_thread(tmp_path, monkeypatch):
     assert out["run"] == "true" and out["round"] == "1" and out["head_ref"] == "fix-x"
     assert json.loads((tmp_path / "out" / "threads.json").read_text(encoding="utf-8"))[0]["comment_id"] == 11
     assert "None crashes here" in (tmp_path / "out" / "bots.md").read_text(encoding="utf-8")
+    assert (tmp_path / "out" / "diff.patch").read_text(encoding="utf-8") == "+fake diff"
+
+
+def summary(rounds, handled=(), login="github-actions[bot]"):
+    return {"user": {"login": login}, "updated_at": "2026-11-29T05:00:00Z",
+            "body": f"<!-- bot-autofix -->\n<!-- rounds: {rounds} -->\n<!-- handled: {json.dumps(list(handled))} -->\nDone."}
 
 
 def test_never_touches_forks_or_other_peoples_pull_requests(tmp_path, monkeypatch):
@@ -68,10 +90,17 @@ def test_never_touches_forks_or_other_peoples_pull_requests(tmp_path, monkeypatc
     assert outputs(tmp_path)["run"] == "false"
 
 
-def test_stops_after_two_rounds(tmp_path, monkeypatch):
-    assert load(tmp_path, monkeypatch, PR, [COMMIT, ROUND], [REVIEW], [THREAD]).main()
+def test_stops_after_two_rounds_even_when_they_changed_nothing(tmp_path, monkeypatch):
+    # no fix commits at all: rounds that skipped every finding still count, so a third paid run never starts
+    assert load(tmp_path, monkeypatch, PR, [COMMIT], [REVIEW], [THREAD], [summary(1)]).main()
     assert outputs(tmp_path)["round"] == "2"
-    assert not load(tmp_path, monkeypatch, PR, [COMMIT, ROUND, ROUND], [REVIEW], [THREAD]).main()
+    assert not load(tmp_path, monkeypatch, PR, [COMMIT], [REVIEW], [THREAD], [summary(2)]).main()
+
+
+def test_ignores_a_forged_summary_from_anyone_else(tmp_path, monkeypatch):
+    forged = summary(2, handled=[11], login="stranger")
+    assert load(tmp_path, monkeypatch, PR, [COMMIT], [], [THREAD], [forged]).main()
+    assert outputs(tmp_path)["round"] == "1"
 
 
 def test_quiet_when_threads_are_resolved_or_already_answered(tmp_path, monkeypatch):
@@ -79,6 +108,41 @@ def test_quiet_when_threads_are_resolved_or_already_answered(tmp_path, monkeypat
     # the review's ask came before a later push, so it is already dealt with
     late = dict(COMMIT, commit={"message": "fix: y", "committer": {"date": "2026-11-29T04:00:00Z"}})
     assert not load(tmp_path, monkeypatch, PR, [late], [REVIEW], [resolved]).main()
-    summary = {"user": {"login": "github-actions[bot]"}, "updated_at": "2026-11-29T05:00:00Z",
-               "body": "<!-- bot-autofix -->\n<!-- handled: [11] -->\nFixed 1."}
-    assert not load(tmp_path, monkeypatch, PR, [late], [REVIEW], [THREAD], [summary]).main()
+    assert not load(tmp_path, monkeypatch, PR, [late], [REVIEW], [THREAD], [summary(1, handled=[11])]).main()
+
+
+def reply_run(tmp_path, monkeypatch, files, failing=()):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "threads.json").write_text(json.dumps([{"thread_id": "T1", "comment_id": 11, "path": "a.py", "line": 3}]),
+                                      encoding="utf-8")
+    (out / "handled.json").write_text("[]", encoding="utf-8")
+    for name, text in files.items():
+        (out / name).write_text(text, encoding="utf-8")
+    for k, v in {"REPO": "o/r", "PR": "7", "AUTOFIX_OUT": str(out), "ROUND": "1", "RUN_URL": "http://run"}.items():
+        monkeypatch.setenv(k, v)
+    no_real_processes(monkeypatch)
+    mod = import_script(REPLY, "autofix_reply")
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1 if any(f in " ".join(args) for f in failing) else 0, "", "")
+    mod.run = fake
+    mod.main()
+    return calls, (out / "comment.md").read_text(encoding="utf-8")
+
+
+def test_reply_failure_leaves_the_thread_open_for_the_maintainer(tmp_path, monkeypatch):
+    replies = json.dumps([{"comment_id": 11, "action": "fixed", "reply": "Added the check."}])
+    calls, comment = reply_run(tmp_path, monkeypatch, {"replies.json": replies, "summary.md": "Fixed 1."},
+                               failing=["comments/11/replies"])
+    assert not any("graphql" in c for c in calls)  # never resolved
+    assert "Couldn't post the reply, left open for you" in comment and "- Fixed:" not in comment
+    assert "<!-- rounds: 1 -->" in comment
+
+
+def test_unfinished_round_never_claims_nothing_changed(tmp_path, monkeypatch):
+    calls, comment = reply_run(tmp_path, monkeypatch, {})
+    assert "may already have pushed part of a fix" in comment and "nothing was changed" not in comment
+    assert "left for you: `a.py` line 3" in comment

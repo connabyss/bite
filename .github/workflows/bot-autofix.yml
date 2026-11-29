@@ -5,7 +5,8 @@ name: bot autofix
 # findings in ONE commit on the pull request's branch, runs the tests first, and answers each thread: fixed, or
 # skipped and why. Then it resolves the threads it answered and keeps one summary comment up to date.
 # Safety: only pull requests opened by the maintainer (or Claude) from a branch in this repo, never forks.
-# Loops: at most 2 rounds per pull request (counted by the Bot-autofix-round trailer on its commits).
+# Loops: at most 2 rounds per pull request, counted in its own summary comment (a round that changed nothing
+# counts too; a look-alike comment from anyone else is ignored).
 # Cost cap per round: Sonnet, 30 turns, $1.00. Nothing new to fix = Claude never starts, so it costs nothing.
 # Lanes: CodeRabbit reviews, the referee weighs the bots, this fixer acts on what they agree on.
 on:
@@ -19,11 +20,6 @@ on:
 
 permissions: {}
 
-# bots post in bursts: a newer review cancels the older wait, so only the last one runs
-concurrency:
-  group: bot-autofix-${{ github.event.pull_request.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
   autofix:
     if: |
@@ -31,6 +27,11 @@ jobs:
       contains(fromJSON('["coderabbitai[bot]","copilot-pull-request-reviewer[bot]","greptile-apps[bot]","gemini-code-assist[bot]","sourcery-ai[bot]","cursor[bot]"]'), github.event.review.user.login)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # bots post in bursts: a newer bot review cancels the older wait, so only the last one runs. This sits on
+    # the job, after its if, so a human's review (which skips the job) never cancels a waiting bot run.
+    concurrency:
+      group: bot-autofix-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
     permissions:
       contents: write
       pull-requests: write

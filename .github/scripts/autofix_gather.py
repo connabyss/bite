@@ -2,7 +2,8 @@
 (.github/workflows/bot-autofix.yml).
 
 It runs only on the maintainer's own pull requests (or Claude's), from a branch in this repo, and at most
-MAX_ROUNDS times per pull request. It prints run=true to $GITHUB_OUTPUT only when there is something new to
+MAX_ROUNDS times per pull request. Rounds and answered threads are remembered in the fixer's own summary comment
+(posted by FIXER, the workflow's GITHUB_TOKEN identity); a look-alike comment from anyone else is ignored. It prints run=true to $GITHUB_OUTPUT only when there is something new to
 fix: a review bot left a review thread nobody has resolved or answered yet, or asked for a change since the
 last push.
 Otherwise Claude never starts, so it costs nothing.
@@ -17,7 +18,7 @@ import re
 import subprocess
 
 MARK = "<!-- bot-autofix -->"
-ROUND_TRAILER = "Bot-autofix-round:"
+FIXER = "github-actions[bot]"  # who posts the summary comment; only its comments are trusted
 MAX_ROUNDS = 2
 AUTHORS = {"connabyss", "claude[bot]"}  # whose pull requests it may push to
 REPO, PR = os.environ["REPO"], os.environ["PR"]
@@ -42,6 +43,20 @@ query($owner: String!, $name: String!, $pr: Int!, $after: String) {
 def gh(*args):
     r = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", check=True)
     return r.stdout
+
+
+def fixer_state(talk):
+    """(rounds run, thread ids answered) from the fixer's own summary comment; other authors are ignored."""
+    rounds, handled = 0, set()
+    for c in talk:
+        body = c.get("body") or ""
+        if MARK not in body or (c.get("user") or {}).get("login") != FIXER:
+            continue
+        m = re.search(r"<!-- rounds: (\d+) -->", body)
+        rounds = max(rounds, int(m.group(1)) if m else 1)
+        m = re.search(r"<!-- handled: (\[.*?\]) -->", body)
+        handled |= set(json.loads(m.group(1))) if m else set()
+    return rounds, handled
 
 
 def api(path):
@@ -94,20 +109,14 @@ def main():
     if pr["user"]["login"] not in AUTHORS:
         return say(False, f"opened by {pr['user']['login']}: the fixer only works on {sorted(AUTHORS)}")
 
+    talk = api(f"repos/{REPO}/issues/{PR}/comments")
+    rounds, handled = fixer_state(talk)  # counted per run, so a round that changed nothing still counts
+    if rounds >= MAX_ROUNDS:
+        return say(False, f"already ran {rounds} rounds (cap {MAX_ROUNDS}): the rest is for a human")
+
     commits = api(f"repos/{REPO}/pulls/{PR}/commits")
-    rounds = [c for c in commits if ROUND_TRAILER in c["commit"]["message"]]
     # an ask only counts if nobody pushed after it (a later push gets a fresh review anyway)
     last_push = max((c["commit"]["committer"]["date"] for c in commits), default="")
-    if len(rounds) >= MAX_ROUNDS:
-        return say(False, f"already ran {len(rounds)} rounds (cap {MAX_ROUNDS}): the rest is for a human")
-
-    talk = api(f"repos/{REPO}/issues/{PR}/comments")
-    summary = [c for c in talk if MARK in (c.get("body") or "")]
-    handled = set()
-    for c in summary:  # the summary comment remembers which threads earlier rounds answered
-        m = re.search(r"<!-- handled: (\[.*?\]) -->", c["body"])
-        handled |= set(json.loads(m.group(1))) if m else set()
-
     reviews = api(f"repos/{REPO}/pulls/{PR}/reviews")
     all_threads = threads()
 
@@ -139,7 +148,7 @@ def main():
     for c in talk:
         if is_bot(c["user"]["login"]) and MARK not in (c.get("body") or ""):
             parts.append(f"## Comment by {c['user']['login']} ({c['updated_at']})\n\n{clip(c['body'], 12000)}")
-            if "<!-- bot-referee -->" in c["body"] and c["updated_at"] > last_push:
+            if "<!-- bot-referee -->" in c["body"] and c["user"]["login"] == FIXER and c["updated_at"] > last_push:
                 new_ask |= "fix it" in c["body"].lower()
 
     if not open_threads and not new_ask:
@@ -148,11 +157,10 @@ def main():
     OUT.mkdir(exist_ok=True)
     (OUT / "bots.md").write_text("\n\n---\n\n".join(parts)[:150000], encoding="utf-8")
     (OUT / "threads.json").write_text(json.dumps(open_threads, indent=1), encoding="utf-8")
-    diff = subprocess.run(["gh", "pr", "diff", PR, "--repo", REPO], capture_output=True, text=True, encoding="utf-8")
-    (OUT / "diff.patch").write_text(diff.stdout[:150000], encoding="utf-8")
+    (OUT / "diff.patch").write_text(gh("pr", "diff", PR, "--repo", REPO)[:150000], encoding="utf-8")
     (OUT / "handled.json").write_text(json.dumps(sorted(handled)), encoding="utf-8")
     return say(True, f"{len(open_threads)} thread(s) to handle, new ask: {new_ask}",
-               round=len(rounds) + 1, head_ref=pr["head"]["ref"])
+               round=rounds + 1, head_ref=pr["head"]["ref"])
 
 
 if __name__ == "__main__":
