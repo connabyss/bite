@@ -121,6 +121,10 @@ def test_a_review_left_out_for_length_is_not_marked_seen(tmp_path, monkeypatch):
     assert mod.main()
     assert json.loads((tmp_path / "out" / "reviews.json").read_text(encoding="utf-8")) == []
     assert "y" * 500 not in (tmp_path / "out" / "bots.md").read_text(encoding="utf-8")
+    # on its own (no open thread), an ask Claude would never see must not start a paid run
+    alone = load(tmp_path, monkeypatch, PR, [COMMIT], [long_review], [])
+    alone.LIMIT = 300
+    assert not alone.main() and outputs(tmp_path)["run"] == "false"
 
 
 def test_sees_graphql_bots_without_the_bot_suffix_and_drops_strangers(tmp_path, monkeypatch):
