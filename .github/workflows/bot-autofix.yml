@@ -21,17 +21,32 @@ on:
 permissions: {}
 
 jobs:
-  autofix:
+  # Bots post in bursts, so this job only waits, and a newer bot review cancels the older wait. Concurrency
+  # sits on the job, after its if, so a human's review (which skips the job) never cancels a waiting bot run.
+  wait:
     if: |
       github.event_name == 'workflow_dispatch' ||
       contains(fromJSON('["coderabbitai[bot]","copilot-pull-request-reviewer[bot]","greptile-apps[bot]","gemini-code-assist[bot]","sourcery-ai[bot]","cursor[bot]"]'), github.event.review.user.login)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    concurrency:
+      group: bot-autofix-wait-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
+    steps:
+      - name: give the other bots and the referee time to finish
+        if: github.event_name != 'workflow_dispatch'
+        run: sleep 480
+
+  # A fix round that has started is never cancelled (that could push half a fix, or mark threads handled
+  # unanswered). A newer round waits its turn, and the gate then sees what this one already did.
+  autofix:
+    needs: wait
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    # bots post in bursts: a newer bot review cancels the older wait, so only the last one runs. This sits on
-    # the job, after its if, so a human's review (which skips the job) never cancels a waiting bot run.
     concurrency:
       group: bot-autofix-${{ github.event.pull_request.number || inputs.pr }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -42,9 +57,6 @@ jobs:
       PR: ${{ github.event.pull_request.number || inputs.pr }}
       AUTOFIX_OUT: /tmp/autofix
     steps:
-      - name: give the other bots and the referee time to finish
-        if: github.event_name != 'workflow_dispatch'
-        run: sleep 480
       # the gate runs from the default branch, never the pull request's code
       - uses: actions/checkout@v7
         with:

@@ -33,7 +33,7 @@ query($owner: String!, $name: String!, $pr: Int!, $after: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line
-          comments(first: 30) { nodes { databaseId body createdAt author { login } } }
+          comments(first: 30) { nodes { databaseId body createdAt author { login __typename } } }
         }
       }
     }
@@ -86,6 +86,11 @@ def is_bot(login):
     return (login or "").endswith("[bot]") or login in {"coderabbitai", "copilot-pull-request-reviewer"}
 
 
+def gql_bot(author):
+    """GraphQL gives bot logins without "[bot]" (greptile-apps), so trust its actor type first."""
+    return bool(author) and (author.get("__typename") == "Bot" or is_bot(author.get("login")))
+
+
 def clean(text):
     return re.sub(r"<!--.*?-->", "", text or "", flags=re.S).strip()
 
@@ -136,12 +141,15 @@ def main():
 
     for t in all_threads:
         cs = t["comments"]["nodes"]
-        if not cs or not is_bot((cs[0]["author"] or {}).get("login")):
+        if not cs or not gql_bot(cs[0]["author"]):
             continue
         root = cs[0]["databaseId"]
         state = "resolved" if t["isResolved"] else ("outdated" if t["isOutdated"] else "open")
         todo = state != "resolved" and root not in handled
+        # only bots and the pull request's own people speak to Claude; anyone else's reply is left out
         convo = "\n\n".join(f"**{(c['author'] or {}).get('login')}** ({c['createdAt']}):\n{clean(c['body'])}"
+                            if gql_bot(c["author"]) or (c["author"] or {}).get("login") in AUTHORS
+                            else f"**{(c['author'] or {}).get('login')}**: [reply left out: not a bot or the author]"
                             for c in cs)
         section = (f"## Thread comment_id={root} on {t['path']} line {t['line']} [{state}"
                    f"{', TO HANDLE' if todo else ', already handled'}]\n\n{convo}")
