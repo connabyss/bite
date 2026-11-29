@@ -16,6 +16,7 @@ import re
 import subprocess
 
 MARK = "<!-- bot-referee -->"
+AUTOFIX = "<!-- bot-autofix -->"
 REPO, PR = os.environ["REPO"], os.environ["PR"]
 OUT = pathlib.Path("referee")
 
@@ -40,7 +41,8 @@ def main():
     inline = api(f"repos/{REPO}/pulls/{PR}/comments")
     talk = api(f"repos/{REPO}/issues/{PR}/comments")
     last_verdict = max((c["updated_at"] for c in talk if MARK in (c.get("body") or "")), default="")
-    talk = [c for c in talk if MARK not in (c.get("body") or "")]
+    # the referee never weighs itself or the auto-fixer (bot-autofix.yml), which acts on its verdict
+    talk = [c for c in talk if MARK not in (c.get("body") or "") and AUTOFIX not in (c.get("body") or "")]
 
     voices, asks, newest, parts = set(), False, "", []
     for r in reviews:
