@@ -46,6 +46,7 @@ def _gather(monkeypatch, tmp_path, talk):
     monkeypatch.setenv("REPO", "o/r")
     monkeypatch.setenv("PR", "1")
     out = tmp_path / "out.txt"
+    out.unlink(missing_ok=True)  # the script appends to $GITHUB_OUTPUT
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     spec = importlib.util.spec_from_file_location("referee_gather", FLOWS.parent / "scripts" / "referee_gather.py")
     gather = importlib.util.module_from_spec(spec)
