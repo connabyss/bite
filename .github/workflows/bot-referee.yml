@@ -19,14 +19,14 @@ on:
 
 permissions: {}
 
-# bots often post in a burst: a newer event cancels the older wait, so only the last one runs
-concurrency:
-  group: bot-referee-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
   # not just 'referee': past-forever's test workflow already has a job by that name
   bot-referee:
+    # bots often post in a burst: a newer qualifying event cancels the older wait, so only the last one runs.
+    # On the job, not the workflow: an event this job skips (a person's comment) must not cancel a bot's run.
+    concurrency:
+      group: bot-referee-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+      cancel-in-progress: true
     if: |
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request_review' && endsWith(github.event.review.user.login, '[bot]') &&
