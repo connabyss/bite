@@ -185,7 +185,9 @@ def app_jwt(app_id, key_path, now=None):
     head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
     body = b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}).encode())
     sig = subprocess.run([find_openssl(), "dgst", "-sha256", "-sign", str(key_path)],
-                         input=f"{head}.{body}".encode(), capture_output=True, check=True).stdout
+                         input=f"{head}.{body}".encode(), capture_output=True, check=True,
+                         # no console window flashing up each pass when the clerk runs hidden (pythonw)
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     return f"{head}.{body}.{b64(sig)}"
 
 

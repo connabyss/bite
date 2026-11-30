@@ -470,3 +470,16 @@ def test_unusable_claude_answer_is_not_paid_for_again_while_lm_studio_sleeps():
     c.run()
     assert [k for k, _ in brain.calls] == ["claude", "local"] and c.spent() == 0.2
     assert c.state["explained"] and not c.state["claude_failed"]
+
+
+def test_signing_in_opens_no_console_window(monkeypatch):
+    import subprocess
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"sig")
+    monkeypatch.setattr(nc.subprocess, "run", run)
+    monkeypatch.setattr(nc, "find_openssl", lambda: "openssl")
+    nc.app_jwt("1", Path("key.pem"), now=NOW)
+    assert seen.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0) and "creationflags" in seen
