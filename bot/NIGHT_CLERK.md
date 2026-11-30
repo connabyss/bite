@@ -10,7 +10,7 @@ anyone learning to code.
 
 | Job | What happens | Brain |
 | --- | --- | --- |
-| explain | On each pull request, one note: **what changed**, **why**, and **one thing to learn**. Edited in place when new commits land. | Local model in LM Studio. Diffs too long for it go to Claude (Opus 5.5, $3 a month cap); past the cap it explains from the description and file list. |
+| explain | On each pull request, one note: **what changed**, **why**, and **one thing to learn**. Edited in place when new commits land. | Local model in LM Studio only, so it costs nothing. A diff too long to read at once is read in parts (up to 8), and the note is written from those parts. |
 | digest | Each morning (8 AM PC time, or the first time the PC is on after that), one entry on the pinned **The Night Ledger** issue: what merged, what opened, new issues, and the night's lessons. Quiet nights post nothing. | None: plain code rolls up its own notes. |
 | label | New issues with no label get one or two from a fixed list (bug, documentation, enhancement, question, accessibility, fool-bite). No comment. | Local model |
 
@@ -24,6 +24,7 @@ Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes sta
 - Model text is cleaned before it's posted: no @-pings, no links, no HTML, no runaway length.
 - The app's private key, `night_clerk.json`, its memory and its log stay on the PC (they're in `.gitignore`).
 - It starts in dry run: it prints what it would post and posts nothing until `"dry_run": false`.
+- No paid AI: everything runs on the local model, with no API key.
 - PC off = nothing runs. On the next start it catches up on everything since its first run.
 
 ## Set it up (once)

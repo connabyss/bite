@@ -54,25 +54,20 @@ class FakeGitHub:
 
 
 class FakeBrain:
-    def __init__(self, local=None, claude=None, up=True, claude_ready=False, cost=0.05):
+    def __init__(self, local=None, up=True):
         self.local_answer = GOOD if local is None else local
-        self.claude_answer = GOOD if claude is None else claude
-        self.up, self.ready, self.cost = up, claude_ready, cost
+        self.up = up
         self.calls = []
 
     def local_up(self):
         return self.up
 
     def local(self, system, user, schema):
+        if schema is nc.PART_SCHEMA:
+            self.calls.append(("part", user))
+            return {"summary": f"summary of part {len(self.calls)}"}
         self.calls.append(("local", user))
         return self.local_answer
-
-    def claude_ready(self):
-        return self.ready
-
-    def claude(self, system, user):
-        self.calls.append(("claude", user))
-        return self.claude_answer, self.cost
 
 
 def pr(number=7, sha="abc1234def", title="feat: thing", created=NEW, login="connabyss", **kw):
@@ -203,42 +198,42 @@ def test_lm_studio_asleep_means_try_later_not_skip():
     assert len(gh.writes) == 1
 
 
-# ------------------------------------------------------------ routing and the spending cap
+# ------------------------------------------------------------ local model only, long diffs in parts
 
-def test_small_diff_stays_local_even_when_claude_is_ready():
+def test_small_diff_is_read_whole_by_the_local_model():
     gh = FakeGitHub(pulls=[pr()], files={7: [f(".github/workflows/tests.yml")]})
-    brain = FakeBrain(claude_ready=True)
+    brain = FakeBrain()
     clerk(gh, brain).run()
     assert [k for k, _ in brain.calls] == ["local"]
+    assert "Written by a local model (gpt-oss-20b)" in gh.writes[0][2]["body"]
 
 
-def test_long_diff_goes_to_claude_and_is_counted():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude_ready=True, cost=0.12)
+def test_long_diff_is_read_in_parts_then_explained_from_them():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 9000), f("bite.py", "+y" * 9000),
+                                              f("repo.py", "+z" * 9000)]})
+    brain = FakeBrain()
     c = clerk(gh, brain)
     c.run()
-    assert [k for k, _ in brain.calls] == ["claude"]
-    assert c.spent() == pytest.approx(0.12)
-    assert "Written by Claude" in gh.writes[0][2]["body"]
+    kinds = [k for k, _ in brain.calls]
+    assert kinds == ["part"] * (len(kinds) - 1) + ["local"] and len(kinds) >= 3
+    final = brain.calls[-1][1]
+    assert "summary of part 1" in final and "+x+x" not in final and "feat: thing" in final
+    assert all(len(u) < nc.DEFAULTS["local_max_chars"] + 5000 for _, u in brain.calls)
+    assert f"reading the diff in {len(kinds) - 1} parts" in gh.writes[0][2]["body"]
 
 
-def test_long_diff_over_the_cap_falls_back_to_the_description():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude_ready=True)
-    c = clerk(gh, brain, st=state(spend={nc.month(NOW): 3.0}))
-    c.run()
-    [(kind, prompt)] = brain.calls
-    assert kind == "local" and "+x+x" not in prompt and "recent.py" in prompt
-    assert "reading only the description and file list" in gh.writes[0][2]["body"]
+def test_diff_parts_keep_whole_files_cut_big_ones_and_name_what_is_left_out():
+    files = [f("a.py", "+a" * 10), f("big.py", "+b" * 300), f("c.py", "+c" * 10), f("d.py", "+d" * 400)]
+    parts, left_out = nc.diff_parts(files, 200, 4)
+    assert len(parts) == 4 and all(len(p) <= 200 for p in parts)
+    assert parts[0] == "--- a.py\n" + "+a" * 10 and parts[1].startswith("--- big.py")
+    assert left_out == ["big.py", "c.py", "d.py"]  # big.py only partly read
 
 
-def test_claude_error_falls_back_to_local():
-    class Broken(FakeBrain):
-        def claude(self, system, user):
-            raise RuntimeError("overloaded")
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    clerk(gh, Broken(claude_ready=True)).run()
-    assert "a local model" in gh.writes[0][2]["body"]
+def test_no_paid_ai_anywhere():
+    src = (Path(__file__).parent.parent / "bot" / "night_clerk.py").read_text(encoding="utf-8")
+    assert "anthropic" not in src.lower() and "ANTHROPIC_API_KEY" not in src
+    assert not any(k.startswith("claude") for k in nc.DEFAULTS)
 
 
 def test_parse_json_finds_the_object_inside_words():
@@ -363,26 +358,6 @@ def test_secrets_stay_out_of_git():
         assert name in ignored
 
 
-def test_billed_claude_answer_that_fails_to_parse_still_counts(monkeypatch):
-    import sys
-    import types
-    msg = types.SimpleNamespace(usage=types.SimpleNamespace(input_tokens=1000, output_tokens=1000),
-                                stop_reason="end_turn",
-                                content=[types.SimpleNamespace(type="text", text="no json here")])
-    fake = types.SimpleNamespace(Anthropic=lambda: types.SimpleNamespace(
-        beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **k: msg))))
-    monkeypatch.setitem(sys.modules, "anthropic", fake)
-    answer, cost = nc.Brain({**nc.DEFAULTS}).claude("s", "u")
-    assert answer == {} and cost > 0
-
-
-def test_claude_not_used_when_worst_case_would_pass_the_cap():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude_ready=True)
-    clerk(gh, brain, st=state(spend={nc.month(NOW): 2.99})).run()
-    assert [k for k, _ in brain.calls] == ["local"]
-
-
 def test_model_failure_does_not_skip_the_digest():
     class Boom(FakeBrain):
         def local(self, system, user, schema):
@@ -398,24 +373,6 @@ def test_digest_reports_a_pull_request_opened_then_closed_unmerged():
     c = clerk(gh, jobs={"explain": False, "label": False, "digest": True}, digest_hour=0)
     c.digest("connabyss/bite", force=True)
     assert "#9" in gh.writes[-1][2]["body"]
-
-
-def test_dry_run_never_pays_for_claude():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude_ready=True)
-    c = clerk(gh, brain, dry_run=True)
-    c.run()
-    assert [k for k, _ in brain.calls] == ["local"] and c.spent() == 0
-
-
-def test_unusable_claude_answer_falls_back_to_local_and_is_not_paid_for_twice():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude={}, claude_ready=True, cost=0.2)
-    c = clerk(gh, brain)
-    c.run()
-    c.run()
-    assert [k for k, _ in brain.calls] == ["claude", "local"]
-    assert c.spent() == 0.2 and c.state["explained"]
 
 
 def test_dry_run_loop_keeps_its_first_start_time(tmp_path, monkeypatch):
@@ -437,7 +394,7 @@ def test_dry_run_loop_keeps_its_first_start_time(tmp_path, monkeypatch):
     assert len(seen) == 3 and len(set(seen)) == 1
 
 
-def test_refused_post_reuses_the_paid_note_next_pass():
+def test_refused_post_reuses_the_written_note_next_pass():
     class Refuses(FakeGitHub):
         refused = False
 
@@ -447,29 +404,18 @@ def test_refused_post_reuses_the_paid_note_next_pass():
                 raise OSError("HTTP Error 403: Forbidden")
             return super().post(path, data)
     gh = Refuses(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude_ready=True, cost=0.1)
+    brain = FakeBrain()
     c = clerk(gh, brain)
     c.run()
+    calls = len(brain.calls)
     c.run()
-    assert [k for k, _ in brain.calls] == ["claude"] and c.spent() == 0.1
+    assert len(brain.calls) == calls
     assert len(gh.writes) == 1 and c.state["explained"] and not c.state["drafts"]
 
 
 def test_token_can_comment_on_pull_requests():
     import inspect
     assert '"pull_requests": "write"' in inspect.getsource(nc.install_token)
-
-
-def test_unusable_claude_answer_is_not_paid_for_again_while_lm_studio_sleeps():
-    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
-    brain = FakeBrain(claude={}, claude_ready=True, up=False, cost=0.2)
-    c = clerk(gh, brain)
-    c.run()
-    c.run()
-    brain.up = True
-    c.run()
-    assert [k for k, _ in brain.calls] == ["claude", "local"] and c.spent() == 0.2
-    assert c.state["explained"] and not c.state["claude_failed"]
 
 
 def test_signing_in_opens_no_console_window(monkeypatch):
