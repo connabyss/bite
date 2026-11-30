@@ -14,10 +14,13 @@ on:
   pull_request:
     types: [opened, synchronize]
 
-# One run per pull request at a time, in order, so a late stop can't undo a newer Dependabot push's auto-merge.
+# One run per pull request at a time. GitHub doesn't promise runs start in push order, so each job checks the
+# live head before acting and a stale run does nothing. queue: max keeps every pending run (up to 100) instead
+# of letting a newer one replace it, so a waiting stop run is never dropped.
 concurrency:
   group: dependabot-auto-merge-${{ github.event.pull_request.number }}
   cancel-in-progress: false
+  queue: max
 
 permissions: {}
 

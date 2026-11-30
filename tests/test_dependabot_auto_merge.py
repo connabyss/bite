@@ -1,7 +1,13 @@
 """Dependabot's grouped minor and patch updates get auto-merge switched on; major updates never do (2026-11-27).
 Bite #270 sat open and green because the repo allowed auto-merge but nothing turned it on. No key, no network."""
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 KIT = Path(__file__).resolve().parent.parent
 FLOW = (KIT / ".github" / "workflows" / "dependabot-auto-merge.yml").read_text(encoding="utf-8")
@@ -60,4 +66,34 @@ def test_a_push_by_someone_else_switches_auto_merge_back_off():
     # CodeRabbit on past-forever#67, round 2: runs go one at a time per PR, and a stop only acts on its own push
     assert "group: dependabot-auto-merge-${{ github.event.pull_request.number }}" in FLOW
     assert "cancel-in-progress: false" in FLOW
+    assert "queue: max" in FLOW  # a waiting stop run is never replaced by a newer pending run
     assert 'if [ "$state" = "$HEAD_SHA true" ]; then' in stop
+
+
+BRANCH_THAT_QUALIFIES = "dependabot/github_actions/actions-dd39455b1f"
+
+
+def _step(job):
+    # the shell script of one job's single `run: |` step, as bash will see it
+    section = FLOW.split(f"\n  {job}:\n", 1)[1].split("\n  stop-auto-merge:\n", 1)[0]
+    lines = section.split("      - run: |\n", 1)[1].splitlines()
+    return "\n".join(line[10:] for line in lines) + "\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs the step with bash")
+@pytest.mark.parametrize("job", ["auto-merge", "stop-auto-merge"])
+def test_a_failed_gh_api_call_fails_the_job(job, tmp_path):
+    # CodeRabbit on bite#286: `if [ "$(gh api ...)" = true ]` hides a failed lookup (set -e doesn't reach inside the
+    # test), so the stop job passed as "already off". Each lookup must fail the job and touch nothing.
+    log = tmp_path / "gh.log"
+    fake = tmp_path / "gh"
+    fake.write_text('#!/bin/sh\necho "$*" >> "$GH_LOG"\n[ "$1" = api ] && exit 1\nexit 0\n', encoding="utf-8")
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", GH_LOG=str(log), HEAD_SHA="abc123",
+               PR_API="https://api.github.com/repos/o/r/pulls/1", PR_URL="https://github.com/o/r/pull/1",
+               BRANCH=BRANCH_THAT_QUALIFIES)
+    done = subprocess.run(["bash", "-c", _step(job)], env=env, capture_output=True, text=True)
+    calls = log.read_text(encoding="utf-8") if log.exists() else ""
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert calls.startswith("api "), calls
+    assert "pr merge" not in calls, calls
