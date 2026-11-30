@@ -429,3 +429,16 @@ def test_signing_in_opens_no_console_window(monkeypatch):
     monkeypatch.setattr(nc, "find_openssl", lambda: "openssl")
     nc.app_jwt("1", Path("key.pem"), now=NOW)
     assert seen.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0) and "creationflags" in seen
+
+
+def test_empty_part_summary_posts_nothing_and_tries_again():
+    class Blank(FakeBrain):
+        def local(self, system, user, schema):
+            if schema is nc.PART_SCHEMA:
+                self.calls.append(("part", user))
+                return {"summary": ""}
+            return super().local(system, user, schema)
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    c = clerk(gh, Blank())
+    c.run()
+    assert gh.writes == [] and "connabyss/bite#7" not in c.state["explained"]

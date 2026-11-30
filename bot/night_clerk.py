@@ -412,9 +412,9 @@ class Clerk:
                 self.state["explained"][key] = sha
 
     def ask(self, head, files):
-        """(answer, who wrote it), or (None, "asleep") when LM Studio isn't up. Local model only."""
+        """(answer, who wrote it), or (None, why not). Local model only."""
         if not self.brain.local_up():
-            return None, "asleep"
+            return None, "LM Studio is asleep"
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
         diff = diff_text(files)
         if len(diff) <= self.cfg["local_max_chars"]:
@@ -425,7 +425,10 @@ class Clerk:
         for n, part in enumerate(parts, 1):
             answer = self.brain.local(PART_SYSTEM, f"{head}\n\nPart {n} of {len(parts)} of the diff:\n{part}",
                                       PART_SCHEMA)
-            notes.append(f"- Part {n}: {clean(answer.get('summary'), 800)}")
+            summary = clean(answer.get("summary"), 800)
+            if not summary:  # an empty part would leave a note that says it read the diff when it didn't
+                return None, f"the local model gave no summary for part {n}"
+            notes.append(f"- Part {n}: {summary}")
         if left_out:
             notes.append(f"- Not read, or only partly read (past the last part): {', '.join(left_out)}")
         prompt = f"{head}\n\nThe diff was too long to read at once. Notes on each part of it:\n" + "\n".join(notes)
@@ -444,7 +447,7 @@ class Clerk:
                 f"Files: {', '.join(f['filename'] for f in files)}")
         answer, who = self.ask(head, files)
         if answer is None:
-            self.log(f"{repo}#{pr['number']}: LM Studio is asleep; trying again next pass")
+            self.log(f"{repo}#{pr['number']}: no note this pass ({who}); trying again next pass")
             return False
         parts = tidy(answer)
         if not parts:
