@@ -102,3 +102,12 @@ def test_referee_counts_a_remark_that_lands_while_the_verdict_is_written(monkeyp
     flow = (FLOWS / "bot-referee.yml").read_text(encoding="utf-8")
     assert "<!-- referee-seen: $SEEN -->" in flow and "SEEN: ${{ steps.gather.outputs.seen }}" in flow
     assert 'select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- bot-referee -->")))' in flow
+
+
+def test_referee_without_a_verdict_warns_instead_of_failing():
+    # 11-30, past-forever run 46483672938: Claude ended without writing referee/verdict.md, the job failed and
+    # sent a failure alert for a pull request that was fine. A skipped round is a warning, not a red X.
+    post = REFEREE[REFEREE.index("- name: post or update the one verdict comment"):]
+    no_verdict = next(line for line in post.splitlines() if "[ -s referee/verdict.md ]" in line)
+    assert "exit 0" in no_verdict and "exit 1" not in no_verdict and "::warning::" in no_verdict
+    assert "Always finish by saving referee/verdict.md with the Write tool" in REFEREE
