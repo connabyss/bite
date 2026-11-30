@@ -30,7 +30,7 @@ Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes sta
 
 1. Create the app with this link (everything is filled in; `night-clerk` was taken, so the app is `night-clerk-bite`; then
    **Create GitHub App**):
-   https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=read&contents=read&metadata=read
+   https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read&metadata=read
 2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
 3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`.
 4. Put `night_clerk.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
@@ -42,6 +42,7 @@ Try it first, posting nothing: `python night_clerk.py --sample 287` (one note) o
 
 ## If the key leaks
 
-App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. The app has Issues: write, so a
-leaked key can also edit or close existing issues. The local write checks in night_clerk.py do not limit a stolen
-key, which can call GitHub directly. It cannot touch code or merge.
+App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. The app has Issues:
+write and Pull requests: write (GitHub needs that one for any comment on a pull request), so a leaked key can also
+edit or close existing issues and pull requests. The local write checks in night_clerk.py do not limit a stolen
+key, which can call GitHub directly. With Contents: read it still can't change code or merge.

@@ -398,3 +398,63 @@ def test_digest_reports_a_pull_request_opened_then_closed_unmerged():
     c = clerk(gh, jobs={"explain": False, "label": False, "digest": True}, digest_hour=0)
     c.digest("connabyss/bite", force=True)
     assert "#9" in gh.writes[-1][2]["body"]
+
+
+def test_dry_run_never_pays_for_claude():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    brain = FakeBrain(claude_ready=True)
+    c = clerk(gh, brain, dry_run=True)
+    c.run()
+    assert [k for k, _ in brain.calls] == ["local"] and c.spent() == 0
+
+
+def test_unusable_claude_answer_falls_back_to_local_and_is_not_paid_for_twice():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    brain = FakeBrain(claude={}, claude_ready=True, cost=0.2)
+    c = clerk(gh, brain)
+    c.run()
+    c.run()
+    assert [k for k, _ in brain.calls] == ["claude", "local"]
+    assert c.spent() == 0.2 and c.state["explained"]
+
+
+def test_dry_run_loop_keeps_its_first_start_time(tmp_path, monkeypatch):
+    (tmp_path / "night_clerk.json").write_text(json.dumps({"app_id": "1", "dry_run": True}), encoding="utf-8")
+    (tmp_path / nc.DEFAULTS["key_file"]).write_text("not a real key", encoding="utf-8")
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    monkeypatch.setattr(nc, "install_token", lambda cfg, repo: FakeGitHub())
+    clock = iter(range(NOW, NOW + 10_000, 600))
+    monkeypatch.setattr(nc.time, "time", lambda: next(clock))
+    seen = []
+    monkeypatch.setattr(nc.Clerk, "run", lambda self: seen.append(self.state["since"]))
+
+    def sleep(_):
+        if len(seen) >= 3:
+            raise StopIteration
+    monkeypatch.setattr(nc.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        nc.main(["--config", str(tmp_path / "night_clerk.json")])
+    assert len(seen) == 3 and len(set(seen)) == 1
+
+
+def test_refused_post_reuses_the_paid_note_next_pass():
+    class Refuses(FakeGitHub):
+        refused = False
+
+        def post(self, path, data):
+            if not self.refused:
+                self.refused = True
+                raise OSError("HTTP Error 403: Forbidden")
+            return super().post(path, data)
+    gh = Refuses(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    brain = FakeBrain(claude_ready=True, cost=0.1)
+    c = clerk(gh, brain)
+    c.run()
+    c.run()
+    assert [k for k, _ in brain.calls] == ["claude"] and c.spent() == 0.1
+    assert len(gh.writes) == 1 and c.state["explained"] and not c.state["drafts"]
+
+
+def test_token_can_comment_on_pull_requests():
+    import inspect
+    assert '"pull_requests": "write"' in inspect.getsource(nc.install_token)

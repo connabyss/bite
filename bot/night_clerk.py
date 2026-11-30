@@ -83,7 +83,7 @@ def load_config(path):
 def new_state(now):
     # First run: only things from now on. Old open pull requests get a note when they get a new commit.
     return {"since": iso(now), "explained": {}, "entries": {}, "labeled": [], "spend": {},
-            "ledger_issue": 0, "last_digest": iso(now - 86400), "last_digest_day": ""}
+            "ledger_issue": 0, "last_digest": iso(now - 86400), "last_digest_day": "", "drafts": {}}
 
 
 def load_state(path, now):
@@ -195,7 +195,8 @@ def install_token(cfg, repo):
     inst = app.get(f"/repos/{repo}/installation")
     tok = app.post(f"/app/installations/{inst['id']}/access_tokens", {
         "repositories": [repo.split("/")[1]],
-        "permissions": {"issues": "write", "pull_requests": "read", "contents": "read", "metadata": "read"},
+        # GitHub refuses a comment on a pull request without Pull requests: write, even through the issues API
+        "permissions": {"issues": "write", "pull_requests": "write", "contents": "read", "metadata": "read"},
     })
     return GitHub(tok["token"])
 
@@ -425,14 +426,19 @@ class Clerk:
         local_fits = size <= self.cfg["local_max_chars"]
         p_in, p_out = self.cfg["claude_price"]
         worst = size / 3 * p_in + 16000 * p_out  # a conservative cost bound for this request
-        claude_ok = (self.brain.claude_ready() and self.spent() + worst <= self.cfg["claude_month_cap_usd"]
+        # a dry run or preview never pays: its state is thrown away, so the spend would go uncounted
+        claude_ok = (not self.cfg["dry_run"] and self.brain.claude_ready()
+                     and self.spent() + worst <= self.cfg["claude_month_cap_usd"]
                      and size <= self.cfg["claude_max_chars"])
         if not local_fits and claude_ok:
             try:
                 answer, cost = self.brain.claude(EXPLAIN_SYSTEM, prompt)
                 self.spend(cost)
                 self.log(f"Claude explained a long diff for ${cost:.3f} (month so far ${self.spent():.2f})")
-                return answer, "Claude"
+                if tidy(answer):
+                    return answer, "Claude"
+                # an unusable paid answer: don't pay again next pass, fall back to the local model below
+                self.log("Claude's answer was missing a part; using the local model instead")
             except Exception as e:  # any API trouble: fall back below, never stop the clerk
                 self.log(f"Claude didn't answer ({e})")
         if not self.brain.local_up():
@@ -445,6 +451,13 @@ class Clerk:
         return self.brain.local(EXPLAIN_SYSTEM, prompt, EXPLAIN_SCHEMA), who
 
     def explain(self, repo, pr):
+        key = f"{repo}#{pr['number']}"
+        draft = self.state["drafts"].get(key)
+        if draft and draft["sha"] == pr["head"]["sha"]:
+            # written last pass but GitHub refused the post: send the same note, don't pay for a new one
+            self.post_or_edit(repo, pr["number"], draft["body"])
+            del self.state["drafts"][key]
+            return True
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
         diff = diff_text(files)
         prompt = (f"Title: {pr.get('title')}\n\nDescription:\n{(pr.get('body') or '')[:4000]}\n\n"
@@ -458,7 +471,10 @@ class Clerk:
             self.log(f"{repo}#{pr['number']}: the model's answer was missing a part; trying again next pass")
             return False
         self.state["entries"][str(pr["number"])] = {"what": parts["what"], "learn": parts["learn"]}
-        self.post_or_edit(repo, pr["number"], explain_body(pr["head"]["sha"], parts, who))
+        body = explain_body(pr["head"]["sha"], parts, who)
+        self.state["drafts"][key] = {"sha": pr["head"]["sha"], "body": body}  # kept if the post fails
+        self.post_or_edit(repo, pr["number"], body)
+        del self.state["drafts"][key]
         return True
 
     def post_or_edit(self, repo, number, body):
@@ -562,9 +578,12 @@ def main(argv=None):
         raise SystemExit("~ Night Clerk needs app_id in night_clerk.json and the app's .pem key next to it. "
                          "See NIGHT_CLERK.md.")
     log(f"Night Clerk clocked in ({'dry run: posts nothing' if cfg['dry_run'] else 'live'}).")
+    started = time.time()
     while True:
         now = time.time()
-        state = load_state(state_path, now)
+        # a first run (no state file yet) starts watching from when it clocked in, every pass: a dry run saves
+        # no state, so a fresh start time each pass would skip everything that came in between
+        state = load_state(state_path, started)
         try:
             for repo in cfg["repos"]:
                 Clerk({**cfg, "repos": [repo]}, install_token(cfg, repo), brain, state, now, log).run()
