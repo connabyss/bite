@@ -42,5 +42,6 @@ Try it first, posting nothing: `python night_clerk.py --sample 287` (one note) o
 
 ## If the key leaks
 
-App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. With these
-permissions the worst a leaked key can do is comment, label and open issues on bite.
+App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. The app has Issues: write, so a
+leaked key can also edit or close existing issues. The local write checks in night_clerk.py do not limit a stolen
+key, which can call GitHub directly. It cannot touch code or merge.

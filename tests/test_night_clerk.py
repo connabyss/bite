@@ -28,6 +28,8 @@ class FakeGitHub:
     def pages(self, path, limit=10):
         if path.endswith("/pulls?state=open"):
             return self.pulls
+        if "/pulls?state=all" in path:
+            return self.pulls + self.closed
         if "/pulls?state=closed" in path:
             return self.closed
         if "/files" in path:
@@ -359,3 +361,40 @@ def test_secrets_stay_out_of_git():
     ignored = (Path(__file__).parent.parent / ".gitignore").read_text(encoding="utf-8")
     for name in ("bot/night_clerk.json", "bot/*.pem", "bot/night_clerk_state.json"):
         assert name in ignored
+
+
+def test_billed_claude_answer_that_fails_to_parse_still_counts(monkeypatch):
+    import sys
+    import types
+    msg = types.SimpleNamespace(usage=types.SimpleNamespace(input_tokens=1000, output_tokens=1000),
+                                stop_reason="end_turn",
+                                content=[types.SimpleNamespace(type="text", text="no json here")])
+    fake = types.SimpleNamespace(Anthropic=lambda: types.SimpleNamespace(
+        beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **k: msg))))
+    monkeypatch.setitem(sys.modules, "anthropic", fake)
+    answer, cost = nc.Brain({**nc.DEFAULTS}).claude("s", "u")
+    assert answer == {} and cost > 0
+
+
+def test_claude_not_used_when_worst_case_would_pass_the_cap():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    brain = FakeBrain(claude_ready=True)
+    clerk(gh, brain, st=state(spend={nc.month(NOW): 2.99})).run()
+    assert [k for k, _ in brain.calls] == ["local"]
+
+
+def test_model_failure_does_not_skip_the_digest():
+    class Boom(FakeBrain):
+        def local(self, system, user, schema):
+            raise ValueError("no JSON in the model's answer")
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py")]})
+    c = clerk(gh, Boom(), jobs={"explain": True, "label": False, "digest": True}, digest_hour=0)
+    c.run()
+    assert c.state["last_digest_day"]
+
+
+def test_digest_reports_a_pull_request_opened_then_closed_unmerged():
+    gh = FakeGitHub(closed=[pr(number=9, created=NEW, merged_at=None, state="closed")])
+    c = clerk(gh, jobs={"explain": False, "label": False, "digest": True}, digest_hour=0)
+    c.digest("connabyss/bite", force=True)
+    assert "#9" in gh.writes[-1][2]["body"]

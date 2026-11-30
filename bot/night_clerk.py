@@ -291,7 +291,10 @@ class Brain:
         if msg.stop_reason == "refusal":
             return {}, cost
         text = "".join(b.text for b in msg.content if b.type == "text")
-        return parse_json(text), cost
+        try:
+            return parse_json(text), cost
+        except ValueError:
+            return {}, cost  # the call was billed: hand the cost back instead of losing it in an exception
 
 
 # ---------------------------------------------------------------- writing it down
@@ -393,10 +396,12 @@ class Clerk:
 
     def run(self):
         for repo in self.cfg["repos"]:
-            if self.cfg["jobs"].get("explain"):
-                self.explain_all(repo)
-            if self.cfg["jobs"].get("label"):
-                self.label_all(repo)
+            for job in ("explain", "label"):
+                if self.cfg["jobs"].get(job):
+                    try:
+                        getattr(self, f"{job}_all")(repo)
+                    except (OSError, ValueError, KeyError) as e:  # a model hiccup must not skip the digest
+                        self.log(f"~ {job} job failed for {repo}: {e}")
             if self.cfg["jobs"].get("digest"):
                 self.digest(repo)
 
@@ -418,7 +423,9 @@ class Clerk:
     def ask(self, prompt, size):
         """(answer, who wrote it), or (None, reason) when nobody could."""
         local_fits = size <= self.cfg["local_max_chars"]
-        claude_ok = (self.brain.claude_ready() and self.spent() < self.cfg["claude_month_cap_usd"]
+        p_in, p_out = self.cfg["claude_price"]
+        worst = size / 3 * p_in + 16000 * p_out  # a conservative cost bound for this request
+        claude_ok = (self.brain.claude_ready() and self.spent() + worst <= self.cfg["claude_month_cap_usd"]
                      and size <= self.cfg["claude_max_chars"])
         if not local_fits and claude_ok:
             try:
@@ -498,8 +505,8 @@ class Clerk:
         since = self.state["last_digest"]
         merged = [p for p in self.gh.pages(f"/repos/{repo}/pulls?state=closed&sort=updated&direction=desc", limit=2)
                   if (p.get("merged_at") or "") >= since]
-        opened = [p for p in self.gh.pages(f"/repos/{repo}/pulls?state=open")
-                  if p["created_at"] >= since and p["user"]["login"] not in self.cfg["skip_authors"]]
+        opened = [p for p in self.gh.pages(f"/repos/{repo}/pulls?state=all&sort=created&direction=desc", limit=2)
+                  if p["created_at"] >= since and not p.get("merged_at") and p["user"]["login"] not in self.cfg["skip_authors"]]
         issues = [i for i in self.gh.pages(f"/repos/{repo}/issues?state=all&since={since}")
                   if "pull_request" not in i and i["created_at"] >= since and i["number"] != self.ledger_number()]
         if merged or opened or issues:
