@@ -1,0 +1,46 @@
+# Night Clerk
+
+CH's own explainer bot for this repo. It runs on CH's PC (not in GitHub Actions) and posts as **night-clerk-bite[bot]** (the app is named night-clerk-bite).
+Code: `night_clerk.py`. Tests: `tests/test_night_clerk.py`.
+
+It isn't a reviewer. Tests and code checks stay with Bite and CodeRabbit. Night Clerk explains, in plain words, for
+anyone learning to code.
+
+## What it does
+
+| Job | What happens | Brain |
+| --- | --- | --- |
+| explain | On each pull request, one note: **what changed**, **why**, and **one thing to learn**. Edited in place when new commits land. | Local model in LM Studio. Diffs too long for it go to Claude (Opus 5.5, $3 a month cap); past the cap it explains from the description and file list. |
+| digest | Each morning (8 AM PC time, or the first time the PC is on after that), one entry on the pinned **The Night Ledger** issue: what merged, what opened, new issues, and the night's lessons. Quiet nights post nothing. | None: plain code rolls up its own notes. |
+| label | New issues with no label get one or two from a fixed list (bug, documentation, enhancement, question, accessibility, fool-bite). No comment. | Local model |
+
+Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes stay with `bot-autofix.yml`.
+
+## How it stays safe
+
+- It never merges, approves, pushes, closes or deletes. `write_allowed()` lets only comments, comment edits, labels
+  and opening the one ledger issue through, and the token it asks GitHub for has Contents: read, so GitHub would
+  refuse a merge anyway.
+- Model text is cleaned before it's posted: no @-pings, no links, no HTML, no runaway length.
+- The app's private key, `night_clerk.json`, its memory and its log stay on the PC (they're in `.gitignore`).
+- It starts in dry run: it prints what it would post and posts nothing until `"dry_run": false`.
+- PC off = nothing runs. On the next start it catches up on everything since its first run.
+
+## Set it up (once)
+
+1. Create the app with this link (everything is filled in; `night-clerk` was taken, so the app is `night-clerk-bite`; then
+   **Create GitHub App**):
+   https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=read&contents=read&metadata=read
+2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
+3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`.
+4. Put `night_clerk.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
+   `night_clerk.example.json` with the App ID) in one folder, e.g. `Desktop\night-clerk`.
+5. Start LM Studio's server with the model (StartQwen.bat does it), then `python night_clerk.py`.
+6. After the first digest opens **The Night Ledger** issue, pin it once on GitHub.
+
+Try it first, posting nothing: `python night_clerk.py --sample 287` (one note) or `--digest` (this morning's entry).
+
+## If the key leaks
+
+App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. With these
+permissions the worst a leaked key can do is comment, label and open issues on bite.
