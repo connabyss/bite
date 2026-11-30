@@ -440,5 +440,9 @@ def test_empty_part_summary_posts_nothing_and_tries_again():
             return super().local(system, user, schema)
     gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
     c = clerk(gh, Blank())
+    said = []
+    c.log = said.append
     c.run()
     assert gh.writes == [] and "connabyss/bite#7" not in c.state["explained"]
+    # the log says why, so CH isn't told "LM Studio is asleep" when it was the model's blank answer
+    assert any("connabyss/bite#7" in m and "no summary for part 1" in m and "trying again" in m for m in said)
