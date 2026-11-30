@@ -83,7 +83,7 @@ def load_config(path):
 def new_state(now):
     # First run: only things from now on. Old open pull requests get a note when they get a new commit.
     return {"since": iso(now), "explained": {}, "entries": {}, "labeled": [], "spend": {},
-            "ledger_issue": 0, "last_digest": iso(now - 86400), "last_digest_day": "", "drafts": {}}
+            "ledger_issue": 0, "last_digest": iso(now - 86400), "last_digest_day": "", "drafts": {}, "claude_failed": {}}
 
 
 def load_state(path, now):
@@ -421,13 +421,14 @@ class Clerk:
             if self.explain(repo, pr):
                 self.state["explained"][key] = sha
 
-    def ask(self, prompt, size):
+    def ask(self, prompt, size, key=None, sha=None):
         """(answer, who wrote it), or (None, reason) when nobody could."""
         local_fits = size <= self.cfg["local_max_chars"]
         p_in, p_out = self.cfg["claude_price"]
         worst = size / 3 * p_in + 16000 * p_out  # a conservative cost bound for this request
         # a dry run or preview never pays: its state is thrown away, so the spend would go uncounted
         claude_ok = (not self.cfg["dry_run"] and self.brain.claude_ready()
+                     and (key is None or self.state["claude_failed"].get(key) != sha)
                      and self.spent() + worst <= self.cfg["claude_month_cap_usd"]
                      and size <= self.cfg["claude_max_chars"])
         if not local_fits and claude_ok:
@@ -437,7 +438,9 @@ class Clerk:
                 self.log(f"Claude explained a long diff for ${cost:.3f} (month so far ${self.spent():.2f})")
                 if tidy(answer):
                     return answer, "Claude"
-                # an unusable paid answer: don't pay again next pass, fall back to the local model below
+                # an unusable paid answer: remember it, so this commit only goes to the local model from now on
+                if key is not None:
+                    self.state["claude_failed"][key] = sha
                 self.log("Claude's answer was missing a part; using the local model instead")
             except Exception as e:  # any API trouble: fall back below, never stop the clerk
                 self.log(f"Claude didn't answer ({e})")
@@ -462,7 +465,7 @@ class Clerk:
         diff = diff_text(files)
         prompt = (f"Title: {pr.get('title')}\n\nDescription:\n{(pr.get('body') or '')[:4000]}\n\n"
                   f"Files: {', '.join(f['filename'] for f in files)}\n\nDiff:\n{diff}")
-        answer, who = self.ask(prompt, len(diff))
+        answer, who = self.ask(prompt, len(diff), key, pr["head"]["sha"])
         if answer is None:
             self.log(f"{repo}#{pr['number']}: LM Studio is asleep; trying again next pass")
             return False
@@ -475,6 +478,7 @@ class Clerk:
         self.state["drafts"][key] = {"sha": pr["head"]["sha"], "body": body}  # kept if the post fails
         self.post_or_edit(repo, pr["number"], body)
         del self.state["drafts"][key]
+        self.state["claude_failed"].pop(key, None)
         return True
 
     def post_or_edit(self, repo, number, body):

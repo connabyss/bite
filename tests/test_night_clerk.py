@@ -458,3 +458,15 @@ def test_refused_post_reuses_the_paid_note_next_pass():
 def test_token_can_comment_on_pull_requests():
     import inspect
     assert '"pull_requests": "write"' in inspect.getsource(nc.install_token)
+
+
+def test_unusable_claude_answer_is_not_paid_for_again_while_lm_studio_sleeps():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("recent.py", "+x" * 20000)]})
+    brain = FakeBrain(claude={}, claude_ready=True, up=False, cost=0.2)
+    c = clerk(gh, brain)
+    c.run()
+    c.run()
+    brain.up = True
+    c.run()
+    assert [k for k, _ in brain.calls] == ["claude", "local"] and c.spent() == 0.2
+    assert c.state["explained"] and not c.state["claude_failed"]
