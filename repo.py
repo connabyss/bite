@@ -226,7 +226,9 @@ def is_setup(rel: str, cfg) -> bool:
     name = rel.rsplit("/", 1)[-1]
     # A file the test command names (its runner script), matched as a whole word: "decide.py" is not named by
     # "tests/test_routing_decide.py", or the code that test checks would be skipped as setup.
-    named = {w.replace("\\", "/").rsplit("/", 1)[-1] for w in re.split(r"[\s\"'=;&|()<>,]+", cfg.test_cmd) if w}
+    quoted = [a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', cfg.test_cmd)]  # one name, spaces and all
+    words = re.split(r"[\s\"'=;&|()<>,]+", cfg.test_cmd) + quoted
+    named = {w.strip().replace("\\", "/").rsplit("/", 1)[-1] for w in words if w.strip()}
     return name in named or any(fnmatch.fnmatch(rel.lower(), g.lower()) or fnmatch.fnmatch(name.lower(), g.lower())
                                 for g in cfg.test_setup)
 

@@ -43,3 +43,6 @@ def test_is_setup_does_not_take_code_whose_name_ends_a_test_file_in_the_command(
     assert repo.is_setup("tests/unit/test_routing_decide.py", cfg)  # the files it names still count
     assert repo.is_setup("tests/unit/test_core.py", cfg)  # also through Windows separators
     assert repo.is_setup("scripts/run.sh", SimpleNamespace(test_cmd='sh -c "scripts/run.sh --fast"', test_setup=[]))
+    # a quoted runner whose name has a space is still one name
+    spaced = SimpleNamespace(test_cmd='python "scripts/check suite.py"', test_setup=[])
+    assert repo.is_setup("scripts/check suite.py", spaced)
