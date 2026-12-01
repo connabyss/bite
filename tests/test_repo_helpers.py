@@ -46,3 +46,5 @@ def test_is_setup_does_not_take_code_whose_name_ends_a_test_file_in_the_command(
     # a quoted runner whose name has a space is still one name
     spaced = SimpleNamespace(test_cmd='python "scripts/check suite.py"', test_setup=[])
     assert repo.is_setup("scripts/check suite.py", spaced)
+    assert not repo.is_setup("src/suite.py", spaced)  # a piece of that name is not a name
+    assert repo.is_setup("ci/run.sh", SimpleNamespace(test_cmd="bash -lc 'ci/run.sh -q'", test_setup=[]))

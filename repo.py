@@ -221,14 +221,26 @@ def make_link(src: Path, target: Path) -> bool:
     return False
 
 
+def _command_words(cmd: str) -> list:
+    """The words of a command line. A quoted argument is one word, spaces and all, unless it is a script handed to a
+    shell (sh -c "...", cmd /c "..."): then its own words count too."""
+    words, prev = [], ""
+    for quoted1, quoted2, plain in re.findall(r'"([^"]*)"|\'([^\']*)\'|([^\s"\'=;&|()<>,]+)', cmd):
+        word = (plain or quoted1 or quoted2).strip()
+        if word:
+            words.append(word)
+            if not plain and re.fullmatch(r"-[a-z]*c|/c|-command", prev.lower()):  # sh -c, bash -lc, cmd /c
+                words += _command_words(word)
+        prev = word
+    return words
+
+
 def is_setup(rel: str, cfg) -> bool:
     import fnmatch
     name = rel.rsplit("/", 1)[-1]
     # A file the test command names (its runner script), matched as a whole word: "decide.py" is not named by
     # "tests/test_routing_decide.py", or the code that test checks would be skipped as setup.
-    quoted = [a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', cfg.test_cmd)]  # one name, spaces and all
-    words = re.split(r"[\s\"'=;&|()<>,]+", cfg.test_cmd) + quoted
-    named = {w.strip().replace("\\", "/").rsplit("/", 1)[-1] for w in words if w.strip()}
+    named = {w.replace("\\", "/").rsplit("/", 1)[-1] for w in _command_words(cfg.test_cmd)}
     return name in named or any(fnmatch.fnmatch(rel.lower(), g.lower()) or fnmatch.fnmatch(name.lower(), g.lower())
                                 for g in cfg.test_setup)
 
