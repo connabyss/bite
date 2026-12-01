@@ -224,8 +224,11 @@ def make_link(src: Path, target: Path) -> bool:
 def is_setup(rel: str, cfg) -> bool:
     import fnmatch
     name = rel.rsplit("/", 1)[-1]
-    return name in cfg.test_cmd or any(fnmatch.fnmatch(rel.lower(), g.lower()) or fnmatch.fnmatch(name.lower(), g.lower())
-                                       for g in cfg.test_setup)
+    # A file the test command names (its runner script), matched as a whole word: "decide.py" is not named by
+    # "tests/test_routing_decide.py", or the code that test checks would be skipped as setup.
+    named = {w.replace("\\", "/").rsplit("/", 1)[-1] for w in re.split(r"[\s\"'=;&|()<>,]+", cfg.test_cmd) if w}
+    return name in named or any(fnmatch.fnmatch(rel.lower(), g.lower()) or fnmatch.fnmatch(name.lower(), g.lower())
+                                for g in cfg.test_setup)
 
 
 def runs_language(cmd: str) -> tuple[str, set]:
