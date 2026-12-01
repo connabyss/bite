@@ -55,3 +55,8 @@ def test_is_setup_does_not_take_code_whose_name_ends_a_test_file_in_the_command(
     nested = SimpleNamespace(test_cmd="sh -c \"python 'scripts/check suite.py' --fast\"", test_setup=[])
     assert repo.is_setup("scripts/check suite.py", nested)
     assert not repo.is_setup("src/suite.py", nested)
+    # a shell's own options may come before its -c
+    bash_opts = SimpleNamespace(test_cmd="bash -e -o pipefail -c 'python ci/check.py --fast'", test_setup=[])
+    assert repo.is_setup("ci/check.py", bash_opts)
+    python_opts = SimpleNamespace(test_cmd='python -u run_tests.py -c "cases suite.py"', test_setup=[])
+    assert not repo.is_setup("src/suite.py", python_opts)

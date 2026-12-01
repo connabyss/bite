@@ -224,6 +224,20 @@ def make_link(src: Path, target: Path) -> bool:
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"}
 
 
+def _shell_before(words: list) -> bool:
+    """Whether the words just before a -c option are a shell and its own options (bash -e -o pipefail -c ...)."""
+    i = len(words) - 1
+    while i >= 0:
+        word = words[i]
+        if re.sub(r"(?i)\.exe$", "", word.replace("\\", "/").rsplit("/", 1)[-1]).lower() in _SHELLS:
+            return True
+        if word[:1] in "-+" or (i > 0 and words[i - 1] in ("-o", "+o", "-O", "+O")):
+            i -= 1 if word[:1] in "-+" else 2
+            continue
+        return False
+    return False
+
+
 def _command_words(cmd: str) -> list:
     """The words of a command line. A quoted argument is one word, spaces and all, unless it is a script handed to a
     shell (sh -c "...", bash -lc "...", cmd /c "..."): then its own words count too."""
@@ -232,10 +246,9 @@ def _command_words(cmd: str) -> list:
         word = (plain or quoted1 or quoted2).strip()
         if not word:
             continue
-        if not plain and len(words) >= 2 and re.fullmatch(r"-[a-z]*c|/c|-command", words[-1].lower()):
-            launcher = re.sub(r"(?i)\.exe$", "", words[-2].replace("\\", "/").rsplit("/", 1)[-1]).lower()
-            if launcher in _SHELLS:
-                plain_words += _command_words(word)
+        script_flag = words and re.fullmatch(r"-[a-z]*c|/c|-command", words[-1].lower())
+        if not plain and script_flag and _shell_before(words[:-1]):
+            plain_words += _command_words(word)
         words.append(word)
     return words + plain_words
 
