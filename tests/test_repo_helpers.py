@@ -48,3 +48,10 @@ def test_is_setup_does_not_take_code_whose_name_ends_a_test_file_in_the_command(
     assert repo.is_setup("scripts/check suite.py", spaced)
     assert not repo.is_setup("src/suite.py", spaced)  # a piece of that name is not a name
     assert repo.is_setup("ci/run.sh", SimpleNamespace(test_cmd="bash -lc 'ci/run.sh -q'", test_setup=[]))
+    assert repo.is_setup("tools/run,ci.py", SimpleNamespace(test_cmd="python tools/run,ci.py", test_setup=[]))
+    # only a shell's -c takes a script: another program's -c argument stays one word
+    not_a_shell = SimpleNamespace(test_cmd='python run_tests.py -c "cases suite.py"', test_setup=[])
+    assert not repo.is_setup("src/suite.py", not_a_shell)
+    nested = SimpleNamespace(test_cmd="sh -c \"python 'scripts/check suite.py' --fast\"", test_setup=[])
+    assert repo.is_setup("scripts/check suite.py", nested)
+    assert not repo.is_setup("src/suite.py", nested)

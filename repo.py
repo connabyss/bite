@@ -221,18 +221,23 @@ def make_link(src: Path, target: Path) -> bool:
     return False
 
 
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"}
+
+
 def _command_words(cmd: str) -> list:
     """The words of a command line. A quoted argument is one word, spaces and all, unless it is a script handed to a
-    shell (sh -c "...", cmd /c "..."): then its own words count too."""
-    words, prev = [], ""
-    for quoted1, quoted2, plain in re.findall(r'"([^"]*)"|\'([^\']*)\'|([^\s"\'=;&|()<>,]+)', cmd):
+    shell (sh -c "...", bash -lc "...", cmd /c "..."): then its own words count too."""
+    words, plain_words = [], []
+    for quoted1, quoted2, plain in re.findall(r'"([^"]*)"|\'([^\']*)\'|([^\s"\'=;&|()<>]+)', cmd):
         word = (plain or quoted1 or quoted2).strip()
-        if word:
-            words.append(word)
-            if not plain and re.fullmatch(r"-[a-z]*c|/c|-command", prev.lower()):  # sh -c, bash -lc, cmd /c
-                words += _command_words(word)
-        prev = word
-    return words
+        if not word:
+            continue
+        if not plain and len(words) >= 2 and re.fullmatch(r"-[a-z]*c|/c|-command", words[-1].lower()):
+            launcher = re.sub(r"(?i)\.exe$", "", words[-2].replace("\\", "/").rsplit("/", 1)[-1]).lower()
+            if launcher in _SHELLS:
+                plain_words += _command_words(word)
+        words.append(word)
+    return words + plain_words
 
 
 def is_setup(rel: str, cfg) -> bool:
