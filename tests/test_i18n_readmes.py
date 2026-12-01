@@ -19,12 +19,15 @@ REPO_URL = "https://github.com/connabyss/bite/blob/main/"
 
 def blocks(text):
     """The fenced code blocks of a Markdown text, by the CommonMark rule: a block opened by N backticks (or tildes)
-    closes on a line of at least N of the same marker and nothing else. A block left open is an error."""
+    closes on a line of at least N of the same marker and nothing else. A block left open, or an indented opening
+    fence (whose body CommonMark would dedent), is an error."""
     found, body, fence = [], None, None
     for line in text.splitlines():
         if fence is None:
             m = OPEN.match(line)
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):  # ```x``` on one line is inline code
+                if line[0] == " ":  # CommonMark would dedent its body, which this check doesn't do
+                    raise ValueError("an indented code fence: start it at the left edge")
                 fence, body = m.group(1), []
         elif re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*", line):
             found.append("\n".join(body))
@@ -56,6 +59,8 @@ def test_blocks_follow_the_fence_rules():
     assert blocks("```\n    run\n```\n") != blocks("```\nrun\n```\n")
     with pytest.raises(ValueError):
         blocks("```\nnever closed\n")
+    with pytest.raises(ValueError):
+        blocks("  ```\n  run\n  ```\n")
 
 
 def test_a_shortened_or_changed_block_is_stale():
