@@ -55,3 +55,24 @@ def test_publish_can_be_started_by_name_but_only_on_a_matching_tag():
 
 def test_the_draft_has_no_write_this_before_publishing_placeholder():
     assert "before publishing" not in (KIT / ".github" / "release-drafter.yml").read_text(encoding="utf-8")
+
+
+def test_the_mcp_registry_listing_matches_the_package():
+    # The official MCP Registry checks PyPI's README for this exact marker, and server.json must name the version
+    # being released, or the listing step after PyPI fails (2026-12-01).
+    import json
+    import re
+    server = json.loads((KIT / "server.json").read_text(encoding="utf-8"))
+    version = re.search(r'^version = "(.+)"$', (KIT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+    assert server["name"] == "io.github.connabyss/bite"
+    assert server["version"] == version and server["packages"][0]["version"] == version
+    assert server["packages"][0]["identifier"] == "bite-check"
+    assert len(server["description"]) <= 100  # the registry refuses longer
+    assert "<!-- mcp-name: io.github.connabyss/bite -->" in (KIT / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_registry_step_runs_only_after_pypi_and_checks_versions_first():
+    pub = (WF / "publish.yml").read_text(encoding="utf-8")
+    assert "mcp-registry:\n    needs: publish" in pub
+    assert "login github-oidc" in pub and "cosign verify-blob" in pub
+    assert "server.json says" in pub  # the build job stops a release whose server.json wasn't bumped

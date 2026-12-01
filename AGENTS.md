@@ -147,7 +147,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It applies to you too. These are 
 - CI runs on Linux, Windows and macOS (Python 3.10 and 3.13), and every test job must pass. Use `pathlib` for paths and
   open text files with `encoding="utf-8"`, or Windows breaks.
 - Never bump `version` in `pyproject.toml`. Merging a version bump publishes a release to PyPI. Releases are
-  planned by the maintainer.
+  planned by the maintainer. A release bumps both versions in `server.json` too (the MCP Registry listing);
+  a test checks they match.
 - Don't widen `SAFE_COMMANDS`, `SAFE_GIT`, `DANGER` or `REVIEW_ONLY_DEFAULT` in `bite.py` without saying why in
   the pull request. They keep the paid step's worker inside its copy of the project.
 - The paid step uses an API key, never a Claude login (see Setup above). Don't add a login fallback.

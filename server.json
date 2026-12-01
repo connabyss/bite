@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.connabyss/bite",
+  "title": "Bite",
+  "description": "Checks if a coding AI's \"fixed\" is true: takes the change out and runs your tests. Free, no key",
+  "repository": {
+    "url": "https://github.com/connabyss/bite",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/connabyss/bite",
+  "version": "1.0.9",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "bite-check",
+      "version": "1.0.9",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
