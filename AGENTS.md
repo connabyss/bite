@@ -137,8 +137,11 @@ without your change, then call it again. "Couldn't check" is not a pass: say so.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It applies to you too. These are the extra notes for a coding agent.
 
+- Want an issue? Comment on it first to say you're taking it, so two people don't do the same work. If someone
+  already did and hasn't pushed anything in a week, ask on the issue before you start.
 - Set up with `pip install -e .[test]`. Run `python -m pytest -n auto` after every change. No key and no network
-  are needed, and every test must pass before and after your change.
+  are needed, and every test must pass before and after your change. That is the same suite CI runs (it splits it
+  in two parts per machine to save time).
 - A bug fix comes with a test that fails without it. Prove it: take your change out, run the test, see it fail.
   Bite checks Bite too, so run `bite live` before you commit; it says whether any test notices your change.
 - Changed a message Bite prints? Search `tests/` for its old wording and update those checks on purpose. Never
@@ -158,6 +161,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It applies to you too. These are 
 - Add an `Assisted-by: <tool>` line to the commit message or the pull request, and check the boxes in the template's checklist
   honestly. Write n/a on a line that doesn't apply.
 - When you draft a review of someone's pull request, follow "How we review" in CONTRIBUTING.md.
+- After you open the pull request, read every bot comment, not just the first one: CI, the PR checklist check,
+  Bite's own check and CodeRabbit (its full review can land minutes after its first pass, and its summary has
+  checks too). Fix what's real or reply saying why not. Push your fixes in one commit, not a drip of small ones.
+- Pull requests are squash-merged, so your branch's commit history doesn't need to be tidy. A conflict caused by
+  changes on `main` is the maintainer's to fix, not yours (see "How we review" in CONTRIBUTING.md).
 
-Files: recent.py (the tool), live.py (the live check and the Claude Code plugin's hook; the plugin is in plugin/), bite_mcp.py (`bite mcp`, the live check as an MCP tool), bite.py (engine: settings, test running, safe copies, the command filter that keeps
-the worker inside its copy), repo.py (git and settings helpers).
+Where each file lives: the table in [CONTRIBUTING.md](CONTRIBUTING.md#where-things-are).
