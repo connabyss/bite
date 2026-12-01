@@ -3,6 +3,22 @@
 What changed in each Bite release, newest first. Numbers link to the pull request on
 github.com/connabyss/bite. Install or update: `pipx install --force bite-check --pip-args="--no-cache-dir"`.
 
+## 1.0.10 (2026-12-01)
+
+Thanks to [@abhishekrajv7-cmd](https://github.com/abhishekrajv7-cmd) for the roast lines (#249, in #268), to
+[@Mugunth007](https://github.com/Mugunth007) for the `package.json` fix (#274), and to
+[@ZiadtahaM](https://github.com/ZiadtahaM) for the offline npm project test (#272).
+
+- Bite is on the official MCP Registry as `io.github.connabyss/bite`, so MCP clients that browse the registry can
+  find `bite mcp` and start it with `uvx bite-check mcp` (#293).
+- A project whose `package.json` isn't a plain object, or whose `scripts` or `scripts.test` has an odd shape, no
+  longer crashes the test-command guess: Bite moves on to Cargo, Go and the other checks (#274).
+- A pytest run that passes every test and exits 0, then prints a `Traceback` from a logging hook at exit, is no
+  longer read as "tests already fail" (found on marketcalls/openalgo, where every commit was skipped).
+- `--roast` has lines for the four results that had none, and they keep the deleted test's name and the unnoticed
+  part like the plain lines do (#268).
+- An offline end-to-end test runs Bite on a small npm project, once with a guarded fix and once without (#272).
+
 ## 1.0.9 (2026-11-23)
 
 Thanks to [@abhishekrajv7-cmd](https://github.com/abhishekrajv7-cmd) for five pull requests (#234, #235, #247,
