@@ -73,5 +73,8 @@ def test_a_change_a_new_test_fails_without_gets_a_tick(tmp_path):
     write(root, "test/rounding.test.js", NOTICED_TEST)  # both not committed
     r = live.check(root)
     assert r["status"] == "guarded" and r["code"] == ["shop.js"], r
+    # node names the test that noticed (TAP on node 20-22, spec format on node 24): the message repeats it.
+    assert "`total rounds to cents`" in live.say(r), r
     out = stop(root)
-    assert "decision" not in out and "✅" in out["systemMessage"], out
+    assert ("decision" not in out and "✅" in out["systemMessage"]
+            and "total rounds to cents" in out["systemMessage"]), out
