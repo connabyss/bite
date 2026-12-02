@@ -455,7 +455,9 @@ def referee_body(sha, voices, answer, who, unread=0, clipped=False):
               if isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))]
     lines = [REF_MARK, f"**Night Clerk** · bot referee for `{sha[:7]}`", ""]
     if len(voices) >= 2:
-        lines += [f"**Verdict: bots {'agree' if isinstance(answer, dict) and answer.get('agree') else 'disagree'}**", ""]
+        agree = answer.get("agree") if isinstance(answer, dict) else None
+        if isinstance(agree, bool):  # no answer from the model is not a disagreement
+            lines += [f"**Verdict: bots {'agree' if agree else 'disagree'}**", ""]
     if not points:
         lines.append("The referee found nothing to act on. Read the bots' comments yourself before you merge.")
     if unread:
@@ -762,6 +764,17 @@ class Clerk:
 
 # ---------------------------------------------------------------- main
 
+def run_repos(cfg, brain, state, now, log, token_for=None):
+    """One pass over every repo. A repo that fails (say, the app isn't installed there) is logged and skipped; the
+    repos after it still get their turn."""
+    token_for = token_for or install_token
+    for repo in cfg["repos"]:
+        try:
+            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).run()
+        except (urllib.error.URLError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
+            log(f"~ {repo} stopped this pass: {e}. Trying again next pass.")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Night Clerk, CH's own bot for his repos.")
     ap.add_argument("--once", action="store_true", help="one pass, then stop")
@@ -802,11 +815,7 @@ def main(argv=None):
         # a first run (no state file yet) starts watching from when it clocked in, every pass: a dry run saves
         # no state, so a fresh start time each pass would skip everything that came in between
         state = load_state(state_path, started)
-        try:
-            for repo in cfg["repos"]:
-                Clerk({**cfg, "repos": [repo]}, install_token(cfg, repo), brain, state, now, log).run()
-        except (urllib.error.URLError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
-            log(f"~ this pass stopped: {e}. Trying again next pass.")
+        run_repos(cfg, brain, state, now, log)
         if not cfg["dry_run"]:
             save_state(state_path, state)  # a dry run remembers nothing, so going live posts everything it showed
         if args.once:

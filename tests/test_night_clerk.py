@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import urllib.error
+
 import pytest
 
 spec = importlib.util.spec_from_file_location("night_clerk", Path(__file__).parent.parent / "bot" / "night_clerk.py")
@@ -574,9 +576,11 @@ def test_a_new_chatty_comment_does_not_wake_an_old_change_request():
 
 
 def test_a_badly_shaped_model_answer_still_makes_a_safe_note():
-    for answer in ({"agree": True, "points": "fix everything"}, {"points": ["x", None]}, ["not", "a", "dict"]):
+    for answer in ({"points": "fix everything"}, {"points": ["x", None]}, ["not", "a", "dict"]):
         body = nc.referee_body("abc1234", {"a", "b"}, answer, "a model")
-        assert "Read the bots' comments yourself" in body
+        assert "Read the bots' comments yourself" in body and "**Verdict:" not in body  # no agree answer, no verdict
+    assert "**Verdict:" not in nc.referee_body("abc1234", {"a", "b"}, {"agree": "yes", "points": []}, "m")
+    assert "bots agree" in nc.referee_body("abc1234", {"a", "b"}, {"agree": True, "points": []}, "m")
 
 
 def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():
@@ -601,6 +605,18 @@ def test_referee_says_when_the_diff_was_cut():
     small = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
     clerk(small, RefBrain(), jobs=REF).run()
     assert "was cut to fit" not in small.writes[0][2]["body"]
+
+
+def test_a_repo_whose_sign_in_fails_does_not_stop_the_next_repo():
+    seen, said = [], []
+    def token_for(cfg, repo):
+        if repo == "connabyss/broken":
+            raise urllib.error.URLError("app not installed")
+        seen.append(repo)
+        return FakeGitHub()
+    cfg = {**nc.DEFAULTS, "dry_run": False, "jobs": {}, "repos": ["connabyss/broken", "connabyss/bite"]}
+    nc.run_repos(cfg, FakeBrain(), state(), NOW, said.append, token_for=token_for)
+    assert seen == ["connabyss/bite"] and any("connabyss/broken stopped this pass" in m for m in said)
 
 
 def test_referee_edits_its_own_comment_and_never_weighs_itself():
