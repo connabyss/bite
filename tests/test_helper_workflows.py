@@ -1,4 +1,4 @@
-"""The bot referee and the weekly helper spend the repo's API key, so they must stay capped and quiet."""
+"""The weekly helper spends the repo's API key, so it must stay capped; the bot referee must stay free and quiet."""
 
 import importlib.util
 import types
@@ -7,10 +7,13 @@ from pathlib import Path
 FLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 REFEREE = (FLOWS / "bot-referee.yml").read_text(encoding="utf-8")
 WEEKLY = (FLOWS / "weekly-helper.yml").read_text(encoding="utf-8")
+_spec = importlib.util.spec_from_file_location("referee_ask", FLOWS.parent / "scripts" / "referee_ask.py")
+ASK = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ASK)
 
 
-def test_both_are_capped():
-    for flow in (REFEREE, WEEKLY):
+def test_weekly_helper_is_capped():
+    for flow in (WEEKLY,):
         assert "--model sonnet" in flow and "--max-turns" in flow and "--max-budget-usd" in flow
         assert "timeout-minutes:" in flow
         # the key only goes to the action; the run steps only learn whether it is set
@@ -18,9 +21,17 @@ def test_both_are_capped():
         assert "HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}" in flow
 
 
+def test_referee_is_free_no_api_key_and_no_agent():
+    # 12-02, CH: the referee must not make paid API calls. It asks GitHub Models with the workflow's own token.
+    assert "ANTHROPIC" not in REFEREE and "claude-code-action" not in REFEREE and "id-token" not in REFEREE
+    assert "models: read" in REFEREE and "python3 .github/scripts/referee_ask.py" in REFEREE
+    assert ASK.URL == "https://models.github.ai/inference/chat/completions"
+
+
 def test_referee_runs_trusted_code_and_cannot_run_commands():
     assert "ref: ${{ github.event.repository.default_branch }}" in REFEREE
-    assert "--disallowedTools Bash" in REFEREE
+    # the model only returns text: no tools, nothing it says is run
+    assert '"tools"' not in (FLOWS.parent / "scripts" / "referee_ask.py").read_text(encoding="utf-8")
     # it never answers itself or the other Claude workflow, and only one waits per pull request
     # only named review bots wake it, never github-actions (Bite, itself) or claude[bot]
     gate = REFEREE.split("    if: |", 1)[1].split("runs-on:", 1)[0]
@@ -35,10 +46,7 @@ def test_weekly_helper_skips_while_its_last_pull_request_is_open():
 
 
 def test_referee_accepts_the_review_bots_that_wake_it():
-    # it only ever starts from a bot's review or comment, and claude-code-action refuses bot-started runs
-    # unless they are allowed (past-forever #53: "Workflow initiated by non-human actor: coderabbitai")
-    # a Copilot review runs as the actor `Copilot`, which the action normalizes to `copilot`
-    assert 'allowed_bots: "coderabbitai,copilot-pull-request-reviewer,copilot"' in REFEREE
+    # it only ever starts from a bot's review or comment (the job's `if` names them, see above)
     # its job name must not clash with past-forever's test job "referee"
     assert "\n  bot-referee:\n" in REFEREE
     # its concurrency lives on the filtered job: a human's comment (skipped job) must not cancel a bot's run
@@ -110,4 +118,57 @@ def test_referee_without_a_verdict_warns_instead_of_failing():
     post = REFEREE[REFEREE.index("- name: post or update the one verdict comment"):]
     no_verdict = next(line for line in post.splitlines() if "[ -s referee/verdict.md ]" in line)
     assert "exit 0" in no_verdict and "exit 1" not in no_verdict and "::warning::" in no_verdict
-    assert "Always finish by saving referee/verdict.md with the Write tool" in REFEREE
+    assert "::warning::" in (FLOWS.parent / "scripts" / "referee_ask.py").read_text(encoding="utf-8")
+
+
+class _Reply:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _ask(monkeypatch, tmp_path, opener, bots="### Review by coderabbitai\n\nfix the None crash", diff="+x = 1\n"):
+    out = tmp_path / "referee"
+    out.mkdir()
+    (out / "bots.md").write_text(bots, encoding="utf-8")
+    (out / "diff.patch").write_text(diff, encoding="utf-8")
+    monkeypatch.setattr(ASK, "OUT", out)
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    monkeypatch.setenv("PR", "7")
+    return ASK.main(opener), out
+
+
+def test_referee_asks_github_models_and_writes_the_verdict(monkeypatch, tmp_path):
+    import json
+    sent = {}
+
+    def opener(req, timeout):
+        sent["req"], sent["body"] = req, json.loads(req.data)
+        return _Reply(json.dumps({"choices": [{"message": {"content": "**Verdict: bots agree**\nping @connabyss"}}]}).encode())
+    ok, out = _ask(monkeypatch, tmp_path, opener, bots="b" * 50000, diff="d" * 50000)
+    assert ok and sent["req"].full_url == ASK.URL
+    assert sent["req"].get_header("Authorization") == "Bearer t0ken"
+    assert sent["body"]["model"] == "openai/gpt-4.1"
+    # both files are cut so the request fits the free tier's 8k-token input cap
+    assert len(sent["body"]["messages"][1]["content"]) < 25000
+    verdict = (out / "verdict.md").read_text(encoding="utf-8")
+    # a verdict never pings anyone
+    assert verdict.startswith("**Verdict: bots agree**") and "@connabyss" not in verdict and "@\u200bconnabyss" in verdict
+
+
+def test_referee_without_github_models_writes_no_verdict(monkeypatch, tmp_path, capsys):
+    import urllib.error
+
+    def opener(req, timeout):
+        raise urllib.error.HTTPError(ASK.URL, 429, "Too Many Requests", {}, None)
+    ok, out = _ask(monkeypatch, tmp_path, opener)
+    assert not ok and not (out / "verdict.md").exists()
+    assert "::warning::" in capsys.readouterr().out
