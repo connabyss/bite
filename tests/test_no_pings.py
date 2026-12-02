@@ -1,8 +1,11 @@
 """A commit title that names someone ("thanks @alice", "Bump @types/node") must not notify them when Bite's pull
-request comment quotes it (found by the overnight stress test, 2026-11-01)."""
+request comment quotes it (found by the overnight stress test, 2026-11-01), and the job page and FREE_REPORT.md must
+not link them either (seen on Bite's own CI job page, 2026-12-02)."""
 
+import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -26,3 +29,33 @@ def test_code_and_addresses_are_left_alone():
              "~~~~", "thanks @carol"]
     out = recent.no_pings(lines)
     assert out[:6] == lines[:6] and out[6] == "thanks @⁠carol"
+
+
+def test_the_job_page_table_links_nobody():
+    rows = [{"sha": "a" * 40, "subject": "Fix rounding, thanks @alice (Bump @types/node)", "result": "no_test_noticed",
+             "label": "❌ NO TEST NOTICED"}]
+    table = recent.summary_table(rows)
+    assert "@alice" not in table and "@types" not in table
+    assert "@\u2060alice" in table and "`aaaaaaaa`" in table
+
+
+def test_free_report_links_nobody(tmp_path):
+    def git(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    (tmp_path / "shop.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start")
+    (tmp_path / "shop.py").write_text("x = 2\n", encoding="utf-8")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Fix rounding, thanks @alice")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
+    c = {"sha": sha, "subject": "Fix rounding, thanks @alice", "undo": "unguarded", "code": ["shop.py"]}
+    cfg = SimpleNamespace(test_cmd="python -m pytest")
+    text = recent.write_free(tmp_path, cfg, [c]).read_text(encoding="utf-8")
+    assert f"## 1. {sha[:8]} Fix rounding, thanks @\u2060alice" in text
+    prose = text.split("```")[::2]  # inside a code block GitHub links nobody, and the note there pastes as it is
+    assert not any("@alice" in part for part in prose)
+
+
+def test_the_suite_never_writes_to_the_real_job_page():
+    assert "GITHUB_STEP_SUMMARY" not in os.environ

@@ -2939,7 +2939,8 @@ LAST_RESULTS = [None]  # the results.json this run wrote, for --json
 
 
 def summary_table(commits: list) -> str:
-    """Every change checked, one row each, as a Markdown table (the GitHub job page shows it)."""
+    """Every change checked, one row each, as a Markdown table (the GitHub job page shows it). A commit title's
+    "@alice" gets the same word joiner as in the comment, so the job page never links a stranger's profile."""
     if not commits:
         return ""
     gaps = sum(r["result"] in ("no_test_noticed", "its_tests_didnt_notice", "undone_later") for r in commits)
@@ -2955,7 +2956,7 @@ def summary_table(commits: list) -> str:
         label = label if label.startswith(icon.get(r["result"], "")) else f"{icon.get(r['result'], '➖')} {label}"
         rows.append(f"| `{r['sha'][:8]}` | {title} | {label}"
                     + (f" (test written: `{r['missing_test']['test_file']}`)" if r.get("missing_test") else "") + " |")
-    return "\n".join(rows) + "\n"
+    return "\n".join(no_pings(rows)) + "\n"
 
 
 def job_summary(commits: list) -> None:
@@ -3046,7 +3047,7 @@ def write_free(root: Path, cfg, flagged: list) -> Path:
         elif g:
             lines += [f"Bite tried to write the missing test (`--write-tests`) but didn't keep it: {g['status']}.", ""]
     p = proof_dir(root) / "FREE_REPORT.md"
-    p.write_text("\n".join(lines), encoding="utf-8")
+    p.write_text("\n".join(no_pings(lines)), encoding="utf-8")  # the Action puts it on the job page too
     return p
 
 
