@@ -87,3 +87,12 @@ def test_a_backtick_inside_html_does_not_hide_a_mention():
         assert "@alice" not in recent.summary_table([{"sha": "b" * 40, "subject": title, "result": "held",
                                                       "label": "✅"}])
     assert recent.no_pings(["Use `@types/node` for 2 < 3"]) == ["Use `@types/node` for 2 < 3"]  # not a tag
+
+
+def test_a_fence_line_inside_output_does_not_close_the_block():
+    # "```text" in a failure can't close a fence (a closer has no info string), so the recipe after stays code
+    lines = ["````", "```text", "thanks @alice", "````", "Run `npm test -- @scope/pkg`", "```", "npm test @scope/x",
+             "```"]
+    out = recent.no_pings(lines)
+    assert out[2] == "thanks @alice" and out[6] == "npm test @scope/x"
+    assert recent.no_pings(["~~~", "@a", "~~~~", "hi @bob"]) == ["~~~", "@a", "~~~~", "hi @⁠bob"]

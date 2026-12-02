@@ -2804,11 +2804,11 @@ def no_pings(lines: list) -> list:
     out, fence = [], ""
     for ln in lines:
         st = ln.strip()
-        if fence:
-            if st.startswith(fence):
+        if fence:  # only a bare run of the same mark, at least as long, closes it ("```text" in output doesn't)
+            if re.fullmatch(re.escape(fence[0]) + "{%d,}" % len(fence), st):
                 fence = ""
-        elif st.startswith(("~~~~", "```")):
-            fence = st[:4] if st.startswith("~~~~") else "```"
+        elif m := re.match(r"(`{3,}|~{3,})", st):
+            fence = m.group(1)
         else:
             ln = unping(ln)
         out.append(ln)
