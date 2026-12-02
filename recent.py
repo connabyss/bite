@@ -2759,6 +2759,31 @@ FENCE_LANG = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "
 MENTION = re.compile(r"(?<![\w@/.])@(?=[A-Za-z0-9])")
 
 
+def inline_code(ln: str) -> list:
+    """A line cut into (is_prose, text) pieces the way GitHub finds `code` spans: a run of backticks opens a span
+    only if a run of the same length closes it later; a backslash-escaped backtick, or a run with no partner, is
+    plain text."""
+    out, prose, i = [], [], 0
+    while i < len(ln):
+        if ln[i] == "\\" and ln[i + 1:i + 2] == "`":
+            prose.append(ln[i:i + 2])
+            i += 2
+            continue
+        if ln[i] != "`":
+            prose.append(ln[i])
+            i += 1
+            continue
+        n = len(ln[i:]) - len(ln[i:].lstrip("`"))
+        close = re.compile(r"(?<!`)" + "`" * n + r"(?!`)").search(ln, i + n)
+        if not close:
+            prose.append("`" * n)
+            i += n
+            continue
+        out += [(True, "".join(prose)), (False, ln[i:close.end()])]
+        prose, i = [], close.end()
+    return out + [(True, "".join(prose))]
+
+
 def no_pings(lines: list) -> list:
     """A commit title like "thanks @alice" or "Bump @types/node" must not notify anyone when Bite's comment quotes
     it: an invisible word joiner after the @ keeps GitHub from reading it as a mention. Code (fenced blocks and
@@ -2772,9 +2797,7 @@ def no_pings(lines: list) -> list:
         elif st.startswith(("~~~~", "```")):
             fence = st[:4] if st.startswith("~~~~") else "```"
         else:
-            parts = ln.split("`")  # odd pieces are `code`; text after a backtick with no partner is prose
-            ln = "`".join(MENTION.sub("@\u2060", t) if i % 2 == 0 or i == len(parts) - 1 else t
-                          for i, t in enumerate(parts))
+            ln = "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(ln))
         out.append(ln)
     return out
 

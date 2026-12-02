@@ -37,6 +37,12 @@ def test_a_backtick_with_no_partner_does_not_hide_a_mention():
     assert recent.no_pings(["`@a` and `b, cc @bob"]) == ["`@a` and `b, cc @\u2060bob"]
 
 
+def test_escaped_backticks_are_text_and_double_backtick_spans_are_code():
+    assert recent.no_pings(["Fix \\` thanks @alice \\`"]) == ["Fix \\` thanks @\u2060alice \\`"]
+    assert recent.no_pings(["Use ``@types/node`` now, cc @bob"]) == ["Use ``@types/node`` now, cc @\u2060bob"]
+    assert recent.no_pings(["``a ` @b`` and @c"]) == ["``a ` @b`` and @\u2060c"]
+
+
 def test_the_job_page_table_links_nobody():
     rows = [{"sha": "a" * 40, "subject": "Fix rounding, thanks @alice (Bump @types/node)", "result": "no_test_noticed",
              "label": "❌ NO TEST NOTICED"}]
