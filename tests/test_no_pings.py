@@ -82,7 +82,8 @@ def test_the_suite_never_writes_to_the_real_job_page():
 
 def test_a_backtick_inside_html_does_not_hide_a_mention():
     # GitHub reads raw HTML before code spans, so the backtick in the comment pairs with nothing
-    for title in ["Fix <!-- ` --> thanks @alice `", 'Fix <a title="`">x</a> thanks @alice `']:
+    for title in ["Fix <!-- ` --> thanks @alice `", 'Fix <a title="`">x</a> thanks @alice `',
+                  "Fix [x](/a`b) thanks @alice `"]:
         assert "@alice" not in recent.no_pings([title])[0]
         assert "@alice" not in recent.summary_table([{"sha": "b" * 40, "subject": title, "result": "held",
                                                       "label": "✅"}])

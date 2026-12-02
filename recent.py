@@ -2760,7 +2760,7 @@ FENCE_LANG = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "
 MENTION = re.compile(r"(?<![\w@/.])@(?=[A-Za-z0-9])")
 
 
-HTML_TAG = re.compile(r"<[A-Za-z!/?]")
+HTML_TAG = re.compile(r"<[A-Za-z!/?]|\]\(")  # raw HTML, autolinks and link destinations
 
 
 def inline_code(ln: str) -> list:
@@ -2789,9 +2789,9 @@ def inline_code(ln: str) -> list:
 
 
 def unping(text: str) -> str:
-    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken. Raw HTML or an
-    autolink (`<!-- ` -->`, `<a title="`">`) is read before code spans and can hide a backtick, so a line with any
-    `<` tag breaks every mention, code included: a stray word joiner in code is better than a ping."""
+    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken. Raw HTML, an
+    autolink or a link destination (`<!-- ` -->`, `<a title="`">`, `[x](/a`b)`) is read before code spans and can
+    hide a backtick, so such a line breaks every mention, code included: a stray word joiner in code beats a ping."""
     if HTML_TAG.search(text):
         return MENTION.sub("@\u2060", text)
     return "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(text))
