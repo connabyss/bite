@@ -28,7 +28,8 @@ def test_it_never_runs_code_and_no_longer_needs_pull_request_target():
 def test_first_time_search_names_issues_and_pull_requests():
     # GitHub's search refuses a query without is:issue or is:pull-request (HTTP 422)
     assert 'author:$AUTHOR is:issue"' in FLOW and 'author:$AUTHOR is:pull-request"' in FLOW
-    assert 'author:$author is:issue"' in FLOW and 'author:$author is:pull-request"' in FLOW
+    assert 'author:$author is:issue created:<$created"' in FLOW
+    assert 'author:$author is:pull-request created:<$created"' in FLOW
 
 
 def test_the_owner_and_bots_are_never_welcomed_on_issues():
@@ -50,7 +51,7 @@ case "$args" in
   *"issues/8/comments?per_page"*) echo '<!-- welcome:first-pr -->' ;;
   *"issues/9/comments?per_page"*) echo '<!-- welcome:merged -->' ;;
   *"comments?per_page"*) echo "" ;;
-  *"author:alice is:pull-request"*) echo 1 ;;
+  *"author:gina is:pull-request created:<"*) echo 1 ;;
   *"search/issues"*) echo 0 ;;
   *"/comments -f body="*) printf '%s\n===\n' "$args" >> "$FAKE_LOG" ;;
 esac
@@ -63,13 +64,15 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
     gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "posts.log"
-    pulls = ("5\talice\tUser\topen\t-\n"              # first PR: hello
-             "6\tbob\tUser\tclosed\t2026-12-02T01:00:00Z\n"  # merged (by anyone, even connabyss): thanks
-             "7\tconnabyss\tUser\topen\t-\n"          # the owner: nothing
-             "8\tcarol\tUser\topen\t-\n"              # already greeted: nothing
-             "9\tdave\tUser\tclosed\t2026-12-01T01:00:00Z\n"  # already thanked: nothing
-             "10\tdependabot[bot]\tBot\topen\t-\n"    # a bot: nothing
-             "11\terin\tUser\tclosed\t-\n")           # closed without merging: nothing
+    t = "\t2026-12-02T00:00:00Z\n"  # created_at
+    pulls = ("5\talice\tUser\topen\t-" + t               # first PR (even if she opened another since): hello
+             + "6\tbob\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # merged (by anyone, even connabyss): thanks
+             + "7\tconnabyss\tUser\topen\t-" + t           # the owner: nothing
+             + "8\tcarol\tUser\topen\t-" + t               # already greeted: nothing
+             + "9\tdave\tUser\tclosed\t2026-12-01T01:00:00Z" + t  # already thanked: nothing
+             + "10\tdependabot[bot]\tBot\topen\t-" + t     # a bot: nothing
+             + "11\terin\tUser\tclosed\t-" + t             # closed without merging: nothing
+             + "12\tgina\tUser\topen\t-" + t)              # opened a PR here before this one: nothing
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
                OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))
