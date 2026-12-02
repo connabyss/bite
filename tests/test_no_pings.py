@@ -78,3 +78,12 @@ def test_free_report_links_nobody(tmp_path):
 
 def test_the_suite_never_writes_to_the_real_job_page():
     assert "GITHUB_STEP_SUMMARY" not in os.environ
+
+
+def test_a_backtick_inside_html_does_not_hide_a_mention():
+    # GitHub reads raw HTML before code spans, so the backtick in the comment pairs with nothing
+    for title in ["Fix <!-- ` --> thanks @alice `", 'Fix <a title="`">x</a> thanks @alice `']:
+        assert "@alice" not in recent.no_pings([title])[0]
+        assert "@alice" not in recent.summary_table([{"sha": "b" * 40, "subject": title, "result": "held",
+                                                      "label": "✅"}])
+    assert recent.no_pings(["Use `@types/node` for 2 < 3"]) == ["Use `@types/node` for 2 < 3"]  # not a tag

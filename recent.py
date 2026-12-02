@@ -2760,6 +2760,9 @@ FENCE_LANG = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "
 MENTION = re.compile(r"(?<![\w@/.])@(?=[A-Za-z0-9])")
 
 
+HTML_TAG = re.compile(r"<[A-Za-z!/?]")
+
+
 def inline_code(ln: str) -> list:
     """A line cut into (is_prose, text) pieces the way GitHub finds `code` spans: a run of backticks opens a span
     only if a run of the same length closes it later; a backslash-escaped backtick, or a run with no partner, is
@@ -2786,7 +2789,11 @@ def inline_code(ln: str) -> list:
 
 
 def unping(text: str) -> str:
-    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken."""
+    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken. Raw HTML or an
+    autolink (`<!-- ` -->`, `<a title="`">`) is read before code spans and can hide a backtick, so a line with any
+    `<` tag breaks every mention, code included: a stray word joiner in code is better than a ping."""
+    if HTML_TAG.search(text):
+        return MENTION.sub("@\u2060", text)
     return "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(text))
 
 
