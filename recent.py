@@ -2772,8 +2772,9 @@ def no_pings(lines: list) -> list:
         elif st.startswith(("~~~~", "```")):
             fence = st[:4] if st.startswith("~~~~") else "```"
         else:
-            parts = ln.split("`")
-            ln = "`".join(MENTION.sub("@\u2060", t) if i % 2 == 0 else t for i, t in enumerate(parts))
+            parts = ln.split("`")  # odd pieces are `code`; text after a backtick with no partner is prose
+            ln = "`".join(MENTION.sub("@\u2060", t) if i % 2 == 0 or i == len(parts) - 1 else t
+                          for i, t in enumerate(parts))
         out.append(ln)
     return out
 

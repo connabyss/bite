@@ -31,6 +31,12 @@ def test_code_and_addresses_are_left_alone():
     assert out[:6] == lines[:6] and out[6] == "thanks @⁠carol"
 
 
+def test_a_backtick_with_no_partner_does_not_hide_a_mention():
+    # GitHub reads a lone backtick as plain text, so "@alice" after it would still be a mention
+    assert recent.no_pings(["Fix `parser, thanks @alice"]) == ["Fix `parser, thanks @\u2060alice"]
+    assert recent.no_pings(["`@a` and `b, cc @bob"]) == ["`@a` and `b, cc @\u2060bob"]
+
+
 def test_the_job_page_table_links_nobody():
     rows = [{"sha": "a" * 40, "subject": "Fix rounding, thanks @alice (Bump @types/node)", "result": "no_test_noticed",
              "label": "❌ NO TEST NOTICED"}]

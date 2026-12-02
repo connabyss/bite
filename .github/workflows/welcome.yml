@@ -81,13 +81,14 @@ jobs:
               --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
             body=""
             if [ "$merged" != "-" ]; then
-              if grep -qF "$thanks_mark" <<<"$said"; then continue; fi
+              # the old pull_request_target version (before 2026-12-02) posted these without a marker
+              if grep -qF -e "$thanks_mark" -e "Merged! Thank you, @" <<<"$said"; then continue; fi
               body="Merged! Thank you, @$author 🙌 This goes out in the next Bite release, and you'll be thanked by name in its notes.
 
           Up for another one? Here are the [good first issues]($EASY).
           $thanks_mark"
             elif [ "$state" = "open" ]; then
-              if grep -qF "$hi_mark" <<<"$said"; then continue; fi
+              if grep -qF -e "$hi_mark" -e "thanks for your first pull request to Bite" <<<"$said"; then continue; fi
               # first-timer = nothing by them here before this PR (later PRs don't count against it)
               issues=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:issue created:<$created" --jq .total_count)
               prs=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request created:<$created" --jq .total_count)

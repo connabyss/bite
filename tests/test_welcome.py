@@ -50,6 +50,8 @@ case "$args" in
   *"pulls?state=all"*) printf '%s' "$FAKE_PULLS" ;;
   *"issues/8/comments?per_page"*) echo '<!-- welcome:first-pr -->' ;;
   *"issues/9/comments?per_page"*) echo '<!-- welcome:merged -->' ;;
+  *"issues/13/comments?per_page"*) echo "Hi @hal, thanks for your first pull request to Bite! 🎉" ;;
+  *"issues/14/comments?per_page"*) echo "Merged! Thank you, @ivy 🙌" ;;
   *"comments?per_page"*) echo "" ;;
   *"author:gina is:pull-request created:<"*) echo 1 ;;
   *"search/issues"*) echo 0 ;;
@@ -72,7 +74,9 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              + "9\tdave\tUser\tclosed\t2026-12-01T01:00:00Z" + t  # already thanked: nothing
              + "10\tdependabot[bot]\tBot\topen\t-" + t     # a bot: nothing
              + "11\terin\tUser\tclosed\t-" + t             # closed without merging: nothing
-             + "12\tgina\tUser\topen\t-" + t)              # opened a PR here before this one: nothing
+             + "12\tgina\tUser\topen\t-" + t               # opened a PR here before this one: nothing
+             + "13\thal\tUser\topen\t-" + t                # greeted by the old workflow (no marker): nothing
+             + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # thanked by the old workflow: nothing
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
                OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))
