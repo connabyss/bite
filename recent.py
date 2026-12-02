@@ -2976,12 +2976,12 @@ def summary_table(commits: list) -> str:
             "| Commit | Change | Result |", "|---|---|---|"]
     icon = {"noticed": "✅", "no_test_noticed": "❌", "its_tests_didnt_notice": "❌", "undone_later": "🔁"}
     for r in commits:
-        title = short(r.get("subject", "")).replace("|", "\\|")
+        title = no_pings([short(r.get("subject", "")).replace("|", "\\|")])[0]  # per cell, as GitHub reads it
         label = r.get("label", "").replace("|", "\\|")
         label = label if label.startswith(icon.get(r["result"], "")) else f"{icon.get(r['result'], '➖')} {label}"
         rows.append(f"| `{r['sha'][:8]}` | {title} | {label}"
                     + (f" (test written: `{r['missing_test']['test_file']}`)" if r.get("missing_test") else "") + " |")
-    return "\n".join(no_pings(rows)) + "\n"
+    return "\n".join(rows) + "\n"
 
 
 def job_summary(commits: list) -> None:
