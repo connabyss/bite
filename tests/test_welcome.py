@@ -37,6 +37,12 @@ def test_the_owner_and_bots_are_never_welcomed_on_issues():
     assert "github.actor" not in FLOW  # the merger is not the author
 
 
+def test_pull_request_checks_never_overlap_and_read_every_page():
+    pr_job = FLOW.split("  pull-requests:\n", 1)[1]
+    assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
+    assert pr_job.count("gh api --paginate") == 2  # the PR list and each PR's comments
+
+
 FAKE_GH = r'''#!/usr/bin/env bash
 args="$*"
 case "$args" in

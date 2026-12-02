@@ -53,6 +53,10 @@ jobs:
 
   pull-requests:
     if: github.event_name != 'issues' && github.repository == 'connabyss/bite'
+    # one check at a time, so a hand-started run and the hourly one can't both post the same comment
+    concurrency:
+      group: welcome-pull-requests
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -67,11 +71,13 @@ jobs:
           hi_mark="<!-- welcome:first-pr -->"
           thanks_mark="<!-- welcome:merged -->"
           since=$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%SZ)
-          gh api "repos/$REPO/pulls?state=all&sort=updated&direction=desc&per_page=50" \
-            --jq ".[] | select(.updated_at > \"$since\") | [.number, .user.login, .user.type, .state, (.merged_at // \"-\")] | @tsv" |
+          # collect every recent PR first (all pages), so our own comments can't reorder the list mid-read
+          recent=$(gh api --paginate "repos/$REPO/pulls?state=all&sort=updated&direction=desc&per_page=100" \
+            --jq ".[] | select(.updated_at > \"$since\") | [.number, .user.login, .user.type, .state, (.merged_at // \"-\")] | @tsv")
           while IFS=$'\t' read -r number author type state merged; do
+            if [ -z "$number" ]; then continue; fi
             if [ "$author" = "$OWNER_LOGIN" ] || [ "$type" = "Bot" ]; then continue; fi
-            said=$(gh api "repos/$REPO/issues/$number/comments?per_page=100" \
+            said=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
               --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
             body=""
             if [ "$merged" != "-" ]; then
@@ -96,4 +102,4 @@ jobs:
               echo "Commenting on #$number for @$author"
               gh api "repos/$REPO/issues/$number/comments" -f body="$(printf '%s\n' "$body" | sed 's/^          //')" --silent
             fi
-          done
+          done <<<"$recent"
