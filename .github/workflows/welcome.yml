@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           hi_mark="<!-- welcome:first-pr -->"
           thanks_mark="<!-- welcome:merged -->"
-          since=$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%SZ)
+          since=$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-2d +%Y-%m-%dT%H:%M:%SZ)  # GNU date, else BSD/macOS
           # collect every recent PR first (all pages), so our own comments can't reorder the list mid-read
           recent=$(gh api --paginate "repos/$REPO/pulls?state=all&sort=updated&direction=desc&per_page=100" \
             --jq ".[] | select(.updated_at > \"$since\") | [.number, .user.login, .user.type, .state, (.merged_at // \"-\"), .created_at] | @tsv")
