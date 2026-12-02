@@ -84,6 +84,7 @@ import json
 import os
 import posixpath
 import re
+import string
 import shlex
 import shutil
 import subprocess
@@ -2762,10 +2763,10 @@ MENTION = re.compile(r"(?<![\w@/.])@(?=[A-Za-z0-9])")
 def inline_code(ln: str) -> list:
     """A line cut into (is_prose, text) pieces the way GitHub finds `code` spans: a run of backticks opens a span
     only if a run of the same length closes it later; a backslash-escaped backtick, or a run with no partner, is
-    plain text."""
+    plain text (and "\\\\" is an escaped backslash, so a backtick right after it still counts)."""
     out, prose, i = [], [], 0
     while i < len(ln):
-        if ln[i] == "\\" and ln[i + 1:i + 2] == "`":
+        if ln[i] == "\\" and ln[i + 1:i + 2] in string.punctuation and ln[i + 1:i + 2]:  # \` \\ \* ...
             prose.append(ln[i:i + 2])
             i += 2
             continue

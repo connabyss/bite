@@ -41,6 +41,7 @@ def test_escaped_backticks_are_text_and_double_backtick_spans_are_code():
     assert recent.no_pings(["Fix \\` thanks @alice \\`"]) == ["Fix \\` thanks @\u2060alice \\`"]
     assert recent.no_pings(["Use ``@types/node`` now, cc @bob"]) == ["Use ``@types/node`` now, cc @\u2060bob"]
     assert recent.no_pings(["``a ` @b`` and @c"]) == ["``a ` @b`` and @\u2060c"]
+    assert recent.no_pings(["Use \\\\``@types/node`` now"]) == ["Use \\\\``@types/node`` now"]  # \\ escapes itself
 
 
 def test_the_job_page_table_links_nobody():
