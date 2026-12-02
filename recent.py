@@ -84,6 +84,7 @@ import json
 import os
 import posixpath
 import re
+import string
 import shlex
 import shutil
 import subprocess
@@ -2759,6 +2760,43 @@ FENCE_LANG = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "
 MENTION = re.compile(r"(?<![\w@/.])@(?=[A-Za-z0-9])")
 
 
+HTML_TAG = re.compile(r"<[A-Za-z!/?]|\]\(")  # raw HTML, autolinks and link destinations
+
+
+def inline_code(ln: str) -> list:
+    """A line cut into (is_prose, text) pieces the way GitHub finds `code` spans: a run of backticks opens a span
+    only if a run of the same length closes it later; a backslash-escaped backtick, or a run with no partner, is
+    plain text (and "\\\\" is an escaped backslash, so a backtick right after it still counts)."""
+    out, prose, i = [], [], 0
+    while i < len(ln):
+        if ln[i] == "\\" and ln[i + 1:i + 2] in string.punctuation and ln[i + 1:i + 2]:  # \` \\ \* ...
+            prose.append(ln[i:i + 2])
+            i += 2
+            continue
+        if ln[i] != "`":
+            prose.append(ln[i])
+            i += 1
+            continue
+        n = len(ln[i:]) - len(ln[i:].lstrip("`"))
+        close = re.compile(r"(?<!`)" + "`" * n + r"(?!`)").search(ln, i + n)
+        if not close:
+            prose.append("`" * n)
+            i += n
+            continue
+        out += [(True, "".join(prose)), (False, ln[i:close.end()])]
+        prose, i = [], close.end()
+    return out + [(True, "".join(prose))]
+
+
+def unping(text: str) -> str:
+    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken. Raw HTML, an
+    autolink or a link destination (`<!-- ` -->`, `<a title="`">`, `[x](/a`b)`) is read before code spans and can
+    hide a backtick, so such a line breaks every mention, code included: a stray word joiner in code beats a ping."""
+    if HTML_TAG.search(text):
+        return MENTION.sub("@\u2060", text)
+    return "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(text))
+
+
 def no_pings(lines: list) -> list:
     """A commit title like "thanks @alice" or "Bump @types/node" must not notify anyone when Bite's comment quotes
     it: an invisible word joiner after the @ keeps GitHub from reading it as a mention. Code (fenced blocks and
@@ -2766,14 +2804,13 @@ def no_pings(lines: list) -> list:
     out, fence = [], ""
     for ln in lines:
         st = ln.strip()
-        if fence:
-            if st.startswith(fence):
+        if fence:  # only a bare run of the same mark, at least as long, closes it ("```text" in output doesn't)
+            if re.fullmatch(re.escape(fence[0]) + "{%d,}" % len(fence), st):
                 fence = ""
-        elif st.startswith(("~~~~", "```")):
-            fence = st[:4] if st.startswith("~~~~") else "```"
+        elif m := re.match(r"(`{3,}|~{3,})", st):
+            fence = m.group(1)
         else:
-            parts = ln.split("`")
-            ln = "`".join(MENTION.sub("@\u2060", t) if i % 2 == 0 else t for i, t in enumerate(parts))
+            ln = unping(ln)
         out.append(ln)
     return out
 
@@ -2939,7 +2976,8 @@ LAST_RESULTS = [None]  # the results.json this run wrote, for --json
 
 
 def summary_table(commits: list) -> str:
-    """Every change checked, one row each, as a Markdown table (the GitHub job page shows it)."""
+    """Every change checked, one row each, as a Markdown table (the GitHub job page shows it). A commit title's
+    "@alice" gets the same word joiner as in the comment, so the job page never links a stranger's profile."""
     if not commits:
         return ""
     gaps = sum(r["result"] in ("no_test_noticed", "its_tests_didnt_notice", "undone_later") for r in commits)
@@ -2950,7 +2988,7 @@ def summary_table(commits: list) -> str:
             "| Commit | Change | Result |", "|---|---|---|"]
     icon = {"noticed": "✅", "no_test_noticed": "❌", "its_tests_didnt_notice": "❌", "undone_later": "🔁"}
     for r in commits:
-        title = short(r.get("subject", "")).replace("|", "\\|")
+        title = unping(short(r.get("subject", "")).replace("|", "\\|"))  # per cell: inline only, no fences
         label = r.get("label", "").replace("|", "\\|")
         label = label if label.startswith(icon.get(r["result"], "")) else f"{icon.get(r['result'], '➖')} {label}"
         rows.append(f"| `{r['sha'][:8]}` | {title} | {label}"
@@ -3046,7 +3084,7 @@ def write_free(root: Path, cfg, flagged: list) -> Path:
         elif g:
             lines += [f"Bite tried to write the missing test (`--write-tests`) but didn't keep it: {g['status']}.", ""]
     p = proof_dir(root) / "FREE_REPORT.md"
-    p.write_text("\n".join(lines), encoding="utf-8")
+    p.write_text("\n".join(no_pings(lines)), encoding="utf-8")  # the Action puts it on the job page too
     return p
 
 

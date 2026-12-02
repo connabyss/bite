@@ -25,6 +25,16 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_job_summary():
+    """On CI, GitHub sets GITHUB_STEP_SUMMARY for the job, and every practice run that called Bite added its fixture
+    table ("thanks @alice") to the real job page (2026-12-02). Tests that check the summary set their own file."""
+    saved = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    yield
+    if saved is not None:
+        os.environ["GITHUB_STEP_SUMMARY"] = saved
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _practice_runs_load_no_plugins():
     """The practice projects' own pytest runs load no installed plugins: pytest-xdist's import was a third of each
     start, and the suite starts pytest about 800 times. A test that needs xdist there asks for it (-p xdist)."""

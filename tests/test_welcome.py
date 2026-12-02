@@ -1,19 +1,89 @@
 """The welcome workflow comments on first issues and pull requests and thanks people on merge (2026-11-13).
-It runs on pull_request_target, so it must never check out or run a pull request's code. No key, no network."""
+Since 2026-12-02 pull requests are handled by an hourly check, because GitHub blocks pull_request_target on
+public repos by default. It must never check out or run anyone's code. No key, no network: `gh` is faked."""
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
-FLOW = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "welcome.yml").read_text(encoding="utf-8")
+import pytest
+
+FLOW_PATH = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "welcome.yml"
+FLOW = FLOW_PATH.read_text(encoding="utf-8")
+TRIGGERS = FLOW.split("\non:\n", 1)[1].split("\n\n", 1)[0]  # the `on:` block, up to the first blank line
+ISSUE_JOB = FLOW.split("  first-issue:\n", 1)[1].split("\n  pull-requests:\n", 1)[0]
+PR_SCRIPT = textwrap.dedent(FLOW.split("  pull-requests:\n", 1)[1].split("- run: |\n", 1)[1])
 
 
-def test_it_never_checks_out_code_from_a_pull_request():
-    assert "pull_request_target" in FLOW
+def test_it_never_runs_code_and_no_longer_needs_pull_request_target():
+    lines = TRIGGERS.splitlines()
+    top_level = {x.strip().rstrip(":") for x in lines if x.startswith("  ") and not x.startswith("   ")}
+    assert top_level == {"issues", "schedule", "workflow_dispatch"}
     assert "actions/checkout" not in FLOW and "uses:" not in FLOW
 
 
 def test_first_time_search_names_issues_and_pull_requests():
     # GitHub's search refuses a query without is:issue or is:pull-request (HTTP 422)
     assert 'author:$AUTHOR is:issue"' in FLOW and 'author:$AUTHOR is:pull-request"' in FLOW
+    assert 'author:$author is:issue created:<$created"' in FLOW
+    assert 'author:$author is:pull-request created:<$created"' in FLOW
 
 
-def test_the_owner_and_bots_are_never_welcomed():
-    assert "github.actor != 'connabyss'" in FLOW and '"$AUTHOR_TYPE" = "Bot"' in FLOW
+def test_the_owner_and_bots_are_never_welcomed_on_issues():
+    assert "github.event.issue.user.login != 'connabyss'" in ISSUE_JOB
+    assert "github.event.issue.user.type != 'Bot'" in ISSUE_JOB
+    assert "github.actor" not in FLOW  # the merger is not the author
+
+
+def test_pull_request_checks_never_overlap_and_read_every_page():
+    pr_job = FLOW.split("  pull-requests:\n", 1)[1]
+    assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
+    assert pr_job.count("gh api --paginate") == 2  # the PR list and each PR's comments
+
+
+FAKE_GH = r'''#!/usr/bin/env bash
+args="$*"
+case "$args" in
+  *"pulls?state=all"*) printf '%s' "$FAKE_PULLS" ;;
+  *"issues/8/comments?per_page"*) echo '<!-- welcome:first-pr -->' ;;
+  *"issues/9/comments?per_page"*) echo '<!-- welcome:merged -->' ;;
+  *"issues/13/comments?per_page"*) echo "Hi @hal, thanks for your first pull request to Bite! 🎉" ;;
+  *"issues/14/comments?per_page"*) echo "Merged! Thank you, @ivy 🙌" ;;
+  *"comments?per_page"*) echo "" ;;
+  *"author:gina is:pull-request created:<"*) echo 1 ;;
+  *"search/issues"*) echo 0 ;;
+  *"/comments -f body="*) printf '%s\n===\n' "$args" >> "$FAKE_LOG" ;;
+esac
+'''
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the workflow step is bash")
+def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
+    gh = tmp_path / "gh"
+    gh.write_text(FAKE_GH, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "posts.log"
+    t = "\t2026-12-02T00:00:00Z\n"  # created_at
+    pulls = ("5\talice\tUser\topen\t-" + t               # first PR (even if she opened another since): hello
+             + "6\tbob\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # merged (by anyone, even connabyss): thanks
+             + "7\tconnabyss\tUser\topen\t-" + t           # the owner: nothing
+             + "8\tcarol\tUser\topen\t-" + t               # already greeted: nothing
+             + "9\tdave\tUser\tclosed\t2026-12-01T01:00:00Z" + t  # already thanked: nothing
+             + "10\tdependabot[bot]\tBot\topen\t-" + t     # a bot: nothing
+             + "11\terin\tUser\tclosed\t-" + t             # closed without merging: nothing
+             + "12\tgina\tUser\topen\t-" + t               # opened a PR here before this one: nothing
+             + "13\thal\tUser\topen\t-" + t                # greeted by the old workflow (no marker): nothing
+             + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # thanked by the old workflow: nothing
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
+               OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto",
+               FAKE_PULLS=pulls, FAKE_LOG=str(log))
+    subprocess.run(["bash", "-c", PR_SCRIPT], env=env, check=True, capture_output=True, text=True)
+    posts = log.read_text(encoding="utf-8").split("===\n")[:-1]
+    assert len(posts) == 2
+    assert "issues/5/comments" in posts[0] and "first pull request to Bite" in posts[0]
+    assert "<!-- welcome:first-pr -->" in posts[0]
+    assert "issues/6/comments" in posts[1] and "Merged! Thank you, @bob" in posts[1]
+    assert "<!-- welcome:merged -->" in posts[1]

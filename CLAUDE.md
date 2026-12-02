@@ -11,7 +11,10 @@ These rules are for Claude sessions run by the repo's owner, on top of AGENTS.md
 - Commit as `CH <340279802+connabyss@users.noreply.github.com>` (the GitHub no-reply address), never a personal email.
 - Fewer PRs with more changes each. Batch related work into one PR instead of opening many small ones in a row;
   overlapping fixes always go in ONE PR.
-- Don't merge. Open the PR, assign connabyss, request their review, and let them merge.
+- Merging (connabyss OK'd 2026-12-02): open the PR, assign connabyss and request their review. Claude may squash-merge
+  its own PR once every CI check is green and every bot comment (CodeRabbit included) is fixed or answered, all on
+  the exact head commit being merged (a new push means checking again). Never merge anyone else's PR, and never
+  merge a version bump (that publishes a release).
 - No PRs, issues or comments on other people's repos unless connabyss picked that repo. Draft the text for them to post.
 - Nothing goes live or public without connabyss's OK: releases, posts, badge or README changes on other sites.
   Publishing a GitHub release uploads to PyPI (`.github/workflows/publish.yml`), so never create one; releases are
