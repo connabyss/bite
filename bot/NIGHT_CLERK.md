@@ -1,10 +1,11 @@
 # Night Clerk
 
-CH's own explainer bot for this repo. It runs on CH's PC (not in GitHub Actions) and posts as **night-clerk-bite[bot]** (the app is named night-clerk-bite).
+CH's own bot for bite, trawl and past-forever. It runs on CH's PC (not in GitHub Actions) and posts as **night-clerk-bite[bot]** (the app is named night-clerk-bite).
 Code: `night_clerk.py`. Tests: `tests/test_night_clerk.py`.
 
 It isn't a reviewer. Tests and code checks stay with Bite and CodeRabbit. Night Clerk explains, in plain words, for
-anyone learning to code.
+anyone learning to code, and since 12-02 it also does the jobs the paid helper workflows did (the bot referee, the
+bot fixer and the weekly helper), for free, on the local model.
 
 ## What it does
 
@@ -12,9 +13,11 @@ anyone learning to code.
 | --- | --- | --- |
 | explain | On each pull request, one note: **what changed**, **why**, and **one thing to learn**. Edited in place when new commits land. | Local model in LM Studio only, so it costs nothing. A diff too long to read at once is read in parts (up to 8), and the note is written from those parts. |
 | digest | Each morning (8 AM PC time, or the first time the PC is on after that), one entry on the pinned **The Night Ledger** issue: what merged, what opened, new issues, and the night's lessons. Quiet nights post nothing. | None: plain code rolls up its own notes. |
-| label | New issues with no label get one or two from a fixed list (bug, documentation, enhancement, question, accessibility, fool-bite). No comment. | Local model |
+| label | New issues with no label get one or two from a fixed list (bug, documentation, enhancement, question, accessibility, plus fool-bite on bite). No comment. | Local model |
+| referee | When a review bot (CodeRabbit, Copilot, Bite ...) asks for a change on a pull request, one comment that weighs what the bots said: **fix it**, **skip it** or **maintainer decides** for each point, with a reason and, for a fix, the suggested change as text. With two or more bots it also says whether they agree. Edited in place when the bots say something new. **It only suggests**: its token can't push, so nothing changes until CH or a helper makes the change. Newest bot remarks are read first, so a new disagreement is never the part cut to fit. | Local model |
+| idea | Once a week (Monday 10 AM PC time, or the first pass after), one small, concrete improvement for each repo on that repo's ledger issue, from its README, open issues and recent merges. A suggestion, not a pull request. | Local model |
 
-Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes stay with `bot-autofix.yml`.
+Welcoming newcomers stays with `welcome.yml`. Each repo gets its own ledger issue.
 
 ## How it stays safe
 
@@ -25,7 +28,9 @@ Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes sta
 - The app's private key, `night_clerk.json`, its memory and its log stay on the PC (they're in `.gitignore`).
 - It starts in dry run: it prints what it would post and posts nothing until `"dry_run": false`.
 - No paid AI: everything runs on the local model, with no API key.
-- PC off = nothing runs. On the next start it catches up on everything since its first run.
+- PC off = nothing runs. On the next start it catches up on everything since its first run. While it's off,
+  CodeRabbit still reviews; there's just no referee note or plain-words explanation until it's back.
+- It's a 20B local model, weaker than a paid one: every referee call says to check it against the diff.
 
 ## Set it up (once)
 
@@ -33,7 +38,7 @@ Welcoming newcomers stays with `welcome.yml`, and fixes for review-bot notes sta
    **Create GitHub App**):
    https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read&metadata=read
 2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
-3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`.
+3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`, `connabyss/trawl` and `connabyss/past-forever`.
 4. Put `night_clerk.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
    `night_clerk.example.json` with the App ID) in one folder, e.g. `Desktop\night-clerk`.
 5. Start LM Studio's server with the model (StartQwen.bat does it), then `python night_clerk.py`.

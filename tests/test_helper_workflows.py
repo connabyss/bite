@@ -1,23 +1,10 @@
-"""The weekly helper spends the repo's API key, so it must stay capped and quiet."""
+"""The paid helper bots (referee, auto-fixer, weekly helper) moved to Night Clerk on CH's PC, which runs a local model
+for free. The key is left only where a person asks for it: claude.yml (someone with write access types @claude)
+and self-check.yml (Bite writing a missing test for a gap it found, Bite's own paid step, capped by --budget)."""
 
 from pathlib import Path
 
 FLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
-WEEKLY = (FLOWS / "weekly-helper.yml").read_text(encoding="utf-8")
-
-
-def test_weekly_helper_is_capped():
-    for flow in (WEEKLY,):
-        assert "--model sonnet" in flow and "--max-turns" in flow and "--max-budget-usd" in flow
-        assert "timeout-minutes:" in flow
-        # the key only goes to the action; the run steps only learn whether it is set
-        assert flow.count("anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}") == 1
-        assert "HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}" in flow
-
-
-def test_weekly_helper_skips_while_its_last_pull_request_is_open():
-    assert "--label weekly-helper --state open" in WEEKLY
-    assert "open_prs.txt" in WEEKLY and "Do NOT touch any" in WEEKLY
 
 
 def test_claude_code_action_is_pinned_to_a_commit_not_the_tag_object():
@@ -28,8 +15,11 @@ def test_claude_code_action_is_pinned_to_a_commit_not_the_tag_object():
     assert uses and set(uses) == {"4411a9e9b0283becf4b924f7bce360fd7756c78c"}
 
 
-def test_the_bot_referee_is_retired():
-    # 12-02, CH: no paid API calls for the referee. The free option, GitHub Models, now answers every request
-    # with a plain-text "OK" (checked from an Action on 12-02), so the referee is gone; CodeRabbit already reviews.
-    assert not (FLOWS / "bot-referee.yml").exists()
-    assert not list((FLOWS.parent / "scripts").glob("referee_*.py"))
+def test_the_paid_helper_bots_moved_to_night_clerk():
+    # 12-02, CH: no paid API calls for the helper bots ("more doing what the night clerk does"). The referee, the
+    # fixer (now suggestions only) and the weekly idea run in bot/night_clerk.py on the local model.
+    for gone in ("bot-referee.yml", "bot-autofix.yml", "weekly-helper.yml"):
+        assert not (FLOWS / gone).exists()
+    assert sorted(w.name for w in FLOWS.glob("*.yml") if "ANTHROPIC_API_KEY" in w.read_text(encoding="utf-8")) == ["claude.yml", "self-check.yml"]
+    clerk = (FLOWS.parent.parent / "bot" / "night_clerk.py").read_text(encoding="utf-8")
+    assert "def referee(" in clerk and "def idea_all(" in clerk
