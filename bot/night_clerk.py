@@ -449,13 +449,16 @@ def snippet(text, limit=400):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def referee_body(sha, voices, answer, who):
+def referee_body(sha, voices, answer, who, unread=0):
     points = [p for p in (answer or {}).get("points", []) if p.get("call") in REF_CALLS and clean(p.get("what"))]
     lines = [REF_MARK, f"**Night Clerk** · bot referee for `{sha[:7]}`", ""]
     if len(voices) >= 2:
         lines += [f"**Verdict: bots {'agree' if answer.get('agree') else 'disagree'}**", ""]
     if not points:
-        lines.append("Nothing to do: safe to merge as far as the bots go.")
+        lines.append("The referee found nothing to act on. Read the bots' comments yourself before you merge.")
+    if unread:
+        lines += [f"_{unread} older bot remark{'s' if unread > 1 else ''} didn't fit in what the local model can read, "
+                  "so this only weighs the newest ones. Read the rest yourself._", ""]
     for p in points[:8]:
         lines.append(f"- **{p['call']}** · {clean(p['what'], 300)} ({clean(p.get('bot'), 60) or 'a bot'}). "
                      f"{clean(p.get('why'), 300)}")
@@ -659,7 +662,10 @@ class Clerk:
         for pr in self.gh.pages(f"/repos/{repo}/pulls?state=open"):
             if pr.get("draft") or pr["user"]["login"] in self.cfg["skip_authors"]:
                 continue
-            self.referee(repo, pr)
+            try:
+                self.referee(repo, pr)
+            except (OSError, ValueError, KeyError, urllib.error.URLError) as e:  # one bad PR never blocks the rest
+                self.log(f"~ referee failed for {repo}#{pr['number']}: {e}")
 
     def remarks(self, repo, number, talk):
         """Every bot remark on a pull request as (time, bot, text, asks for a change), newest first. Night Clerk's
@@ -676,7 +682,8 @@ class Clerk:
                             f"Inline on {c.get('path')} line {c.get('line') or c.get('original_line')}:\n"
                             f"{plain(c['body'])}", True))
         for c in talk:  # created, not updated: a bot re-editing its summary isn't something new to weigh
-            if is_bot(c.get("user")) and c["user"]["login"] != me:
+            # an old verdict from the retired hosted referee is a referee note too, not a bot's own opinion
+            if is_bot(c.get("user")) and c["user"]["login"] != me and REF_MARK not in (c.get("body") or ""):
                 out.append((c.get("created_at") or c.get("updated_at") or "", c["user"]["login"],
                             f"Comment:\n{plain(c['body'])}", False))
         return sorted(out, key=lambda x: x[0], reverse=True)
@@ -685,26 +692,28 @@ class Clerk:
         key = f"{repo}#{pr['number']}"
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         said = self.remarks(repo, pr["number"], talk)
-        if not any(asks for *_, asks in said) or said[0][0] <= self.state["refereed"].get(key, ""):
+        # a pull request with no verdict yet only counts remarks from after Night Clerk started watching
+        if not any(asks for *_, asks in said) or said[0][0] <= self.state["refereed"].get(key, self.state["since"]):
             return False  # no bot asked for anything, or nothing new since the last verdict
         if not self.brain.local_up():
             self.log(f"{key}: no referee this pass (LM Studio is asleep); trying again next pass")
             return False
         # newest remarks first, so a new disagreement is never the one cut to fit
-        budget, parts = self.cfg["local_max_chars"] * 2 // 3, []
+        budget, parts, heard = self.cfg["local_max_chars"] * 2 // 3, [], set()
         for t, who, text, _ in said:
             piece = f"### {who} ({t})\n{text[:3000]}"
             if parts and sum(len(p) for p in parts) + len(piece) > budget:
                 break
             parts.append(piece)
+            heard.add(who)
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
         diff = diff_text(files)[: self.cfg["local_max_chars"] // 3]
         prompt = (f"Pull request #{pr['number']}: {pr.get('title')}\n\nWhat the bots said (newest first):\n\n"
                   + "\n\n".join(parts) + f"\n\nThe diff (it may be cut):\n{diff}")
         answer = self.brain.local(REFEREE_SYSTEM.format(about=self.about(repo)), prompt, REFEREE_SCHEMA)
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
-        voices = {w for _, w, _, _ in said}
-        self.post_or_edit(repo, pr["number"], referee_body(pr["head"]["sha"], voices, answer, who), REF_MARK, talk)
+        body = referee_body(pr["head"]["sha"], heard, answer, who, unread=len(said) - len(parts))
+        self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
         self.state["refereed"][key] = said[0][0]
         return True
 
@@ -713,7 +722,8 @@ class Clerk:
         local = self.local_time()
         week = "%d-W%02d" % tuple(local.isocalendar()[:2])
         rs = self.rs(repo)
-        if local.weekday() != self.cfg["idea_weekday"] or local.hour < self.cfg["idea_hour"] \
+        # the first pass at or after its day and hour in this week, so a PC that was off on Monday catches up later
+        if (local.weekday(), local.hour) < (self.cfg["idea_weekday"], self.cfg["idea_hour"]) \
                 or rs.get("last_idea_week") == week:
             return
         if not self.brain.local_up():

@@ -85,10 +85,10 @@ def state(**kw):
     return s
 
 
-def clerk(gh, brain=None, st=None, **cfg):
+def clerk(gh, brain=None, st=None, now=NOW, **cfg):
     jobs = cfg.pop("jobs", {"explain": True, "label": True, "digest": False})
     conf = {**nc.DEFAULTS, "dry_run": False, "utc_offset_hours": 0, "jobs": jobs, **cfg}
-    return nc.Clerk(conf, gh, brain or FakeBrain(), st or state(), NOW, log=lambda m: None)
+    return nc.Clerk(conf, gh, brain or FakeBrain(), st or state(), now, log=lambda m: None)
 
 
 # ------------------------------------------------------------ never merges
@@ -519,6 +519,53 @@ def test_referee_stays_quiet_until_a_bot_asks_and_then_until_something_is_new():
     assert "**Verdict:" not in gh.writes[0][2]["body"]  # one bot: a fix list, no agree/disagree
 
 
+def test_referee_never_calls_a_pr_safe_when_the_model_gave_nothing_usable():
+    class Empty(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True, "points": [{"what": "x", "bot": "y", "call": "merge it now", "why": ""}]}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    clerk(gh, Empty(), jobs=REF).run()
+    body = gh.writes[0][2]["body"]
+    assert "safe to merge" not in body and "Read the bots' comments yourself" in body
+
+
+def test_one_broken_referee_call_does_not_block_the_next_pr():
+    class Flaky(RefBrain):
+        def local(self, system, user, schema):
+            if not self.calls:  # the first pull request (#7) gets an answer with no JSON
+                self.calls.append(None)
+                raise ValueError("no JSON in the answer")
+            return super().local(system, user, schema)
+    gh = ReviewGitHub(pulls=[pr(), pr(8)], files={7: [f("a.py")], 8: [f("b.py")]}, reviews=[rabbit_review()])
+    said = []
+    c = clerk(gh, Flaky(), jobs=REF)
+    c.log = said.append
+    c.run()
+    assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/8/comments"]
+    assert any("referee failed for connabyss/bite#7" in m for m in said)
+    assert "connabyss/bite#7" not in c.state["refereed"]
+
+
+def test_referee_skips_remarks_from_before_it_started_watching():
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)])
+    clerk(gh, RefBrain(), jobs=REF).run()
+    assert gh.writes == []  # a first live pass doesn't comment on every old pull request
+
+
+def test_referee_ignores_an_old_hosted_verdict_and_says_what_it_could_not_read():
+    old_verdict = {"id": 9, "user": BITE, "created_at": NEW, "updated_at": NEW,
+                   "body": nc.REF_MARK + "\n**Verdict: bots agree**"}
+    long = [{"user": RABBIT, "state": "COMMENTED", "submitted_at": nc.iso(NOW - 60 - i),
+             "body": "**Actionable comments posted: 1**\n" + "y" * 2900} for i in range(20)]
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=long, comments={7: [old_verdict]})
+    brain = RefBrain()
+    clerk(gh, brain, jobs=REF, local_max_chars=12000).run()
+    body = gh.writes[0][2]["body"]
+    assert "**Verdict:" not in body  # only CodeRabbit was heard: the old verdict is not a second voice
+    assert "older bot remarks didn't fit" in body and "Read the rest yourself" in body
+    assert "bots agree" not in brain.calls[0][2]
+
+
 def test_referee_edits_its_own_comment_and_never_weighs_itself():
     mine = {"id": 77, "user": CLERK, "updated_at": nc.iso(NOW), "body": nc.REF_MARK + "\nold verdict"}
     explain = {"id": 78, "user": CLERK, "updated_at": nc.iso(NOW), "body": nc.MARK + "\nnote"}
@@ -585,10 +632,20 @@ def test_weekly_idea_goes_on_each_repos_own_ledger_once_a_week():
     assert c.state["repos"]["connabyss/trawl"]["ledger_issue"] == 300 and c.state["ledger_issue"] == 42
 
 
-def test_weekly_idea_waits_for_its_day():
-    gh = IdeaGitHub()
-    clerk(gh, RefBrain(), jobs=IDEA).run()  # NOW is a Friday
+def test_weekly_idea_waits_for_its_day_and_hour():
+    gh = IdeaGitHub(issues=[issue(5)])
+    clerk(gh, RefBrain(), jobs=IDEA, now=NOW + 3 * 86400 + 3600).run()  # Monday 9 AM, an hour early
     assert gh.writes == []
+
+
+def test_weekly_idea_catches_up_when_the_pc_was_off_on_monday():
+    gh = IdeaGitHub(issues=[issue(5)])
+    tuesday = NOW + 4 * 86400  # Tue Jan 19, 08:00 UTC
+    c = clerk(gh, RefBrain(), jobs=IDEA, now=tuesday)
+    c.run()
+    c.run()
+    posts = [p for m, p, _ in gh.writes if p.endswith("/comments")]
+    assert len(posts) == 1 and gh.writes[-1][2]["body"].startswith("**Idea of the week** · 2027-W03")
 
 
 # ------------------------------------------------------------ more than one repo
