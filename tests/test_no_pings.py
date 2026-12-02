@@ -54,6 +54,8 @@ def test_the_job_page_table_links_nobody():
     rows[0].update(subject="Fix `parser, thanks @alice", missing_test={"test_file": "tests/test_x.py"})
     table = recent.summary_table(rows)
     assert "@alice" not in table and "`tests/test_x.py`" in table
+    rows[0]["subject"] = "``` thanks @alice"  # a table cell holds no fenced block, so this is prose too
+    assert "@alice" not in recent.summary_table(rows)
 
 
 def test_free_report_links_nobody(tmp_path):

@@ -2785,6 +2785,11 @@ def inline_code(ln: str) -> list:
     return out + [(True, "".join(prose))]
 
 
+def unping(text: str) -> str:
+    """One line of inline Markdown (a table cell, a title) with every mention outside `code` broken."""
+    return "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(text))
+
+
 def no_pings(lines: list) -> list:
     """A commit title like "thanks @alice" or "Bump @types/node" must not notify anyone when Bite's comment quotes
     it: an invisible word joiner after the @ keeps GitHub from reading it as a mention. Code (fenced blocks and
@@ -2798,7 +2803,7 @@ def no_pings(lines: list) -> list:
         elif st.startswith(("~~~~", "```")):
             fence = st[:4] if st.startswith("~~~~") else "```"
         else:
-            ln = "".join(MENTION.sub("@\u2060", t) if prose else t for prose, t in inline_code(ln))
+            ln = unping(ln)
         out.append(ln)
     return out
 
@@ -2976,7 +2981,7 @@ def summary_table(commits: list) -> str:
             "| Commit | Change | Result |", "|---|---|---|"]
     icon = {"noticed": "✅", "no_test_noticed": "❌", "its_tests_didnt_notice": "❌", "undone_later": "🔁"}
     for r in commits:
-        title = no_pings([short(r.get("subject", "")).replace("|", "\\|")])[0]  # per cell, as GitHub reads it
+        title = unping(short(r.get("subject", "")).replace("|", "\\|"))  # per cell: inline only, no fences
         label = r.get("label", "").replace("|", "\\|")
         label = label if label.startswith(icon.get(r["result"], "")) else f"{icon.get(r['result'], '➖')} {label}"
         rows.append(f"| `{r['sha'][:8]}` | {title} | {label}"
