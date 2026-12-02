@@ -23,7 +23,7 @@ classifiers = [
 
 [project.optional-dependencies]
 paid = ["claude-agent-sdk"]
-test = ["pytest", "pytest-xdist"]
+test = ["pytest", "pytest-xdist", "hypothesis"]
 
 [project.scripts]
 bite = "recent:main"

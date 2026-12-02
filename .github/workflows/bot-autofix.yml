@@ -58,7 +58,7 @@ jobs:
       AUTOFIX_OUT: /tmp/autofix
     steps:
       # the gate runs from the default branch, never the pull request's code
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
@@ -81,7 +81,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ROUND: ${{ steps.gather.outputs.round }}
         run: python3 /tmp/autofix_reply.py --reserve
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: steps.gather.outputs.run == 'true'
         with:
           ref: ${{ steps.gather.outputs.head_ref }}
