@@ -566,6 +566,43 @@ def test_referee_ignores_an_old_hosted_verdict_and_says_what_it_could_not_read()
     assert "bots agree" not in brain.calls[0][2]
 
 
+def test_a_new_chatty_comment_does_not_wake_an_old_change_request():
+    chatty = {"id": 4, "user": BITE, "created_at": NEW, "updated_at": NEW, "body": "Bite-proof. Nice work."}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)], comments={7: [chatty]})
+    clerk(gh, RefBrain(), jobs=REF).run()
+    assert gh.writes == []
+
+
+def test_a_badly_shaped_model_answer_still_makes_a_safe_note():
+    for answer in ({"agree": True, "points": "fix everything"}, {"points": ["x", None]}, ["not", "a", "dict"]):
+        body = nc.referee_body("abc1234", {"a", "b"}, answer, "a model")
+        assert "Read the bots' comments yourself" in body
+
+
+def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():
+    gh, entries = busy_night()
+    st = state(entries=entries, ledger_issue=42)
+    c = nc.Clerk({**nc.DEFAULTS, "dry_run": False, "utc_offset_hours": 0, "jobs": DIGEST,
+                  "repos": ["connabyss/broken", "connabyss/bite"]}, gh, FakeBrain(), st, NOW, log=lambda m: None)
+    real = c.digest
+    def digest(repo):
+        if repo == "connabyss/broken":
+            raise OSError("app not installed")
+        return real(repo)
+    c.digest = digest
+    c.run()
+    assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/42/comments"]
+
+
+def test_referee_says_when_the_diff_was_cut():
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py", "+x" * 20000)]}, reviews=[rabbit_review()])
+    clerk(gh, RefBrain(), jobs=REF).run()
+    assert "was cut to fit" in gh.writes[0][2]["body"]
+    small = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    clerk(small, RefBrain(), jobs=REF).run()
+    assert "was cut to fit" not in small.writes[0][2]["body"]
+
+
 def test_referee_edits_its_own_comment_and_never_weighs_itself():
     mine = {"id": 77, "user": CLERK, "updated_at": nc.iso(NOW), "body": nc.REF_MARK + "\nold verdict"}
     explain = {"id": 78, "user": CLERK, "updated_at": nc.iso(NOW), "body": nc.MARK + "\nnote"}

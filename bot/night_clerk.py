@@ -449,16 +449,20 @@ def snippet(text, limit=400):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def referee_body(sha, voices, answer, who, unread=0):
-    points = [p for p in (answer or {}).get("points", []) if p.get("call") in REF_CALLS and clean(p.get("what"))]
+def referee_body(sha, voices, answer, who, unread=0, clipped=False):
+    raw = (answer or {}).get("points") if isinstance(answer, dict) else None
+    points = [p for p in (raw if isinstance(raw, list) else [])
+              if isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))]
     lines = [REF_MARK, f"**Night Clerk** · bot referee for `{sha[:7]}`", ""]
     if len(voices) >= 2:
-        lines += [f"**Verdict: bots {'agree' if answer.get('agree') else 'disagree'}**", ""]
+        lines += [f"**Verdict: bots {'agree' if isinstance(answer, dict) and answer.get('agree') else 'disagree'}**", ""]
     if not points:
         lines.append("The referee found nothing to act on. Read the bots' comments yourself before you merge.")
     if unread:
         lines += [f"_{unread} older bot remark{'s' if unread > 1 else ''} didn't fit in what the local model can read, "
                   "so this only weighs the newest ones. Read the rest yourself._", ""]
+    if clipped:
+        lines += ["_The diff or a long bot remark was cut to fit, so a point near the end may be missing._", ""]
     for p in points[:8]:
         lines.append(f"- **{p['call']}** · {clean(p['what'], 300)} ({clean(p.get('bot'), 60) or 'a bot'}). "
                      f"{clean(p.get('why'), 300)}")
@@ -518,7 +522,10 @@ class Clerk:
                     except (OSError, ValueError, KeyError) as e:  # a model hiccup must not skip the digest
                         self.log(f"~ {job} job failed for {repo}: {e}")
             if self.cfg["jobs"].get("digest"):
-                self.digest(repo)
+                try:  # one repo's trouble (say, the app not installed there) never stops the next repo
+                    self.digest(repo)
+                except (OSError, ValueError, KeyError) as e:
+                    self.log(f"~ digest failed for {repo}: {e}")
 
     # explain
     def explain_all(self, repo):
@@ -692,8 +699,11 @@ class Clerk:
         key = f"{repo}#{pr['number']}"
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         said = self.remarks(repo, pr["number"], talk)
-        # a pull request with no verdict yet only counts remarks from after Night Clerk started watching
-        if not any(asks for *_, asks in said) or said[0][0] <= self.state["refereed"].get(key, self.state["since"]):
+        last = self.state["refereed"].get(key)
+        if last is None:  # no verdict yet: a bot must have asked for a change since Night Clerk started watching
+            if not any(asks and t > self.state["since"] for t, _, _, asks in said):
+                return False
+        elif not any(asks for *_, asks in said) or said[0][0] <= last:
             return False  # no bot asked for anything, or nothing new since the last verdict
         if not self.brain.local_up():
             self.log(f"{key}: no referee this pass (LM Studio is asleep); trying again next pass")
@@ -707,12 +717,14 @@ class Clerk:
             parts.append(piece)
             heard.add(who)
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
-        diff = diff_text(files)[: self.cfg["local_max_chars"] // 3]
+        full = diff_text(files)
+        diff = full[: self.cfg["local_max_chars"] // 3]
+        clipped = len(full) > len(diff) or any(len(text) > 3000 for _, _, text, _ in said[:len(parts)])
         prompt = (f"Pull request #{pr['number']}: {pr.get('title')}\n\nWhat the bots said (newest first):\n\n"
                   + "\n\n".join(parts) + f"\n\nThe diff (it may be cut):\n{diff}")
         answer = self.brain.local(REFEREE_SYSTEM.format(about=self.about(repo)), prompt, REFEREE_SCHEMA)
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
-        body = referee_body(pr["head"]["sha"], heard, answer, who, unread=len(said) - len(parts))
+        body = referee_body(pr["head"]["sha"], heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
         self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
         self.state["refereed"][key] = said[0][0]
         return True
