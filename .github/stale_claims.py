@@ -1,0 +1,108 @@
+"""Stale claims on starter issues: a friendly nudge after 7 days with no pull request, and the issue goes back to
+everyone after 10. No AI involved: it only reads issue events and posts fixed text. Runs from
+.github/workflows/stale-claims.yml. Set the repository variable STARTER_SHELF_OFF to true to stop it.
+
+Local dry run: GITHUB_REPOSITORY=connabyss/<repo> python .github/stale_claims.py --dry-run
+(STALE_NOW=2026-12-20T00:00:00Z pretends it is a later date.)
+"""
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+
+NUDGE_DAYS = 7
+FREE_DAYS = 10
+LABEL = "good first issue"
+FOOTER = "\n\n---\n_Posted automatically by the stale-claims workflow._"
+
+
+def gh(*args, data=None):
+    cmd = ["gh", "api", *args]
+    if data is not None:
+        cmd += ["--input", "-"]
+    out = subprocess.run(cmd, input=json.dumps(data) if data is not None else None,
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def pages(path):
+    page = 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        batch = gh(f"{path}{sep}per_page=100&page={page}")
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
+def parse(ts):
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def check(repo, now, dry):
+    actions = []
+    for issue in pages(f"repos/{repo}/issues?state=open&labels={LABEL.replace(' ', '%20')}"):
+        if "pull_request" in issue or not issue["assignees"]:
+            continue
+        n = issue["number"]
+        events = list(pages(f"repos/{repo}/issues/{n}/timeline"))
+        comments = [e for e in events if e.get("event") == "commented"]
+        for who in [a["login"] for a in issue["assignees"]]:
+            assigned = [parse(e["created_at"]) for e in events
+                        if e.get("event") == "assigned" and (e.get("assignee") or {}).get("login") == who]
+            if not assigned:
+                continue
+            since = max(assigned)
+            # A pull request by them that mentions this issue counts as progress, open or merged.
+            has_pr = False
+            for e in events:
+                src = (e.get("source") or {}).get("issue") or {}
+                pr = src.get("pull_request") or {}
+                if (e.get("event") == "cross-referenced" and src.get("pull_request")
+                        and (src.get("user") or {}).get("login") == who
+                        and (src.get("state") == "open" or pr.get("merged_at"))):
+                    has_pr = True
+            if has_pr:
+                continue
+            # Their own comment after the assignment also counts as still working on it.
+            last_word = max([since] + [parse(c["created_at"]) for c in comments
+                                       if (c.get("user") or c.get("actor") or {}).get("login") == who])
+            days = (now - last_word).days
+            marker = f"<!-- stale-claims:nudge:{who}:{last_word.date()} -->"
+            nudged = any(marker in (c.get("body") or "") for c in comments)
+            if days >= FREE_DAYS and nudged:
+                actions.append((n, "free", who))
+                if not dry:
+                    gh("-X", "DELETE", f"repos/{repo}/issues/{n}/assignees", data={"assignees": [who]})
+                    gh(f"repos/{repo}/issues/{n}/comments", data={"body":
+                       f"No pull request here for {days} days, so this one is open to everyone again. Thanks for "
+                       f"looking at it, @{who}! You're welcome to pick it back up or grab another one any time."
+                       + FOOTER})
+            elif days >= NUDGE_DAYS and not nudged:
+                actions.append((n, "nudge", who))
+                if not dry:
+                    gh(f"repos/{repo}/issues/{n}/comments", data={"body":
+                       f"{marker}\nHey @{who}, how's this one going? No rush. If you're stuck, ask here and someone "
+                       f"will help. If you've moved on, that's fine too: just say so. If there's no pull request "
+                       f"or comment in {FREE_DAYS - NUDGE_DAYS} more days, it goes back to everyone." + FOOTER})
+    return actions
+
+
+def main():
+    dry = "--dry-run" in sys.argv
+    if os.environ.get("STARTER_SHELF_OFF", "").lower() == "true":
+        print("STARTER_SHELF_OFF is true: doing nothing.")
+        return 0
+    repo = os.environ["GITHUB_REPOSITORY"]
+    now = parse(os.environ["STALE_NOW"]) if os.environ.get("STALE_NOW") else dt.datetime.now(dt.timezone.utc)
+    actions = check(repo, now, dry)
+    for n, what, who in actions:
+        print(f"#{n}: {what} @{who}{' (dry run)' if dry else ''}")
+    print(f"{len(actions)} action(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

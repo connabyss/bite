@@ -52,3 +52,23 @@ App settings, private keys: generate a new one, delete the old one, replace the 
 write and Pull requests: write (GitHub needs that one for any comment on a pull request), so a leaked key can also
 edit or close existing issues and pull requests. The local write checks in night_clerk.py do not limit a stolen
 key, which can call GitHub directly. With Contents: read it still can't change code or merge.
+
+## The starter shelf (job `shelf`)
+
+Once a day (first pass at or after `shelf_hour`, PC time), for bite, trawl and past-forever: if a repo has fewer
+than 3 open, unassigned `good first issue`s, the local model suggests one new starter issue and
+[starter_shelf.py](starter_shelf.py) decides whether it may be opened. It is thrown away (and logged) unless:
+
+- every number in it is recomputed by a locked-down Python expression (plain arithmetic only, run in its own
+  process with a time limit), and for Past Forever the engine itself (`node cli.js`) prints the same digits;
+- the hook and bonus use no number that wasn't checked (small ones are fine), and no link, mention, code or path;
+- the example file doesn't exist yet and no issue, open or closed, already covers it;
+- for bite, the language is on the fixed list and its README translation doesn't exist yet.
+
+At most 2 new issues per repo per day, and `shelf_tries` model answers per repo per day. It keeps shallow copies of
+the repos in `shelf_repos/` next to this file (needs git, and Node for Past Forever). Turn it on with
+`"shelf": true` under `jobs`; stop it at once by creating a file named `SHELF_OFF` next to night_clerk.py.
+
+Stale claims are not Night Clerk's job: `.github/workflows/stale-claims.yml` in each repo nudges a claim after
+7 days with no pull request and frees it after 10, with fixed text and no AI. Set the repository variable
+`STARTER_SHELF_OFF` to `true` to stop it.

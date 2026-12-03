@@ -13,9 +13,12 @@ It shows up on GitHub as night-clerk-bite[bot] (a GitHub App) and keeps the ledg
   it also says whether they agree. Edited in place when the bots say something new. It only suggests: it can't
   push (its token has Contents: read), so nothing changes unless CH or a helper makes the change.
 - idea: once a week, one small, concrete improvement for each repo, posted on that repo's ledger issue.
+- shelf: once a day, when a repo has fewer than 3 unassigned "good first issue"s, the local model suggests a new
+  starter issue and bot/starter_shelf.py checks it hard (every number recomputed, files checked, no repeats) before
+  it is opened. At most 2 a day per repo. Off switch: a file named SHELF_OFF next to this one, or jobs.shelf false.
 
 It never merges, approves, pushes or closes anything. Every write goes through `write_allowed`, which only lets
-comments, labels and the one ledger issue through, and the app's token is asked for with Contents: read only.
+comments, labels, the ledger issue and checked starter issues through, and the app's token is asked for with Contents: read only.
 When the PC is off nothing runs: CodeRabbit covers. On the next start it catches up on everything since it last ran.
 
 Standard library only (plus the openssl command for signing). No paid AI service, no API key.
@@ -41,6 +44,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starter_shelf  # noqa: E402  (lives next to this file)
+
 HERE = Path(__file__).resolve().parent
 API = "https://api.github.com"
 MARK = "<!-- night-clerk:explain -->"
@@ -62,8 +68,13 @@ DEFAULTS = {
                                   "and the 10-adic numbers they settle on",
     },
     "every_minutes": 5,
-    "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True},
+    "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True, "shelf": False},
     "dry_run": True,
+    # the starter shelf runs on the first pass at or after this hour, PC time, with up to shelf_tries model
+    # answers per repo per day; it keeps fresh copies of the repos here to check ideas against
+    "shelf_hour": 11,
+    "shelf_tries": 3,
+    "shelf_dir": "shelf_repos",
     # the morning digest goes out on the first pass at or after this hour, PC time (or utc_offset_hours if set)
     "digest_hour": 8,
     "utc_offset_hours": None,
@@ -517,7 +528,7 @@ class Clerk:
 
     def run(self):
         for repo in self.cfg["repos"]:
-            for job in ("explain", "label", "referee", "idea"):
+            for job in ("explain", "label", "referee", "idea", "shelf"):
                 if self.cfg["jobs"].get(job):
                     try:
                         getattr(self, f"{job}_all")(repo)
@@ -760,6 +771,51 @@ class Clerk:
         self.write(self.gh.post, f"/repos/{repo}/issues/{self.ledger(repo)}/comments",
                    {"body": idea_body(week, answer, who)})
         rs["last_idea_week"] = week
+
+
+    # the starter shelf
+    def shelf_all(self, repo, clone_for=None):
+        if repo not in starter_shelf.REPOS or (HERE / "SHELF_OFF").exists():
+            return
+        local = self.local_time()
+        day = local.strftime("%Y-%m-%d")
+        rs = self.state.setdefault("shelf", {}).setdefault(repo, {})
+        if rs.get("day") != day:
+            rs.update(day=day, made=0, tries=0)
+        if local.hour < self.cfg["shelf_hour"] or rs["made"] >= starter_shelf.MAX_PER_DAY \
+                or rs["tries"] >= self.cfg["shelf_tries"]:
+            return
+        issues = self.gh.pages(f"/repos/{repo}/issues?state=all", limit=10)
+        if len(starter_shelf.unassigned_starters([i for i in issues if i.get("state") == "open"])) \
+                >= starter_shelf.KEEP_OPEN:
+            return
+        if not self.brain.local_up():
+            return
+        clone = (clone_for or self.fresh_copy)(repo)
+        titles = [i["title"] for i in issues]
+        system, user = starter_shelf.prompt(repo, clone, [i["title"] for i in issues if i.get("state") == "open"])
+        rs["tries"] += 1
+        answer = self.brain.local(system, user, starter_shelf.IDEA_SCHEMA)
+        try:
+            title, body, labels = starter_shelf.verify(repo, answer, clone, titles)
+        except (ValueError, subprocess.SubprocessError, SyntaxError) as e:
+            self.log(f"{repo}: starter idea thrown away ({e}): {json.dumps(answer)[:300]}")
+            return
+        self.write(self.gh.post, f"/repos/{repo}/issues", {"title": title, "body": body, "labels": labels})
+        rs["made"] += 1
+        self.log(f"{repo}: opened starter issue: {title}")
+
+    def fresh_copy(self, repo):
+        """A shallow copy of the repo's default branch under shelf_dir, brought up to date."""
+        where = HERE / self.cfg["shelf_dir"] / repo.split("/")[1]
+        if (where / ".git").exists():
+            subprocess.run(["git", "-C", str(where), "pull", "-q", "--ff-only"], check=True, capture_output=True,
+                           timeout=300)
+        else:
+            where.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{repo}.git", str(where)],
+                           check=True, capture_output=True, timeout=300)
+        return where
 
 
 # ---------------------------------------------------------------- main
