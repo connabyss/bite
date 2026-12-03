@@ -88,8 +88,21 @@ def test_an_idea_the_repo_already_has_is_thrown_away(tmp_path, files, why):
 def test_a_nearby_but_different_repo_file_does_not_block_an_idea(tmp_path):
     clone = repo(tmp_path)
     (clone / "examples" / "abundant.trawl").write_text("# 12 18 20 24", encoding="utf-8")
+    (clone / "examples" / "perfect_squares.trawl").write_text("# 1 4 9 16", encoding="utf-8")
+    (clone / "examples" / "negatives.trawl").write_text("# -6 28 496 8128", encoding="utf-8")
     (clone / "docs").mkdir()
     (clone / "docs" / "SPEC.md").write_text("`sigma` sums divisors; 16 28 496 81280 are not it", encoding="utf-8")
+    assert ss.verify(ss.TRAWL, PERFECT, clone, [])[0].startswith("Add perfect numbers")
+
+
+def test_a_symlink_in_the_repo_is_never_followed(tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("6 28 496 8128", encoding="utf-8")
+    clone = repo(tmp_path / "clone")
+    try:
+        (clone / "docs.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine can't make symlinks")
     assert ss.verify(ss.TRAWL, PERFECT, clone, [])[0].startswith("Add perfect numbers")
 
 

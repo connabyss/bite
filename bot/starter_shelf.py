@@ -179,12 +179,17 @@ def example_stems(clone):
     """Every example's file name (without the extension) in every place the repo keeps examples."""
     clone = Path(clone)
     return sorted({f.stem.lower() for d in EXAMPLE_DIRS if (clone / d).is_dir()
-                   for f in (clone / d).rglob("*") if f.is_file()})
+                   for f in (clone / d).rglob("*") if inside(clone, f)})
+
+
+def inside(clone, f):
+    """A plain file in the checkout. A symlink could point anywhere on CH's PC, so it is never read."""
+    return f.is_file() and not f.is_symlink() and not any(p.is_symlink() for p in f.parents if clone in p.parents)
 
 
 def text_files(clone):
     for f in Path(clone).rglob("*"):
-        if (f.suffix in TEXT_SUFFIXES and f.is_file() and not SKIP_DIRS & set(f.relative_to(clone).parts)
+        if (f.suffix in TEXT_SUFFIXES and inside(Path(clone), f) and not SKIP_DIRS & set(f.relative_to(clone).parts)
                 and f.stat().st_size < 1_000_000):
             yield f
 
@@ -197,20 +202,22 @@ def already_covered(repo, clone, idea, value):
     stems = example_stems(clone)
     keys = {slug} | {w.rstrip("s") for w in re.findall(r"[a-z]{5,}", idea["topic"].lower())
                      if w not in PLAIN_WORDS and w.rstrip("s") not in PLAIN_WORDS}
-    for key in sorted(keys):
-        hit = next((s for s in stems if key in s.replace("_", "").replace("-", "")), None)
-        if hit:
-            raise ValueError(f"an example named {hit!r} already exists (it matches {key!r})")
+    for stem in stems:
+        # Every telling word of the example's name must be in the idea: perfect_numbers covers "perfect numbers",
+        # perfect_squares doesn't.
+        parts = {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", stem) if w not in PLAIN_WORDS} - PLAIN_WORDS
+        if re.sub(r"[^a-z0-9]", "", stem) == slug or (parts and parts <= keys):
+            raise ValueError(f"an example named {stem!r} already exists")
     for d in WORD_DIRS:
         for f in (clone / d).rglob("*") if (clone / d).is_dir() else ():
-            if f.is_file() and re.search(rf"^\s*:\s+{re.escape(slug)}\b", f.read_text("utf-8", "replace"), re.M):
+            if inside(clone, f) and re.search(rf"^\s*:\s+{re.escape(slug)}\b", f.read_text("utf-8", "replace"), re.M):
                 raise ValueError(f"the word {slug!r} already exists in {f.relative_to(clone).as_posix()}")
     for name in DOC_FILES:
         f = clone / name
-        if f.is_file() and re.search(rf"`{re.escape(slug)}[` ]", f.read_text("utf-8", "replace")):
+        if inside(clone, f) and re.search(rf"`{re.escape(slug)}[` ]", f.read_text("utf-8", "replace")):
             raise ValueError(f"{name} already describes {slug!r}")
     if repo == TRAWL and len(value) >= 4:
-        pattern = re.compile(r"(?<!\d)" + r",?\s+".join(map(str, value)) + r"(?!\d)")
+        pattern = re.compile(r"(?<![\d+-])" + r",?\s+".join(map(str, value)) + r"(?!\d)")
         prints_it = pattern.search
     elif repo == PF and len(value) >= 2:
         tails = [str(v % 10**12).zfill(12) for v in value]
