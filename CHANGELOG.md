@@ -3,6 +3,19 @@
 What changed in each Bite release, newest first. Numbers link to the pull request on
 github.com/connabyss/bite. Install or update: `pipx install --force bite-check --pip-args="--no-cache-dir"`.
 
+## 1.0.11 (2026-12-03)
+
+A small release about two quiet mistakes: a code file skipped because a test's name happened to contain it, and
+a commit title's @mention that could still ping a stranger from the job page.
+
+- A code file whose name appears inside a test file's name (`decide.py` and `tests/test_routing_decide.py`) is
+  no longer mistaken for the test command's own runner script and skipped as setup: Bite now matches the files the
+  test command names as whole words, including the words of a script handed to a shell (`sh -c "..."`) (#296).
+- A commit title like "thanks @alice" never notifies anyone when Bite quotes it, now also in the summary table on
+  the GitHub job page and in `bite_proof/FREE_REPORT.md`. Code spans are read the way GitHub reads them, so a stray
+  backtick can't hide a mention, and a fence only closes on a bare run of the same mark (#301).
+- CI pins its Python tools by hash and runs ruff, which found and fixed a stray f-string (#304).
+
 ## 1.0.10 (2026-12-01)
 
 Thanks to [@abhishekrajv7-cmd](https://github.com/abhishekrajv7-cmd) for the roast lines (#249, in #268), to
