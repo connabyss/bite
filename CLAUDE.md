@@ -16,7 +16,9 @@ These rules are for Claude sessions run by the repo's owner, on top of AGENTS.md
   answered, all on the exact head commit being merged (a new push means checking again). Never merge a version bump
   (that publishes a release). Claude may also squash-merge an outside contributor's PR (connabyss OK'd 2026-12-03)
   once it has reviewed the diff, every CI check is green and every bot comment is fixed or answered, all on the
-  exact head commit, and the merge call passes that commit's SHA so GitHub refuses it if the head moved.
+  exact head commit, and the merge call passes that commit's SHA so GitHub refuses it if the head moved. Wait for
+  CodeRabbit's full review on that commit, not just its first pass. A contributor PR that changes CLAUDE.md,
+  AGENTS.md or anything in .github/ waits for connabyss.
 - No PRs, issues or comments on other people's repos unless connabyss picked that repo. Draft the text for them to post.
 - Nothing goes live or public without connabyss's OK: releases, posts, badge or README changes on other sites.
   Publishing a GitHub release uploads to PyPI (`.github/workflows/publish.yml`), so never create one; releases are
