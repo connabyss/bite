@@ -189,3 +189,60 @@ def test_a_pr_with_no_example_programs_gets_nothing(engine):
     c.gh.call = lambda method, path, accept=None: [{"filename": "README.md", "status": "modified"}]
     t.run(c, REPO)
     assert c.posts == [] and "no example programs" in c.logs[-1]
+
+
+def test_a_fix_that_runs_is_shown_with_its_output(monkeypatch):
+    results = iter([(False, "error: I don't know print"), (True, "…857142857143  (this is 1/7)")])
+    monkeypatch.setattr(t, "run_pf", lambda clone, prog: next(results))
+    monkeypatch.setattr(t, "ask_model", lambda url, task: "x = 1 / 7\nshow x")
+    body, _ = t.check_pr(Path("."), "u", files_gh([{"filename": "examples/a.txt", "status": "added"}],
+                                                  {"examples/a.txt": "x = 1 / 7\nprint x"}), PR)
+    assert "A fix that does run" in body and "show x" in body and "…857142857143" in body
+
+
+def test_the_daily_cap_resets_on_a_new_day(engine):
+    c = Clerk(GH([comment(9, "/pf how do I show 1/7?")]))
+    c.state["teammate"] = {"since": "2026-01-01T00:00:00Z", "day": "2026-12-02", "posted": 3, "done": {}}
+    t.run(c, REPO)
+    assert len(c.posts) == 1 and c.state["teammate"]["posted"] == 1
+
+
+def test_engine_trouble_on_this_pc_is_never_posted_or_marked_done(monkeypatch):
+    def broken(clone, prog):
+        raise t.EngineTrouble("couldn't start node")
+    monkeypatch.setattr(t, "run_pf", broken)
+    monkeypatch.setattr(t, "ask_model", lambda url, task: "show 1 / 7")
+    monkeypatch.setattr(t, "HERE", Path(__file__).parent / "no_such_dir_for_off_switch")
+    c = Clerk(GH([comment(1, "/pf how do I show 1/7?")]))
+    t.run(c, REPO)
+    assert c.posts == [] and "c1" not in c.state["teammate"]["done"] and "stopped this pass" in c.logs[-1]
+
+
+def test_run_pf_turns_odd_engine_answers_into_engine_trouble(monkeypatch, tmp_path):
+    class P:
+        stdout = "[1, 2]"
+    monkeypatch.setattr(t.subprocess, "run", lambda *a, **k: P())
+    with pytest.raises(t.EngineTrouble):
+        t.run_pf(tmp_path, "show 1")
+
+    def no_node(*a, **k):
+        raise FileNotFoundError("node")
+    monkeypatch.setattr(t.subprocess, "run", no_node)
+    with pytest.raises(t.EngineTrouble):
+        t.run_pf(tmp_path, "show 1")
+    assert not any(tmp_path.iterdir())
+
+
+def test_an_odd_lm_studio_answer_is_a_value_error(monkeypatch):
+    class R:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"choices": []}'
+    monkeypatch.setattr(t.urllib.request, "urlopen", lambda *a, **k: R())
+    with pytest.raises(ValueError):
+        t.ask_model("http://x", "task")

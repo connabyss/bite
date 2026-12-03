@@ -50,20 +50,32 @@ FOOT = ("\n\n<sub>Every program here was run in Past Forever (`node cli.js`) bef
 
 # ---------------------------------------------------------------- the engine and the model
 
+class EngineTrouble(Exception):
+    """Past Forever's engine couldn't be asked at all (no node, or an answer that isn't the --json object). That's
+    a problem with this PC, not with the program, so it is never posted as a failing program."""
+
+
 def run_pf(clone, program, timeout=30):
-    """(ok, output). Runs one program on the engine in clone. Never raises for a bad program."""
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write(program.strip() + "\n")
+    """(ok, output). Runs one program on the engine in clone. A bad program is (False, why), never an exception."""
+    fd, name = tempfile.mkstemp(suffix=".txt")
     try:
-        p = subprocess.run(["node", "cli.js", "--json", f.name], cwd=clone, capture_output=True, text=True,
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:  # closed before node reads it (Windows)
+            f.write(program.strip() + "\n")
+        p = subprocess.run(["node", "cli.js", "--json", name], cwd=clone, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         got = json.loads(p.stdout or "{}")
-    except (subprocess.TimeoutExpired, ValueError) as e:
-        return False, f"didn't finish ({type(e).__name__})"
+    except subprocess.TimeoutExpired:
+        return False, f"didn't finish in {timeout} seconds"
+    except ValueError:
+        raise EngineTrouble("the engine's answer wasn't JSON") from None
+    except OSError as e:
+        raise EngineTrouble(f"couldn't start node ({e})") from None
     finally:
-        Path(f.name).unlink(missing_ok=True)
-    lines = [ln.get("text", "") for ln in got.get("lines", [])]
+        Path(name).unlink(missing_ok=True)
+    if not isinstance(got, dict) or not isinstance(got.get("lines", []), list):
+        raise EngineTrouble("the engine's answer wasn't the --json object")
+    lines = [str(ln.get("text", "")) if isinstance(ln, dict) else str(ln) for ln in got.get("lines", [])]
     if got.get("error"):
         return False, "\n".join(lines + [f"error: {got['error']}"]).strip()
     return bool(lines), "\n".join(lines)
@@ -82,7 +94,11 @@ def ask_model(url, task, timeout=300):
                                      "messages": [{"role": "system", "content": SYSTEM},
                                                   {"role": "user", "content": task}]}).encode())
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return code_of(json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"] or "")
+        raw = r.read().decode("utf-8")
+    try:
+        return code_of(json.loads(raw)["choices"][0]["message"]["content"] or "")
+    except (KeyError, IndexError, TypeError) as e:  # an odd answer from LM Studio: skip, don't crash the pass
+        raise ValueError(f"LM Studio's answer had no message ({type(e).__name__})") from None
 
 
 def fence(text):
@@ -162,7 +178,7 @@ def check_pr(clone, url, gh_get, pr):
                 cand = ask_model(url, task)
                 fixed_ok, fixed_out = run_pf(clone, cand)
                 fix = (cand, fixed_out) if fixed_ok else None
-            except OSError:
+            except (OSError, ValueError):
                 fix = None
         results.append((f["filename"], ok, out, fix))
     return pr_body(sha, results), "ok"
@@ -192,7 +208,8 @@ def run(clerk, repo):
         return
     url, me = clerk.cfg["lmstudio_url"], clerk.cfg["bot_login"]
     asks = []  # (key, done value, number, question or None for a PR check)
-    for c in clerk.gh.pages(f"/repos/{repo}/issues/comments?since={st['since']}", limit=2):
+    # newest first, so a new /pf is always on the first page however many comments came before it
+    for c in clerk.gh.pages(f"/repos/{repo}/issues/comments?since={st['since']}&sort=updated&direction=desc", limit=1):
         user = c.get("user") or {}
         yes, question = invited(c.get("body"))
         if yes and f"c{c['id']}" not in done and user.get("type") != "Bot" and user.get("login") != me:
@@ -226,7 +243,10 @@ def run(clerk, repo):
                 body, why = check_pr(clone, url, gh_get, clerk.gh.get(f"/repos/{repo}/pulls/{number}"))
             else:
                 body, why = answer_question(clone, url, it["title"], question, who, invited=True)
-        except OSError as e:
+        except EngineTrouble as e:  # this PC's problem, not the program's: stop, nothing marked done, try next pass
+            clerk.log(f"~ PF teammate stopped this pass: {e}")
+            return
+        except (OSError, ValueError) as e:  # LM Studio or GitHub hiccup on one item: try it again next pass
             clerk.log(f"{repo}#{number}: PF teammate skipped ({e})")
             continue
         done[key] = value
