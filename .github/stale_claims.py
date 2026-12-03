@@ -51,11 +51,12 @@ def decide(events, who, now):
     if not assigned:
         return None, 0, ""
     since = max(assigned)
-    # A pull request by them that mentions this issue counts as progress, open or merged.
+    # A pull request by them that mentions this issue since this claim counts as progress, open or merged.
     for e in events:
         src = (e.get("source") or {}).get("issue") or {}
         pr = src.get("pull_request") or {}
         if (e.get("event") == "cross-referenced" and src.get("pull_request")
+                and parse(e.get("created_at") or "1970-01-01T00:00:00Z") >= since
                 and (src.get("user") or {}).get("login") == who
                 and (src.get("state") == "open" or pr.get("merged_at"))):
             return None, 0, ""
@@ -89,15 +90,19 @@ def check(repo, now, dry):
                     # Look again right before acting: a new comment, pull request or reassignment since the first
                     # read changes the answer, and then we leave the claim alone.
                     fresh = gh(f"repos/{repo}/issues/{n}")
-                    if fresh["state"] != "open" or who not in [a["login"] for a in fresh["assignees"]]:
+                    still = [a["login"] for a in fresh["assignees"]]
+                    if (fresh["state"] != "open" or who not in still
+                            or LABEL not in [lb["name"] for lb in fresh.get("labels", [])]):
                         continue
                     if decide(list(pages(f"repos/{repo}/issues/{n}/timeline")), who, now)[0] != "free":
                         continue
                     gh("-X", "DELETE", f"repos/{repo}/issues/{n}/assignees", data={"assignees": [who]})
+                    others = [x for x in still if x != who]
+                    free = (f"so @{who}'s part is free again ({', '.join('@' + x for x in others)} still on it)"
+                            if others else "so this one is open to everyone again")
                     gh(f"repos/{repo}/issues/{n}/comments", data={"body":
-                       f"No pull request here for {days} days, so this one is open to everyone again. Thanks for "
-                       f"looking at it, @{who}! You're welcome to pick it back up or grab another one any time."
-                       + FOOTER})
+                       f"No pull request here for {days} days, {free}. Thanks for looking at it, @{who}! You're "
+                       f"welcome to pick it back up or grab another one any time." + FOOTER})
                 actions.append((n, "free", who))
             elif what == "nudge":
                 actions.append((n, "nudge", who))

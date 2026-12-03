@@ -47,14 +47,72 @@ def test_a_late_nudge_still_gets_its_three_days():
 
 
 def test_their_own_comment_or_pull_request_counts_as_progress():
-    assert what([comment("alice", 5, "still on it")], 13) == "nudge"
-    pr = {"event": "cross-referenced", "source": {"issue": {"pull_request": {"url": "pr"}, "user": {"login": "alice"},
-                                                            "state": "open"}}}
-    assert what([pr], 20) is None
+    assert what([], 9) == "nudge"
+    assert what([comment("alice", 5, "still on it")], 9) is None
+    assert what([pr_event(2)], 20) is None
+
+
+def pr_event(day):
+    return {"event": "cross-referenced", "created_at": f"2026-11-{day:02d}T00:00:00Z" if day > 20 else
+            f"2026-12-{day:02d}T00:00:00Z", "source": {"issue": {"pull_request": {"url": "pr"},
+                                                               "user": {"login": "alice"}, "state": "open"}}}
+
+
+def test_a_pull_request_from_an_older_claim_does_not_count():
+    assert what([pr_event(25)], 20) == "nudge"
+
+
+def fake_github(monkeypatch, timelines, labels=("good first issue",)):
+    """First timeline read gets timelines[0], the re-read right before acting gets timelines[1]."""
+    calls, reads = [], iter(timelines)
+    issue = {"number": 1, "state": "open", "assignees": [{"login": "alice"}],
+             "labels": [{"name": n} for n in labels]}
+    monkeypatch.setattr(sc, "pages", lambda path: list(next(reads)) if "timeline" in path else [issue])
+
+    def gh(*args, data=None):
+        calls.append(args)
+        return issue if args == ("repos/x/y/issues/1",) else None
+    monkeypatch.setattr(sc, "gh", gh)
+    return calls
+
+
+def test_a_comment_that_lands_just_before_the_release_saves_the_claim(monkeypatch):
+    stale = [ASSIGNED, comment(sc.BOT, 8)]
+    calls = fake_github(monkeypatch, [stale, stale + [comment("alice", 11, "on it!")]])
+    assert sc.check("x/y", at(11), dry=False) == []
+    assert not any("DELETE" in c for c in calls)
+
+
+def test_an_unchanged_stale_claim_is_freed(monkeypatch):
+    stale = [ASSIGNED, comment(sc.BOT, 8)]
+    calls = fake_github(monkeypatch, [stale, stale])
+    assert sc.check("x/y", at(11), dry=False) == [(1, "free", "alice")]
+    assert any("DELETE" in c for c in calls)
+
+
+def test_no_release_once_the_starter_label_is_gone(monkeypatch):
+    stale = [ASSIGNED, comment(sc.BOT, 8)]
+    calls = fake_github(monkeypatch, [stale, stale], labels=())
+    assert sc.check("x/y", at(11), dry=False) == []
+    assert not any("DELETE" in c for c in calls)
+
+
+class _Patch:
+    """Just enough of pytest's monkeypatch for running this file on its own."""
+    def __init__(self):
+        self.undo = []
+
+    def setattr(self, obj, name, value):
+        self.undo.append((obj, name, getattr(obj, name)))
+        setattr(obj, name, value)
 
 
 if __name__ == "__main__":
+    import inspect
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
-            fn()
+            mp = _Patch()
+            fn(mp) if inspect.signature(fn).parameters else fn()
+            for obj, attr, old in reversed(mp.undo):
+                setattr(obj, attr, old)
             print("ok", name)
