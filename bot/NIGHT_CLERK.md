@@ -71,8 +71,8 @@ the repos in `shelf_repos/` next to this file (needs git, and Node for Past Fore
 
 ## The PF teammate (job `teammate`)
 
-The fine-tuned Past Forever model (`pf-qwen7b` in LM Studio) helps on connabyss/past-forever, but only when
-invited, so contributors aren't buried in bots: a comment with a line starting `/pf` (say `/pf how do I show 1/7?`),
+The fine-tuned Past Forever model (`pf-qwen7b` in LM Studio) helps on connabyss/past-forever. Questions are
+invite-only, so contributors aren't buried in bots: a comment with a line starting `/pf` (say `/pf how do I show 1/7?`),
 or the `pf-bot` label on an issue or pull request. Code: [pf_teammate.py](pf_teammate.py).
 
 - On an issue, the model writes a small program that shows the answer. It is posted only if it runs in
