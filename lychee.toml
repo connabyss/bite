@@ -19,6 +19,8 @@ exclude = [
   '^https://github\.com/connabyss/bite/issues/new',
   '^https://codespaces\.new/',
   '^https://github\.com/settings/apps/new',
+  # past contributors whose GitHub accounts are gone; the all-contributors bot links them again on each update
+  '^https://github\.com/(HarshRajSinghania|hamid-digitalmarketer)$',
   # placeholders and local addresses in examples
   '^https?://(localhost|127\.0\.0\.1)',
   '^https://github\.com/owner/name',
