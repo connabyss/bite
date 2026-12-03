@@ -806,7 +806,8 @@ class Clerk:
         rs["tries"] += 1
         answer = self.brain.local(system, user, starter_shelf.IDEA_SCHEMA)
         try:
-            title, body, labels = starter_shelf.verify(repo, answer, clone, titles)
+            title, body, labels = starter_shelf.verify(repo, answer, clone, titles,
+                                                       teammate=bool(self.cfg["jobs"].get("teammate")))
         except (ValueError, subprocess.SubprocessError, SyntaxError) as e:
             self.log(f"{repo}: starter idea thrown away ({e}): {json.dumps(answer)[:300]}")
             return

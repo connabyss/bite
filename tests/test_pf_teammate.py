@@ -258,3 +258,47 @@ def test_a_crash_with_empty_output_is_engine_trouble_not_a_program_error(monkeyp
     with pytest.raises(t.EngineTrouble):
         t.run_pf(tmp_path, "show 1")
     assert not any(tmp_path.iterdir())
+
+
+def test_the_engine_guard_reads_every_page_of_changed_files(engine):
+    first = [{"filename": f"examples/e{i}.txt", "status": "added"} for i in range(100)]
+
+    def gh_get(path, raw=False):
+        return first if path.endswith("&page=1") else [{"filename": "forever.js", "status": "modified"}]
+    body, why = t.check_pr(Path("."), "u", gh_get, PR)
+    assert body is None and "engine" in why
+
+
+def test_a_partial_check_says_so_and_names_what_it_skipped(engine):
+    names = [f"examples/{c}.txt" for c in "abcdef"]
+    body, _ = t.check_pr(Path("."), "u", files_gh([{"filename": n, "status": "added"} for n in names],
+                                                  {n: "show 1 / 7" for n in names}), PR)
+    assert "5 of the 6 example programs" in body and "`examples/f.txt`" in body
+    assert "All of them run" not in body
+
+
+def test_an_answer_github_refused_is_tried_again_next_pass(engine):
+    c = Clerk(GH([comment(1, "/pf how do I show 1/7?")]))
+
+    def refuse(*a, **k):
+        raise OSError("502")
+    c.post_or_edit = refuse
+    t.run(c, REPO)
+    assert "c1" not in c.state["teammate"]["done"] and "couldn't post" in c.logs[-1]
+    c.post_or_edit = Clerk.post_or_edit.__get__(c)
+    t.run(c, REPO)
+    assert [p[0] for p in c.posts] == [7]
+
+
+def test_the_bots_own_comment_does_not_queue_a_labeled_pr_again(engine, monkeypatch):
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: ("body", "ok"))
+    labeled = {"number": 9, "updated_at": "u1", "pull_request": {}, "user": {"login": "someone"}, "body": ""}
+    issue = {"title": "t", "number": 9, "pull_request": {}, "updated_at": "u2"}  # what GitHub says after the post
+    c = Clerk(GH(labeled=[labeled], issues={9: issue}))
+    t.run(c, REPO)
+    labeled["updated_at"] = "u2"  # the bot's own comment moved it
+    t.run(c, REPO)
+    assert [p[0] for p in c.posts] == [9] and c.state["teammate"]["posted"] == 1
+    labeled["updated_at"] = issue["updated_at"] = "u3"  # someone else pushed or commented
+    t.run(c, REPO)
+    assert [p[0] for p in c.posts] == [9, 9]

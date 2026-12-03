@@ -166,6 +166,13 @@ def test_past_forever_needs_the_engine_and_the_check_to_agree(tmp_path):
         ss.verify(ss.PF, SEVENTHS, repo(tmp_path), [], pf_runner=lambda c, p: wrong)
 
 
+def test_past_forever_starters_mention_pf_only_while_the_teammate_job_is_on(tmp_path):
+    runner = lambda c, p: PF_OUT  # noqa: E731
+    off = ss.verify(ss.PF, SEVENTHS, repo(tmp_path), [], pf_runner=runner)[1]
+    on = ss.verify(ss.PF, SEVENTHS, repo(tmp_path), [], pf_runner=runner, teammate=True)[1]
+    assert "/pf" not in off and "/pf" in on
+
+
 def test_bite_offers_only_a_listed_language_that_is_not_done(tmp_path):
     idea = {"topic": "German", "slug": "de", "hook": "Speak German? Help people read Bite.",
             "bonus": "What is your favorite German word?"}

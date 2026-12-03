@@ -33,6 +33,7 @@ REPO = "connabyss/past-forever"
 OWNER = "connabyss"
 MARK = "<!-- night-clerk:pf-teammate -->"
 MAX_PER_DAY = 3
+MAX_EXAMPLES = 5   # example programs run per PR; the rest are named as not checked
 LABEL = "pf-bot"
 MODEL = "pf-qwen7b"
 # the system prompt the model was trained with: anything else makes it worse
@@ -127,7 +128,7 @@ def answer_body(who, program, out):
             f"ignore me: a maintainer will answer.{FOOT}")
 
 
-def pr_body(sha, results):
+def pr_body(sha, results, skipped=()):
     rows = []
     for path, ok, out, fix in results:
         rows.append(f"**`{path}`**: {'runs' if ok else 'stops with an error'}\n\n{fence(out[:1500])}")
@@ -135,10 +136,15 @@ def pr_body(sha, results):
             rows.append(f"A fix that does run (the model's suggestion, check it says what you meant):\n\n"
                         f"{fence(fix[0])}\n\nwhich prints:\n\n{fence(fix[1][:800])}")
     bad = sum(1 for _, ok, _, _ in results if not ok)
-    top = (f"I ran the {len(results)} example program{'s' if len(results) != 1 else ''} this pull request "
-           f"changes, at `{sha[:7]}`. " + (f"{bad} stopped with an error." if bad else
-                                          ("It runs." if len(results) == 1 else "All of them run.")
-                                          + " Check the output is what the example promises."))
+    n = len(results)
+    which = (f"the {n} example program{'s' if n != 1 else ''} this pull request changes" if not skipped else
+             f"{n} of the {n + len(skipped)} example programs this pull request changes")
+    top = (f"I ran {which}, at `{sha[:7]}`. " + (f"{bad} stopped with an error." if bad else
+                                                ("It runs." if n == 1 else f"All {n} run.")
+                                                + " Check the output is what the example promises."))
+    if skipped:
+        top += " Not checked (one comment runs at most " + str(MAX_EXAMPLES) + "): " + ", ".join(
+            f"`{s}`" for s in skipped) + "."
     return f"{MARK}\n{HEAD}\n\n{top}\n\n" + "\n\n".join(rows) + FOOT
 
 
@@ -159,7 +165,12 @@ def answer_question(clone, url, title, question, who, invited=False):
 
 
 def check_pr(clone, url, gh_get, pr):
-    files = gh_get(f"/repos/{REPO}/pulls/{pr['number']}/files?per_page=100")
+    files = []
+    for page in range(1, 31):  # GitHub lists at most 3000 files, 100 a page
+        got = gh_get(f"/repos/{REPO}/pulls/{pr['number']}/files?per_page=100&page={page}")
+        files += got
+        if len(got) < 100:
+            break
     names = {f["filename"] for f in files}
     if names & ENGINE_FILES:
         return None, "the PR changes the engine itself, so main's engine can't judge it"
@@ -169,7 +180,7 @@ def check_pr(clone, url, gh_get, pr):
         return None, "no example programs changed"
     sha = pr["head"]["sha"]
     results = []
-    for f in progs[:5]:
+    for f in progs[:MAX_EXAMPLES]:
         src = gh_get(f"/repos/{REPO}/contents/{f['filename']}?ref={sha}", raw=True)
         ok, out = run_pf(clone, src)
         fix = None
@@ -183,7 +194,7 @@ def check_pr(clone, url, gh_get, pr):
             except (OSError, ValueError):
                 fix = None
         results.append((f["filename"], ok, out, fix))
-    return pr_body(sha, results), "ok"
+    return pr_body(sha, results, [f["filename"] for f in progs[MAX_EXAMPLES:]]), "ok"
 
 
 # ---------------------------------------------------------------- Night Clerk's hook
@@ -251,11 +262,20 @@ def run(clerk, repo):
         except (OSError, ValueError) as e:  # LM Studio or GitHub hiccup on one item: try it again next pass
             clerk.log(f"{repo}#{number}: PF teammate skipped ({e})")
             continue
-        done[key] = value
         if body is None:
+            done[key] = value
             clerk.log(f"{repo}#{number}: PF teammate stayed quiet ({why})")
             continue
-        clerk.post_or_edit(repo, number, body, MARK)  # its one comment here, edited if it's already there
+        try:
+            clerk.post_or_edit(repo, number, body, MARK)  # its one comment here, edited if it's already there
+        except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
+            clerk.log(f"{repo}#{number}: PF teammate couldn't post ({e})")
+            continue
+        if key.startswith("l") and value != "asked":
+            # a labeled PR is keyed on updated_at, and the bot's own comment just moved it: store the new stamp,
+            # so only someone else's activity queues it again
+            value = clerk.gh.get(f"/repos/{repo}/issues/{number}").get("updated_at", value)
+        done[key] = value
         st["posted"] += 1
         clerk.log(f"{repo}#{number}: PF teammate commented")
 
