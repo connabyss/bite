@@ -49,8 +49,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: |
-          python -m pip install --require-hashes -r .github/requirements/test.txt
+      # A pull request opened before the lock existed takes the base branch's copy, so its check still runs.
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          f=.github/requirements/test.txt
+          [ -f "$f" ] || { git show "$BASE:$f" > "$RUNNER_TEMP/test.txt"; f="$RUNNER_TEMP/test.txt"; }
+          python -m pip install --require-hashes -r "$f"
           pipx install .
       # The same memory the action keeps for this pull request: a new push checks only the new commits.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -88,7 +93,13 @@ jobs:
         with:
           python-version: "3.13"
       # Only the test runner: Bite is installed on its own by the action, so the tests import each copy's code.
-      - run: python -m pip install --require-hashes -r .github/requirements/test.txt
+      # A pull request opened before the lock existed takes the base branch's copy, so its check still runs.
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          f=.github/requirements/test.txt
+          [ -f "$f" ] || { git show "$BASE:$f" > "$RUNNER_TEMP/test.txt"; f="$RUNNER_TEMP/test.txt"; }
+          python -m pip install --require-hashes -r "$f"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         continue-on-error: true  # no part remembered anything (say, no commit had a test that noticed)
         with:
