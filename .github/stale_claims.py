@@ -51,12 +51,12 @@ def decide(events, who, now):
     if not assigned:
         return None, 0, ""
     since = max(assigned)
-    # A pull request by them that mentions this issue since this claim counts as progress, open or merged.
+    # A pull request by them that mentions this issue and was opened since this claim counts, open or merged.
     for e in events:
         src = (e.get("source") or {}).get("issue") or {}
         pr = src.get("pull_request") or {}
         if (e.get("event") == "cross-referenced" and src.get("pull_request")
-                and parse(e.get("created_at") or "1970-01-01T00:00:00Z") >= since
+                and parse(src.get("created_at") or "1970-01-01T00:00:00Z") >= since
                 and (src.get("user") or {}).get("login") == who
                 and (src.get("state") == "open" or pr.get("merged_at"))):
             return None, 0, ""
