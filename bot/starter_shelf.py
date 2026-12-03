@@ -90,6 +90,8 @@ ALLOWED_NODES = (ast.Expression, ast.ListComp, ast.SetComp, ast.GeneratorExp, as
 def safe_expression(src):
     """Raise ValueError unless src is one plain arithmetic expression: no imports, attributes, lambdas,
     assignments or names beyond a short list. Comprehension variables are fine."""
+    if "#" in src:
+        raise ValueError("no comments in the check (one would break the line it is pasted into)")
     tree = ast.parse(src.strip(), mode="eval")
     bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     for node in ast.walk(tree):

@@ -787,6 +787,9 @@ class Clerk:
                 or rs["tries"] >= self.cfg["shelf_tries"]:
             return
         issues = self.gh.pages(f"/repos/{repo}/issues?state=all", limit=10)
+        if len(issues) >= 1000:
+            self.log(f"{repo}: over 1000 issues, so the list may be cut short; the shelf skips this repo")
+            return
         if len(starter_shelf.unassigned_starters([i for i in issues if i.get("state") == "open"])) \
                 >= starter_shelf.KEEP_OPEN:
             return
@@ -801,6 +804,8 @@ class Clerk:
             title, body, labels = starter_shelf.verify(repo, answer, clone, titles)
         except (ValueError, subprocess.SubprocessError, SyntaxError) as e:
             self.log(f"{repo}: starter idea thrown away ({e}): {json.dumps(answer)[:300]}")
+            return
+        if (HERE / "SHELF_OFF").exists():
             return
         self.write(self.gh.post, f"/repos/{repo}/issues", {"title": title, "body": body, "labels": labels})
         rs["made"] += 1

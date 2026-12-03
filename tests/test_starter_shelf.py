@@ -68,7 +68,7 @@ def test_an_example_that_exists_or_an_issue_that_exists_is_thrown_away(tmp_path)
 
 @pytest.mark.parametrize("bad", ["__import__('os').system('x')", "open('f').read()", "(lambda: 1)()",
                                  "[].append(1)", "eval('1')", "[n for n in range(10**9999)]", "2 ** n",
-                                 "['```']", "[1.5]"])
+                                 "['```']", "[1.5]", "[6, 28] # checked"])
 def test_the_check_runs_only_plain_arithmetic(bad):
     with pytest.raises((ValueError, SyntaxError)):
         ss.safe_expression(bad)
@@ -192,3 +192,21 @@ def test_a_git_timeout_ends_only_the_shelf_job(tmp_path, monkeypatch):
                     jobs={"shelf": True})
     c.run()
     assert sum("shelf job failed" in line for line in logs) == 2
+
+
+def test_a_repo_with_over_1000_issues_is_skipped_not_guessed(tmp_path):
+    c, logs = clerk(tmp_path, [starter(n) for n in range(1000)], [PERFECT])
+    c.gh.issues = [{**i, "state": "closed"} for i in c.gh.issues]
+    c.shelf_all(ss.TRAWL, clone_for=lambda r: repo(tmp_path))
+    assert c.gh.writes == [] and "over 1000" in logs[0]
+
+
+def test_the_off_switch_made_during_a_run_stops_the_create(tmp_path, monkeypatch):
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+
+    def clone(r):
+        (tmp_path / "SHELF_OFF").write_text("", encoding="utf-8")
+        return repo(tmp_path / "copy")
+    c, _ = clerk(tmp_path, [], [PERFECT])
+    c.shelf_all(ss.TRAWL, clone_for=clone)
+    assert c.gh.writes == []
