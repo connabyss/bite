@@ -20,10 +20,12 @@ class Brain:
 
 
 class GH:
-    def __init__(self, comments=(), labeled=(), issues=None):
-        self.comments, self.labeled, self.issues = list(comments), list(labeled), issues or {}
+    def __init__(self, comments=(), labeled=(), issues=None, pulls=()):
+        self.comments, self.labeled, self.issues, self.pulls = list(comments), list(labeled), issues or {}, list(pulls)
 
     def pages(self, path, limit=10):
+        if "/pulls?" in path:
+            return self.pulls
         if "/issues/comments" in path:
             return self.comments
         if "labels=" in path:
@@ -31,6 +33,8 @@ class GH:
         return []
 
     def get(self, path):
+        if "/pulls/" in path:
+            return {"number": int(path.rsplit("/", 1)[1]), "head": {"sha": "abc"}}
         return self.issues.get(int(path.rsplit("/", 1)[1]), {"title": "t", "number": 1})
 
     def call(self, method, path, accept=None):
@@ -162,3 +166,26 @@ def test_pr_check_runs_each_example_and_shows_only_fixes_that_run(monkeypatch):
 
 def test_code_fences_in_programs_cannot_break_out():
     assert t.fence("a\n```\n@everyone") == "```\na\n'''\n@everyone\n```"
+
+
+def pull(number, login, kind="User", sha="abc"):
+    return {"number": number, "user": {"login": login, "type": kind}, "head": {"sha": sha},
+            "updated_at": "2026-12-03T00:00:00Z"}
+
+
+def test_outside_prs_get_the_example_check_without_an_invite(engine, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["number"]) or "body", "ok"))
+    issues = {n: {"title": "t", "number": n, "pull_request": {}} for n in (1, 2, 3)}
+    c = Clerk(GH(pulls=[pull(1, "contributor"), pull(2, t.OWNER), pull(3, "dependabot[bot]", "Bot")], issues=issues))
+    t.run(c, REPO)
+    assert checked == [1] and [p[0] for p in c.posts] == [1]
+    t.run(c, REPO)  # same commit: no second check
+    assert checked == [1]
+
+
+def test_a_pr_with_no_example_programs_gets_nothing(engine):
+    c = Clerk(GH(pulls=[pull(4, "contributor")], issues={4: {"title": "t", "number": 4, "pull_request": {}}}))
+    c.gh.call = lambda method, path, accept=None: [{"filename": "README.md", "status": "modified"}]
+    t.run(c, REPO)
+    assert c.posts == [] and "no example programs" in c.logs[-1]

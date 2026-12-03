@@ -1,7 +1,9 @@
 """PF teammate: the local Past Forever model (pf-qwen7b in LM Studio) helping on connabyss/past-forever.
 
-It speaks only when invited, so contributors aren't buried in bots: a comment with a line starting /pf
-(say "/pf how do I show 1/7?"), or the pf-bot label on an issue or PR. One comment per issue or PR, edited in place.
+Questions are invite-only, so contributors aren't buried in bots: a comment with a line starting /pf
+(say "/pf how do I show 1/7?"), or the pf-bot label on an issue or PR. Pull requests from people other than CH
+that change examples/*.txt get the check without an invite (a PR with no example programs gets nothing).
+One comment per issue or PR, edited in place.
 Free to run (LM Studio on CH's PC, no paid AI).
 - on an issue: the model writes a small program that shows the answer. It is only posted if it really runs in
   Past Forever (node cli.js) and prints something. The output in the comment is what the engine printed.
@@ -175,8 +177,8 @@ def invited(text):
 
 
 def run(clerk, repo):
-    """One pass for Night Clerk. Speaks only when invited: a comment with a line starting /pf, or the pf-bot label
-    on an issue or PR. One comment per issue or PR, edited in place. Only past-forever, only with the off switch
+    """One pass for Night Clerk. Answers questions only when invited (a comment with a line starting /pf, or the
+    pf-bot label), and checks outside PRs that change example programs. One comment per issue or PR, edited in place. Only past-forever, only with the off switch
     absent, at most MAX_PER_DAY posts a day."""
     if repo != REPO or (HERE / "TEAMMATE_OFF").exists():
         return
@@ -199,6 +201,14 @@ def run(clerk, repo):
         stamp = it["updated_at"] if "pull_request" in it else "asked"
         if done.get(f"l{it['number']}") != stamp:
             asks.append((f"l{it['number']}", stamp, it["number"], it.get("body") or "", it["user"]["login"]))
+    # outside pull requests that change example programs get the check without an invite: it's the strongest skill,
+    # and it is still one edited comment per pull request and counts toward the daily cap
+    for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open"):
+        user = pr.get("user") or {}
+        if (pr.get("draft") or user.get("type") == "Bot" or user.get("login") in (OWNER, me)
+                or pr["updated_at"] < st["since"] or done.get(f"p{pr['number']}") == pr["head"]["sha"]):
+            continue
+        asks.append((f"p{pr['number']}", pr["head"]["sha"], pr["number"], None, user.get("login")))
     if not asks or not clerk.brain.local_up():
         return
     clone = clerk.fresh_copy(repo)

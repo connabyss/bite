@@ -77,7 +77,8 @@ or the `pf-bot` label on an issue or pull request. Code: [pf_teammate.py](pf_tea
 
 - On an issue, the model writes a small program that shows the answer. It is posted only if it runs in
   `node cli.js` and prints something, and the comment shows the engine's output, not the model's claim.
-- On a pull request, every changed `examples/*.txt` is run on the engine and the output listed. A fix for a
+- On a pull request, every changed `examples/*.txt` is run on the engine and the output listed. Pull requests
+  from people other than CH get this without an invite (only when they change example programs). A fix for a
   broken one is shown only if the fix runs. Pull requests that change `forever.js` or `cli.js` are skipped.
 - One comment per issue or pull request, edited in place. At most 3 a day. It never approves or merges.
 

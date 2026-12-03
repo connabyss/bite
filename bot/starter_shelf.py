@@ -214,9 +214,14 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
 
 # ---------------------------------------------------------------- the issue text
 
-def glance(lang, files, check, time, contributing):
+def glance(lang, files, check, time, contributing, stuck=""):
     return (f"> **At a glance:** {lang} · beginner · {time}\n> **Files:** {files}\n> **Check:** {check}\n"
-            f"> **New here?** [CONTRIBUTING.md]({contributing}) has a \"Your first PR in 10 minutes\" walk-through.\n\n")
+            f"> **New here?** [CONTRIBUTING.md]({contributing}) has a \"Your first PR in 10 minutes\" walk-through.\n"
+            + (f"> **Stuck?** {stuck}\n" if stuck else "") + "\n")
+
+
+# Past Forever's local model answers when invited (bot/pf_teammate.py), so starter issues say how to invite it
+PF_STUCK = "Comment `/pf` followed by your question, and the local Past Forever bot answers with a program it ran."
 
 
 FOOT = ("\n\nOne starter issue per person at a time, so everyone gets a turn. Comment here to claim it.\n\n"
@@ -246,7 +251,7 @@ def pf_body(slug, idea, out):
     return (glance("Past Forever (tests in JavaScript, Node 18+, no install)", f"new `examples/{slug}.txt`, and one "
                    f"check in `tests/run.js` using the `ex('{slug}.txt')` helper",
                    f"`node cli.js examples/{slug}.txt`, then `node tests/run.js` (0 failures)", "about 15 minutes",
-                   "https://github.com/connabyss/past-forever/blob/main/CONTRIBUTING.md")
+                   "https://github.com/connabyss/past-forever/blob/main/CONTRIBUTING.md", PF_STUCK)
             + f"{idea['hook']}\n\n## What to do\n\n1. Add `examples/{slug}.txt` with this program and a one-line `#` "
             f"header that says what it shows:\n\n```\n{idea['program'].strip()}\n```\n\n"
             f"2. Add a check in [tests/run.js](https://github.com/connabyss/past-forever/blob/main/tests/run.js) with "
