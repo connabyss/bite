@@ -15,6 +15,7 @@ NUDGE_DAYS = 7
 FREE_DAYS = 10
 LABEL = "good first issue"
 FOOTER = "\n\n---\n_Posted automatically by the stale-claims workflow._"
+BOT = "github-actions[bot]"  # who posts as the workflow's GITHUB_TOKEN; only its nudges count
 
 
 def gh(*args, data=None):
@@ -71,10 +72,19 @@ def check(repo, now, dry):
                                        if (c.get("user") or c.get("actor") or {}).get("login") == who])
             days = (now - last_word).days
             marker = f"<!-- stale-claims:nudge:{who}:{last_word.date()} -->"
-            nudged = any(marker in (c.get("body") or "") for c in comments)
-            if days >= FREE_DAYS and nudged:
+            # Only a nudge the workflow itself posted counts, so nobody can fake one by pasting the marker.
+            nudges = [parse(c["created_at"]) for c in comments
+                      if (c.get("user") or c.get("actor") or {}).get("login") == BOT
+                      and marker in (c.get("body") or "")]
+            nudged = bool(nudges)
+            # The nudge promises FREE_DAYS - NUDGE_DAYS more days, counted from when it was actually sent.
+            grace_over = nudged and (now - max(nudges)).days >= FREE_DAYS - NUDGE_DAYS
+            if days >= FREE_DAYS and grace_over:
                 actions.append((n, "free", who))
                 if not dry:
+                    fresh = gh(f"repos/{repo}/issues/{n}")
+                    if fresh["state"] != "open" or who not in [a["login"] for a in fresh["assignees"]]:
+                        continue  # someone changed it since we looked
                     gh("-X", "DELETE", f"repos/{repo}/issues/{n}/assignees", data={"assignees": [who]})
                     gh(f"repos/{repo}/issues/{n}/comments", data={"body":
                        f"No pull request here for {days} days, so this one is open to everyone again. Thanks for "
