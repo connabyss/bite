@@ -3,7 +3,8 @@
 Night Clerk's `shelf` job calls this once a day on CH's PC. A local model (LM Studio) suggests an idea; this file
 decides whether it may be posted. The model never gets the last word: every number in the issue is recomputed by
 a small, locked-down Python expression and, for Past Forever, by the engine itself. If they don't all agree, or the
-idea names a file that isn't there, or it repeats an issue that already exists, it is thrown away and logged.
+idea names a file that isn't there, repeats an issue, or asks for something the repo already has (an example, a
+built-in or library word, or a file that prints the same numbers), it is thrown away and logged.
 
 Standard library only. Nothing here talks to GitHub: night_clerk.py does that through its write_allowed gate.
 """
@@ -161,6 +162,66 @@ def check_prose(idea, allowed):
             raise ValueError(f"{key} mentions numbers nobody checked: {', '.join(sorted(made_up))}")
 
 
+# Where a repo already keeps examples, words and docs. An idea that any of these already covers is thrown away:
+# a starter issue that asks for something the language already has wastes a newcomer's evening.
+EXAMPLE_DIRS = ("examples", "playground/examples", "benchmarks")
+DOC_FILES = ("docs/SPEC.md", "docs/STDLIB.md", "docs/GUIDE.md", "README.md")
+WORD_DIRS = ("trawl/lib", "lib")
+TEXT_SUFFIXES = {".md", ".trawl", ".txt", ".out", ".js", ".py", ".json"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", "bite_proof"}
+# Words too common to tell two ideas apart ("perfect numbers below 10,000" keeps only "perfect").
+PLAIN_WORDS = {"number", "numbers", "prime", "primes", "below", "under", "first", "digit", "digits", "sum", "sums",
+               "side", "with", "from", "that", "their", "list", "example", "examples", "show", "shows", "fraction",
+               "fractions", "value", "values", "loop", "loops", "every", "each", "until", "between", "integers"}
+
+
+def example_stems(clone):
+    """Every example's file name (without the extension) in every place the repo keeps examples."""
+    clone = Path(clone)
+    return sorted({f.stem.lower() for d in EXAMPLE_DIRS if (clone / d).is_dir()
+                   for f in (clone / d).rglob("*") if f.is_file()})
+
+
+def text_files(clone):
+    for f in Path(clone).rglob("*"):
+        if (f.suffix in TEXT_SUFFIXES and f.is_file() and not SKIP_DIRS & set(f.relative_to(clone).parts)
+                and f.stat().st_size < 1_000_000):
+            yield f
+
+
+def already_covered(repo, clone, idea, value):
+    """Raise ValueError if the repo already has what the idea asks for: an example with that name or topic word
+    in any examples folder, a built-in or library word with that name, or a file that already prints the same
+    numbers."""
+    clone, slug = Path(clone), idea["slug"]
+    stems = example_stems(clone)
+    keys = {slug} | {w.rstrip("s") for w in re.findall(r"[a-z]{5,}", idea["topic"].lower())
+                     if w not in PLAIN_WORDS and w.rstrip("s") not in PLAIN_WORDS}
+    for key in sorted(keys):
+        hit = next((s for s in stems if key in s.replace("_", "").replace("-", "")), None)
+        if hit:
+            raise ValueError(f"an example named {hit!r} already exists (it matches {key!r})")
+    for d in WORD_DIRS:
+        for f in (clone / d).rglob("*") if (clone / d).is_dir() else ():
+            if f.is_file() and re.search(rf"^\s*:\s+{re.escape(slug)}\b", f.read_text("utf-8", "replace"), re.M):
+                raise ValueError(f"the word {slug!r} already exists in {f.relative_to(clone).as_posix()}")
+    for name in DOC_FILES:
+        f = clone / name
+        if f.is_file() and re.search(rf"`{re.escape(slug)}[` ]", f.read_text("utf-8", "replace")):
+            raise ValueError(f"{name} already describes {slug!r}")
+    if repo == TRAWL and len(value) >= 4:
+        pattern = re.compile(r"(?<!\d)" + r",?\s+".join(map(str, value)) + r"(?!\d)")
+        prints_it = pattern.search
+    elif repo == PF and len(value) >= 2:
+        tails = [str(v % 10**12).zfill(12) for v in value]
+        prints_it = lambda text: all(t in text for t in tails)  # noqa: E731
+    else:
+        return
+    for f in text_files(clone):
+        if prints_it(f.read_text("utf-8", "replace")):
+            raise ValueError(f"{f.relative_to(clone).as_posix()} already prints these numbers")
+
+
 def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
     """(title, body, labels) for an idea that checks out, or ValueError saying why not. clone is a fresh copy of
     the repo on disk; existing_titles are the titles of every issue, open or closed."""
@@ -192,6 +253,7 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
     value = run_python(idea["python"])
     if not isinstance(value, list) or not value or not all(isinstance(v, int) for v in value):
         raise ValueError("the check must give a non-empty list of whole numbers")
+    already_covered(repo, clone, idea, value)
     if repo == TRAWL:
         if words(idea["expected"]) != " ".join(map(str, value)):
             raise ValueError("the expected output doesn't match the check")
@@ -283,7 +345,7 @@ def prompt(repo, clone, open_titles):
     if repo == BITE:
         done = {p.name.split(".")[1] for p in (clone / "docs" / "i18n").glob("README.*.md")}
         return SYSTEM[BITE].format(codes=", ".join(c for c in LANGUAGES if c not in done)), "Pick one."
-    examples = sorted(p.stem for p in (clone / "examples").iterdir() if p.is_file())
+    examples = example_stems(clone)
     return SYSTEM[repo], ("Examples that already exist: " + ", ".join(examples) + "\n\nIssues that already exist:\n"
                           + "\n".join(f"- {t}" for t in open_titles[:80]))
 
