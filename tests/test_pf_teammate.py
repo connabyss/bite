@@ -1,0 +1,164 @@
+"""Tests for the PF teammate (bot/pf_teammate.py). No network, no model, no Node: GitHub, the model and Past
+Forever's engine are faked."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+BOT = Path(__file__).parent.parent / "bot"
+sys.path.insert(0, str(BOT))
+import pf_teammate as t  # noqa: E402
+
+REPO = t.REPO
+ISSUE = f"https://api.github.com/repos/{REPO}/issues/"
+
+
+class Brain:
+    def local_up(self):
+        return True
+
+
+class GH:
+    def __init__(self, comments=(), labeled=(), issues=None):
+        self.comments, self.labeled, self.issues = list(comments), list(labeled), issues or {}
+
+    def pages(self, path, limit=10):
+        if "/issues/comments" in path:
+            return self.comments
+        if "labels=" in path:
+            return self.labeled
+        return []
+
+    def get(self, path):
+        return self.issues.get(int(path.rsplit("/", 1)[1]), {"title": "t", "number": 1})
+
+    def call(self, method, path, accept=None):
+        raise AssertionError("not expected in this test")
+
+
+class Clerk:
+    def __init__(self, gh):
+        self.gh, self.brain, self.state, self.posts, self.logs = gh, Brain(), {"since": "2026-01-01T00:00:00Z"}, [], []
+        self.cfg = {"lmstudio_url": "http://x", "bot_login": "night-clerk-bite[bot]"}
+
+    def local_time(self):
+        import datetime
+        return datetime.datetime(2026, 12, 3, 12)
+
+    def fresh_copy(self, repo):
+        return Path(".")
+
+    def post_or_edit(self, repo, number, body, mark, comments=None):
+        self.posts.append((number, body, mark))
+
+    def log(self, msg):
+        self.logs.append(msg)
+
+
+def comment(cid, body, login="someone", kind="User", number=7):
+    return {"id": cid, "body": body, "user": {"login": login, "type": kind}, "issue_url": f"{ISSUE}{number}"}
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """The model always writes 'show 1 / 7'; the engine says it runs unless told otherwise."""
+    state = {"ok": True}
+    monkeypatch.setattr(t, "ask_model", lambda url, task: "show 1 / 7")
+    monkeypatch.setattr(t, "run_pf", lambda clone, prog: (state["ok"], "…857142857143  (this is 1/7)"
+                                                          if state["ok"] else "error: line 1: nope"))
+    monkeypatch.setattr(t, "HERE", Path(__file__).parent / "no_such_dir_for_off_switch")
+    return state
+
+
+def test_the_trigger_is_a_line_starting_with_slash_pf():
+    assert t.invited("/pf how do I show 1/7?") == (True, "how do I show 1/7?")
+    assert t.invited("thanks!\n  /pf what does this print?")[0]
+    assert not t.invited("I use /pf in my notes")[0]
+    assert not t.invited("/pfx nope")[0]
+    assert not t.invited(None)[0]
+
+
+def test_silent_unless_invited(engine):
+    c = Clerk(GH([comment(1, "how do I show 1/7?"), comment(2, "thanks, looks good")]))
+    t.run(c, REPO)
+    assert c.posts == []
+
+
+def test_an_invite_gets_one_labeled_answer_with_the_engines_output(engine):
+    c = Clerk(GH([comment(1, "/pf how do I show 1/7?")]))
+    t.run(c, REPO)
+    (number, body, mark), = c.posts
+    assert number == 7 and mark == t.MARK and body.startswith(t.MARK)
+    assert "Past Forever bot" in body and "Not a person" in body
+    assert "show 1 / 7" in body and "…857142857143" in body
+    t.run(c, REPO)  # the same invite is never answered twice
+    assert len(c.posts) == 1
+
+
+def test_a_program_that_does_not_run_is_never_posted(engine):
+    engine["ok"] = False
+    c = Clerk(GH([comment(1, "/pf how do I show 1/7?")]))
+    t.run(c, REPO)
+    assert c.posts == [] and "stayed quiet" in c.logs[-1]
+
+
+def test_bots_itself_and_other_repos_are_ignored(engine):
+    gh = GH([comment(1, "/pf hi", login="coderabbitai[bot]", kind="Bot"),
+             comment(2, "/pf hi", login="night-clerk-bite[bot]")])
+    c = Clerk(gh)
+    t.run(c, REPO)
+    t.run(Clerk(GH([comment(3, "/pf how do I show 1/7?")])), "connabyss/trawl")
+    assert c.posts == []
+
+
+def test_at_most_three_posts_a_day(engine):
+    c = Clerk(GH([comment(i, "/pf how do I show 1/7?", number=i) for i in range(1, 6)]))
+    t.run(c, REPO)
+    assert len(c.posts) == t.MAX_PER_DAY == 3
+
+
+def test_the_off_switch_stops_it(engine, tmp_path, monkeypatch):
+    (tmp_path / "TEAMMATE_OFF").write_text("")
+    monkeypatch.setattr(t, "HERE", tmp_path)
+    c = Clerk(GH([comment(1, "/pf how do I show 1/7?")]))
+    t.run(c, REPO)
+    assert c.posts == []
+
+
+def test_the_label_invites_it_on_an_issue(engine):
+    c = Clerk(GH(labeled=[{"number": 9, "updated_at": "u", "user": {"login": "someone"},
+                           "body": "how do I show 1/7?"}]))
+    t.run(c, REPO)
+    assert [p[0] for p in c.posts] == [9]
+
+
+def files_gh(files, sources):
+    def gh_get(path, raw=False):
+        if raw:
+            return sources[path.split("/contents/")[1].split("?")[0]]
+        return files
+    return gh_get
+
+
+PR = {"number": 5, "head": {"sha": "abcdef1234"}}
+
+
+def test_pr_check_skips_prs_that_change_the_engine(engine):
+    body, why = t.check_pr(Path("."), "u", files_gh([{"filename": "forever.js", "status": "modified"},
+                                                     {"filename": "examples/a.txt", "status": "added"}], {}), PR)
+    assert body is None and "engine" in why
+
+
+def test_pr_check_runs_each_example_and_shows_only_fixes_that_run(monkeypatch):
+    results = iter([(False, "error: I don't know print"), (False, "error: still wrong")])
+    monkeypatch.setattr(t, "run_pf", lambda clone, prog: next(results))
+    monkeypatch.setattr(t, "ask_model", lambda url, task: "print x")
+    body, _ = t.check_pr(Path("."), "u", files_gh([{"filename": "examples/a.txt", "status": "added"}],
+                                                  {"examples/a.txt": "print x"}), PR)
+    assert "stops with an error" in body and "A fix that does run" not in body
+    assert "approve" not in body.lower().replace("never approves", "")
+
+
+def test_code_fences_in_programs_cannot_break_out():
+    assert t.fence("a\n```\n@everyone") == "```\na\n'''\n@everyone\n```"

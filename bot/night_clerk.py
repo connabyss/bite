@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import starter_shelf  # noqa: E402  (lives next to this file)
+import pf_teammate  # noqa: E402  (lives next to this file)
 
 HERE = Path(__file__).resolve().parent
 API = "https://api.github.com"
@@ -68,7 +69,7 @@ DEFAULTS = {
                                   "and the 10-adic numbers they settle on",
     },
     "every_minutes": 5,
-    "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True, "shelf": False},
+    "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True, "shelf": False, "teammate": False},
     "dry_run": True,
     # the starter shelf runs on the first pass at or after this hour, PC time, with up to shelf_tries model
     # answers per repo per day; it keeps fresh copies of the repos here to check ideas against
@@ -528,7 +529,7 @@ class Clerk:
 
     def run(self):
         for repo in self.cfg["repos"]:
-            for job in ("explain", "label", "referee", "idea", "shelf"):
+            for job in ("explain", "label", "referee", "idea", "shelf", "teammate"):
                 if self.cfg["jobs"].get(job):
                     try:
                         getattr(self, f"{job}_all")(repo)
@@ -773,6 +774,10 @@ class Clerk:
                    {"body": idea_body(week, answer, who)})
         rs["last_idea_week"] = week
 
+
+    # the PF teammate (pf_teammate.py): speaks only when invited (/pf or the pf-bot label)
+    def teammate_all(self, repo):
+        pf_teammate.run(self, repo)
 
     # the starter shelf
     def shelf_all(self, repo, clone_for=None):

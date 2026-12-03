@@ -39,7 +39,7 @@ Welcoming newcomers stays with `welcome.yml`. Each repo gets its own ledger issu
    https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read&metadata=read
 2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
 3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`, `connabyss/trawl` and `connabyss/past-forever`.
-4. Put `night_clerk.py`, `starter_shelf.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
+4. Put `night_clerk.py`, `starter_shelf.py`, `pf_teammate.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
    `night_clerk.example.json` with the App ID) in one folder, e.g. `Desktop\night-clerk`.
 5. Start LM Studio's server with the model (StartQwen.bat does it), then `python night_clerk.py`.
 6. After the first digest opens **The Night Ledger** issue, pin it once on GitHub.
@@ -68,6 +68,21 @@ than 3 open, unassigned `good first issue`s, the local model suggests one new st
 At most 2 new issues per repo per day, and `shelf_tries` model answers per repo per day. It keeps shallow copies of
 the repos in `shelf_repos/` next to this file (needs git, and Node for Past Forever). Turn it on with
 `"shelf": true` under `jobs`; stop it at once by creating a file named `SHELF_OFF` next to night_clerk.py.
+
+## The PF teammate (job `teammate`)
+
+The fine-tuned Past Forever model (`pf-qwen7b` in LM Studio) helps on connabyss/past-forever, but only when
+invited, so contributors aren't buried in bots: a comment with a line starting `/pf` (say `/pf how do I show 1/7?`),
+or the `pf-bot` label on an issue or pull request. Code: [pf_teammate.py](pf_teammate.py).
+
+- On an issue, the model writes a small program that shows the answer. It is posted only if it runs in
+  `node cli.js` and prints something, and the comment shows the engine's output, not the model's claim.
+- On a pull request, every changed `examples/*.txt` is run on the engine and the output listed. A fix for a
+  broken one is shown only if the fix runs. Pull requests that change `forever.js` or `cli.js` are skipped.
+- One comment per issue or pull request, edited in place. At most 3 a day. It never approves or merges.
+
+Turn it on with `"teammate": true` under `jobs`; stop it at once with a file named `TEAMMATE_OFF` next to
+night_clerk.py. Try it without posting: `python pf_teammate.py pr 100` or `python pf_teammate.py issue 36 "how do I show 1/13?"`.
 
 Stale claims are not Night Clerk's job: `.github/workflows/stale-claims.yml` in each repo nudges a claim after
 7 days with no pull request and frees it after 10, with fixed text and no AI. Set the repository variable
