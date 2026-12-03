@@ -16,7 +16,7 @@ Never opened a pull request before? This is the whole trip, start to finish.
    ```
    git clone https://github.com/YOUR-NAME/bite && cd bite
    git switch -c my-fix
-   pip install -e .[test]
+   pip install -e '.[test]'
    ```
 3. **Make the change.** The issue says which file to open and what "done" looks like. A bug fix gets a test
    that fails without your change: take the change out, run the test, see it fail, put it back.
@@ -24,7 +24,8 @@ Never opened a pull request before? This is the whole trip, start to finish.
    change (Bite checks Bite too).
 5. **Push and open the PR.**
    ```
-   git commit -am "fix(recent): say so when a repo has no commits yet"
+   git add -A        # picks up the new test file too
+   git commit -m "fix(recent): say so when a repo has no commits yet"
    git push -u origin my-fix
    ```
    GitHub prints a link to open the pull request. Write `Fixes #123` in it and tick the checklist honestly.
