@@ -170,7 +170,7 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
         if (clone / "docs" / "i18n" / f"README.{code}.md").exists():
             raise ValueError(f"the README is already in {LANGUAGES[code]}")
         title = f"Add the README in {LANGUAGES[code]} (docs, beginner)"
-        if any(f"readme in {LANGUAGES[code].lower()}" in t for t in lower):
+        if any("readme" in t and LANGUAGES[code].lower() in t for t in lower):
             raise ValueError("an issue for that language already exists")
         check_prose(idea, set())
         return title, bite_body(code, idea), LABELS[BITE]
@@ -194,7 +194,7 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
         if len(value) > 40:
             raise ValueError("too many numbers for a starter example")
         expected = " ".join(map(str, value))
-        check_prose(idea, numbers_in(expected) | numbers_in(idea["python"]) | numbers_in(idea["topic"]))
+        check_prose(idea, numbers_in(expected) | numbers_in(idea["python"]))
         return title, trawl_body(slug, idea, expected), LABELS[TRAWL]
     out = pf_runner(clone, idea["program"])
     lines = out.splitlines()
@@ -204,8 +204,7 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
         m = re.match(r"…(\d{12})(\s|$)", line)
         if not m or m.group(1) != str(v % 10**12).zfill(12):
             raise ValueError(f"engine and check disagree: {line!r} vs …{str(v % 10**12).zfill(12)}")
-    check_prose(idea, numbers_in(out) | numbers_in(idea["program"]) | numbers_in(idea["python"])
-                | numbers_in(idea["topic"]))
+    check_prose(idea, numbers_in(out) | numbers_in(idea["program"]) | numbers_in(idea["python"]))
     return title, pf_body(slug, idea, out), LABELS[PF]
 
 

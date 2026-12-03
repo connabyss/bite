@@ -532,7 +532,8 @@ class Clerk:
                 if self.cfg["jobs"].get(job):
                     try:
                         getattr(self, f"{job}_all")(repo)
-                    except (OSError, ValueError, KeyError) as e:  # a model hiccup must not skip the digest
+                    # a model or git hiccup must not skip the other jobs or the digest
+                    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
                         self.log(f"~ {job} job failed for {repo}: {e}")
             if self.cfg["jobs"].get("digest"):
                 try:  # one repo's trouble (say, the app not installed there) never stops the next repo

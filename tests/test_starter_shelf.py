@@ -2,6 +2,7 @@
 GitHub and Past Forever's engine are faked, and the repos are tiny folders in tmp_path."""
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def repo(tmp_path, *files):
     for f in files:
         (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / f).write_text("x", encoding="utf-8")
-    (tmp_path / "examples").mkdir(exist_ok=True)
+    (tmp_path / "examples").mkdir(parents=True, exist_ok=True)
     return tmp_path
 
 
@@ -61,7 +62,8 @@ def test_an_example_that_exists_or_an_issue_that_exists_is_thrown_away(tmp_path)
     with pytest.raises(ValueError, match="already exists"):
         ss.verify(ss.TRAWL, PERFECT, repo(tmp_path, "examples/perfect.trawl"), [])
     with pytest.raises(ValueError, match="already exists"):
-        ss.verify(ss.TRAWL, PERFECT, repo(tmp_path), ["Add perfect numbers example (Trawl, beginner)"])
+        ss.verify(ss.TRAWL, PERFECT, repo(tmp_path / "fresh"),
+                  ["Add perfect numbers below 10,000 example (Trawl, beginner)"])
 
 
 @pytest.mark.parametrize("bad", ["__import__('os').system('x')", "open('f').read()", "(lambda: 1)()",
@@ -162,3 +164,30 @@ def test_the_off_switch_file_stops_the_shelf(tmp_path, monkeypatch):
     c, _ = clerk(tmp_path, [], [PERFECT])
     c.shelf_all(ss.TRAWL, clone_for=lambda r: repo(tmp_path))
     assert c.gh.writes == []
+
+
+def test_a_number_in_both_topic_and_hook_still_has_to_be_checked(tmp_path):
+    idea = {**PERFECT, "topic": "perfect numbers, first listed in 1456", "hook": "Someone listed them in 1456."}
+    with pytest.raises(ValueError, match="1456"):
+        ss.verify(ss.TRAWL, idea, repo(tmp_path), [])
+
+
+@pytest.mark.parametrize("title, blocked", [("Translate the README into German", True),
+                                            ("Add the README in French (docs, beginner)", False)])
+def test_a_translation_issue_with_other_wording_still_counts(tmp_path, title, blocked):
+    idea = {"slug": "de", "topic": "German README", "hook": "Bite speaks German now.", "bonus": "Try it."}
+    if blocked:
+        with pytest.raises(ValueError, match="already exists"):
+            ss.verify(ss.BITE, idea, tmp_path, [title])
+    else:
+        assert ss.verify(ss.BITE, idea, tmp_path, [title])[0].startswith("Add the README in German")
+
+
+def test_a_git_timeout_ends_only_the_shelf_job(tmp_path, monkeypatch):
+    def stuck(self, repo):
+        raise subprocess.TimeoutExpired("git", 300)
+    monkeypatch.setattr(nc.Clerk, "fresh_copy", stuck)
+    c, logs = clerk(tmp_path, [], [PERFECT, PERFECT], repos=[ss.TRAWL, ss.PF],
+                    jobs={"shelf": True})
+    c.run()
+    assert sum("shelf job failed" in line for line in logs) == 2
