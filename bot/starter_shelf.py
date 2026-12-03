@@ -200,7 +200,7 @@ def already_covered(repo, clone, idea, value):
     numbers."""
     clone, slug = Path(clone), idea["slug"]
     stems = example_stems(clone)
-    keys = {slug} | {w.rstrip("s") for w in re.findall(r"[a-z]{5,}", idea["topic"].lower())
+    keys = {slug} | {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", idea["topic"].lower())
                      if w not in PLAIN_WORDS and w.rstrip("s") not in PLAIN_WORDS}
     for stem in stems:
         # Every telling word of the example's name must be in the idea: perfect_numbers covers "perfect numbers",

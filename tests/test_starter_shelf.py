@@ -85,6 +85,13 @@ def test_an_idea_the_repo_already_has_is_thrown_away(tmp_path, files, why):
         ss.verify(ss.TRAWL, PERFECT, clone, [])
 
 
+def test_a_short_telling_word_in_an_example_name_still_counts(tmp_path):
+    clone = repo(tmp_path, "examples/twin_primes.trawl")
+    idea = {**PERFECT, "topic": "twin primes below 100", "slug": "twins"}
+    with pytest.raises(ValueError, match="example named 'twin_primes'"):
+        ss.already_covered(ss.TRAWL, clone, idea, [3, 5])
+
+
 def test_a_nearby_but_different_repo_file_does_not_block_an_idea(tmp_path):
     clone = repo(tmp_path)
     (clone / "examples" / "abundant.trawl").write_text("# 12 18 20 24", encoding="utf-8")
