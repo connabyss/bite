@@ -67,7 +67,8 @@ def test_an_example_that_exists_or_an_issue_that_exists_is_thrown_away(tmp_path)
 
 
 @pytest.mark.parametrize("bad", ["__import__('os').system('x')", "open('f').read()", "(lambda: 1)()",
-                                 "[].append(1)", "eval('1')", "[n for n in range(10**9999)]", "2 ** n"])
+                                 "[].append(1)", "eval('1')", "[n for n in range(10**9999)]", "2 ** n",
+                                 "['```']", "[1.5]"])
 def test_the_check_runs_only_plain_arithmetic(bad):
     with pytest.raises((ValueError, SyntaxError)):
         ss.safe_expression(bad)

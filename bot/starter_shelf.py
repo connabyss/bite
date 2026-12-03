@@ -99,7 +99,9 @@ def safe_expression(src):
             raise ValueError(f"unknown name in the check: {node.id}")
         if isinstance(node, ast.Call) and not isinstance(node.func, ast.Name):
             raise ValueError("only plain function calls are allowed in the check")
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and abs(node.value) > 10**15:
+        if isinstance(node, ast.Constant) and (isinstance(node.value, bool) or not isinstance(node.value, int)):
+            raise ValueError("only whole numbers in the check (it is shown as code in the issue)")
+        if isinstance(node, ast.Constant) and abs(node.value) > 10**15:
             raise ValueError("a number in the check is too big")
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) and not (
                 isinstance(node.right, ast.Constant) and isinstance(node.right.value, int) and node.right.value <= 64):
