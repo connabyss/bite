@@ -199,7 +199,7 @@ def example_stems(clone, files=None):
 
 
 def name_words(text):
-    return {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", text.lower())} - FILLER
+    return {w.rstrip("s") for w in re.findall(r"[a-z]{3,}|\d+", text.lower())} - FILLER
 
 
 def already_covered(repo, clone, idea, value):

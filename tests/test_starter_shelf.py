@@ -109,6 +109,13 @@ def test_a_leftover_untracked_file_in_a_git_checkout_does_not_block_an_idea(tmp_
     assert ss.example_stems(clone) == ["kaprekar"]
 
 
+def test_a_number_in_an_example_name_counts_as_a_word(tmp_path):
+    clone = repo(tmp_path, "examples/multiples_of_3.trawl")
+    ss.already_covered(ss.TRAWL, clone, {**PERFECT, "topic": "multiples of 5 below 30", "slug": "fives"}, [5, 10])
+    with pytest.raises(ValueError, match="multiples_of_3"):
+        ss.already_covered(ss.TRAWL, clone, {**PERFECT, "topic": "multiples of 3 below 30", "slug": "threes"}, [3, 6])
+
+
 def test_a_nearby_but_different_repo_file_does_not_block_an_idea(tmp_path):
     clone = repo(tmp_path)
     (clone / "examples" / "abundant.trawl").write_text("# 12 18 20 24", encoding="utf-8")
