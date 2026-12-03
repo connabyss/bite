@@ -42,6 +42,39 @@ def parse(ts):
     return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+def decide(events, who, now):
+    """What to do about who's claim, from the issue's timeline: (action, days, marker), action None, "nudge" or
+    "free". Pure: no network, so the tests can feed it made-up timelines."""
+    comments = [e for e in events if e.get("event") == "commented"]
+    assigned = [parse(e["created_at"]) for e in events
+                if e.get("event") == "assigned" and (e.get("assignee") or {}).get("login") == who]
+    if not assigned:
+        return None, 0, ""
+    since = max(assigned)
+    # A pull request by them that mentions this issue counts as progress, open or merged.
+    for e in events:
+        src = (e.get("source") or {}).get("issue") or {}
+        pr = src.get("pull_request") or {}
+        if (e.get("event") == "cross-referenced" and src.get("pull_request")
+                and (src.get("user") or {}).get("login") == who
+                and (src.get("state") == "open" or pr.get("merged_at"))):
+            return None, 0, ""
+    # Their own comment after the assignment also counts as still working on it.
+    last_word = max([since] + [parse(c["created_at"]) for c in comments
+                               if (c.get("user") or c.get("actor") or {}).get("login") == who])
+    days = (now - last_word).days
+    marker = f"<!-- stale-claims:nudge:{who}:{last_word.date()} -->"
+    # Only a nudge the workflow itself posted counts, so nobody can fake one by pasting the marker.
+    nudges = [parse(c["created_at"]) for c in comments
+              if (c.get("user") or c.get("actor") or {}).get("login") == BOT and marker in (c.get("body") or "")]
+    # The nudge promises FREE_DAYS - NUDGE_DAYS more days, counted from when it was actually sent.
+    if days >= FREE_DAYS and nudges and (now - max(nudges)).days >= FREE_DAYS - NUDGE_DAYS:
+        return "free", days, marker
+    if days >= NUDGE_DAYS and not nudges:
+        return "nudge", days, marker
+    return None, days, marker
+
+
 def check(repo, now, dry):
     actions = []
     for issue in pages(f"repos/{repo}/issues?state=open&labels={LABEL.replace(' ', '%20')}"):
@@ -49,48 +82,24 @@ def check(repo, now, dry):
             continue
         n = issue["number"]
         events = list(pages(f"repos/{repo}/issues/{n}/timeline"))
-        comments = [e for e in events if e.get("event") == "commented"]
         for who in [a["login"] for a in issue["assignees"]]:
-            assigned = [parse(e["created_at"]) for e in events
-                        if e.get("event") == "assigned" and (e.get("assignee") or {}).get("login") == who]
-            if not assigned:
-                continue
-            since = max(assigned)
-            # A pull request by them that mentions this issue counts as progress, open or merged.
-            has_pr = False
-            for e in events:
-                src = (e.get("source") or {}).get("issue") or {}
-                pr = src.get("pull_request") or {}
-                if (e.get("event") == "cross-referenced" and src.get("pull_request")
-                        and (src.get("user") or {}).get("login") == who
-                        and (src.get("state") == "open" or pr.get("merged_at"))):
-                    has_pr = True
-            if has_pr:
-                continue
-            # Their own comment after the assignment also counts as still working on it.
-            last_word = max([since] + [parse(c["created_at"]) for c in comments
-                                       if (c.get("user") or c.get("actor") or {}).get("login") == who])
-            days = (now - last_word).days
-            marker = f"<!-- stale-claims:nudge:{who}:{last_word.date()} -->"
-            # Only a nudge the workflow itself posted counts, so nobody can fake one by pasting the marker.
-            nudges = [parse(c["created_at"]) for c in comments
-                      if (c.get("user") or c.get("actor") or {}).get("login") == BOT
-                      and marker in (c.get("body") or "")]
-            nudged = bool(nudges)
-            # The nudge promises FREE_DAYS - NUDGE_DAYS more days, counted from when it was actually sent.
-            grace_over = nudged and (now - max(nudges)).days >= FREE_DAYS - NUDGE_DAYS
-            if days >= FREE_DAYS and grace_over:
-                actions.append((n, "free", who))
+            what, days, marker = decide(events, who, now)
+            if what == "free":
                 if not dry:
+                    # Look again right before acting: a new comment, pull request or reassignment since the first
+                    # read changes the answer, and then we leave the claim alone.
                     fresh = gh(f"repos/{repo}/issues/{n}")
                     if fresh["state"] != "open" or who not in [a["login"] for a in fresh["assignees"]]:
-                        continue  # someone changed it since we looked
+                        continue
+                    if decide(list(pages(f"repos/{repo}/issues/{n}/timeline")), who, now)[0] != "free":
+                        continue
                     gh("-X", "DELETE", f"repos/{repo}/issues/{n}/assignees", data={"assignees": [who]})
                     gh(f"repos/{repo}/issues/{n}/comments", data={"body":
                        f"No pull request here for {days} days, so this one is open to everyone again. Thanks for "
                        f"looking at it, @{who}! You're welcome to pick it back up or grab another one any time."
                        + FOOTER})
-            elif days >= NUDGE_DAYS and not nudged:
+                actions.append((n, "free", who))
+            elif what == "nudge":
                 actions.append((n, "nudge", who))
                 if not dry:
                     gh(f"repos/{repo}/issues/{n}/comments", data={"body":
