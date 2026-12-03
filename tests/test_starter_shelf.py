@@ -92,6 +92,23 @@ def test_a_short_telling_word_in_an_example_name_still_counts(tmp_path):
         ss.already_covered(ss.TRAWL, clone, idea, [3, 5])
 
 
+def test_a_shared_word_alone_does_not_make_a_match(tmp_path):
+    clone = repo(tmp_path, "examples/twin_primes.trawl")
+    idea = {**PERFECT, "topic": "twin composite numbers below 100", "slug": "twincomposites"}
+    ss.already_covered(ss.TRAWL, clone, idea, [3, 5])
+
+
+def test_a_leftover_untracked_file_in_a_git_checkout_does_not_block_an_idea(tmp_path):
+    clone = repo(tmp_path)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "examples" / "kaprekar.trawl").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(clone), "add", "examples/kaprekar.trawl"], check=True)
+    (clone / "examples" / "perfect.trawl").write_text("leftover", encoding="utf-8")
+    (clone / "notes.md").write_text("6 28 496 8128", encoding="utf-8")
+    ss.already_covered(ss.TRAWL, clone, PERFECT, [6, 28, 496, 8128])
+    assert ss.example_stems(clone) == ["kaprekar"]
+
+
 def test_a_nearby_but_different_repo_file_does_not_block_an_idea(tmp_path):
     clone = repo(tmp_path)
     (clone / "examples" / "abundant.trawl").write_text("# 12 18 20 24", encoding="utf-8")

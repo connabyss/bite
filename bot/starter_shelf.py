@@ -169,53 +169,65 @@ DOC_FILES = ("docs/SPEC.md", "docs/STDLIB.md", "docs/GUIDE.md", "README.md")
 WORD_DIRS = ("trawl/lib", "lib")
 TEXT_SUFFIXES = {".md", ".trawl", ".txt", ".out", ".js", ".py", ".json"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "bite_proof"}
-# Words too common to tell two ideas apart ("perfect numbers below 10,000" keeps only "perfect").
-PLAIN_WORDS = {"number", "numbers", "prime", "primes", "below", "under", "first", "digit", "digits", "sum", "sums",
-               "side", "with", "from", "that", "their", "list", "example", "examples", "show", "shows", "fraction",
-               "fractions", "value", "values", "loop", "loops", "every", "each", "until", "between", "integers"}
+MAX_FILES = 5000    # a starter-shelf repo has a few hundred; past this the scan stops rather than stall the pass
+# Filler words that never tell two example names apart ("one_thirteenth", "the_queens").
+FILLER = {"one", "the", "and", "for", "all", "new", "example", "examples"}
 
 
-def example_stems(clone):
-    """Every example's file name (without the extension) in every place the repo keeps examples."""
+def repo_files(clone):
+    """The repo's own files, as paths relative to clone: what git tracks when it is a git checkout (a leftover
+    local file must not veto an idea), every file otherwise. Symlinks are never followed out of the checkout."""
     clone = Path(clone)
-    return sorted({f.stem.lower() for d in EXAMPLE_DIRS if (clone / d).is_dir()
-                   for f in (clone / d).rglob("*") if inside(clone, f)})
+    if (clone / ".git").exists():
+        out = subprocess.run(["git", "-C", str(clone), "ls-files", "-z"], capture_output=True, timeout=60, check=True)
+        names = [n for n in out.stdout.decode("utf-8", "replace").split("\0") if n]
+    else:
+        names = [f.relative_to(clone).as_posix() for f in sorted(clone.rglob("*"))]
+    for name in names[:MAX_FILES]:
+        rel = Path(name)
+        if SKIP_DIRS & set(rel.parts):
+            continue
+        f = clone / rel
+        if f.is_file() and not any((clone / Path(*rel.parts[:i])).is_symlink() for i in range(1, len(rel.parts) + 1)):
+            yield rel
 
 
-def inside(clone, f):
-    """A plain file in the checkout. A symlink could point anywhere on CH's PC, so it is never read."""
-    return f.is_file() and not f.is_symlink() and not any(p.is_symlink() for p in f.parents if clone in p.parents)
+def example_stems(clone, files=None):
+    """Every example's file name (without the extension) in every place the repo keeps examples."""
+    files = list(repo_files(clone)) if files is None else files
+    return sorted({f.stem.lower() for f in files if any(f.as_posix().startswith(d + "/") for d in EXAMPLE_DIRS)})
 
 
-def text_files(clone):
-    for f in Path(clone).rglob("*"):
-        if (f.suffix in TEXT_SUFFIXES and inside(Path(clone), f) and not SKIP_DIRS & set(f.relative_to(clone).parts)
-                and f.stat().st_size < 1_000_000):
-            yield f
+def name_words(text):
+    return {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", text.lower())} - FILLER
 
 
 def already_covered(repo, clone, idea, value):
-    """Raise ValueError if the repo already has what the idea asks for: an example with that name or topic word
-    in any examples folder, a built-in or library word with that name, or a file that already prints the same
-    numbers."""
+    """Raise ValueError if the repo already has what the idea asks for: an example whose name the idea's topic
+    spells out, a built-in or library word with that name, or a file that already prints the same numbers."""
     clone, slug = Path(clone), idea["slug"]
-    stems = example_stems(clone)
-    keys = {slug} | {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", idea["topic"].lower())
-                     if w not in PLAIN_WORDS and w.rstrip("s") not in PLAIN_WORDS}
-    for stem in stems:
-        # Every telling word of the example's name must be in the idea: perfect_numbers covers "perfect numbers",
-        # perfect_squares doesn't.
-        parts = {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", stem) if w not in PLAIN_WORDS} - PLAIN_WORDS
-        if re.sub(r"[^a-z0-9]", "", stem) == slug or (parts and parts <= keys):
+    files = list(repo_files(clone))
+    topic = name_words(idea["topic"]) | {slug}
+    for stem in example_stems(clone, files):
+        # Every word of the example's name must be in the idea: perfect_numbers covers "perfect numbers below
+        # 10,000", perfect_squares doesn't, and twin_primes doesn't cover "twin composites".
+        words = name_words(stem.replace("_", " ").replace("-", " "))
+        if re.sub(r"[^a-z0-9]", "", stem) == slug or (words and words <= topic):
             raise ValueError(f"an example named {stem!r} already exists")
-    for d in WORD_DIRS:
-        for f in (clone / d).rglob("*") if (clone / d).is_dir() else ():
-            if inside(clone, f) and re.search(rf"^\s*:\s+{re.escape(slug)}\b", f.read_text("utf-8", "replace"), re.M):
-                raise ValueError(f"the word {slug!r} already exists in {f.relative_to(clone).as_posix()}")
-    for name in DOC_FILES:
-        f = clone / name
-        if inside(clone, f) and re.search(rf"`{re.escape(slug)}[` ]", f.read_text("utf-8", "replace")):
-            raise ValueError(f"{name} already describes {slug!r}")
+    texts = {}
+
+    def read(rel):
+        if rel not in texts:
+            f = clone / rel
+            texts[rel] = f.read_text("utf-8", "replace") if f.stat().st_size < 1_000_000 else ""
+        return texts[rel]
+
+    for rel in files:
+        if any(rel.as_posix().startswith(d + "/") for d in WORD_DIRS) and re.search(
+                rf"^\s*:\s+{re.escape(slug)}\b", read(rel), re.M):
+            raise ValueError(f"the word {slug!r} already exists in {rel.as_posix()}")
+        if rel.as_posix() in DOC_FILES and re.search(rf"`{re.escape(slug)}[` ]", read(rel)):
+            raise ValueError(f"{rel.as_posix()} already describes {slug!r}")
     if repo == TRAWL and len(value) >= 4:
         pattern = re.compile(r"(?<![\d+-])" + r",?\s+".join(map(str, value)) + r"(?!\d)")
         prints_it = pattern.search
@@ -224,9 +236,9 @@ def already_covered(repo, clone, idea, value):
         prints_it = lambda text: all(t in text for t in tails)  # noqa: E731
     else:
         return
-    for f in text_files(clone):
-        if prints_it(f.read_text("utf-8", "replace")):
-            raise ValueError(f"{f.relative_to(clone).as_posix()} already prints these numbers")
+    for rel in files:
+        if rel.suffix in TEXT_SUFFIXES and prints_it(read(rel)):
+            raise ValueError(f"{rel.as_posix()} already prints these numbers")
 
 
 def verify(repo, idea, clone, existing_titles, pf_runner=run_pf):
