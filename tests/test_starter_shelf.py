@@ -68,6 +68,87 @@ def test_an_example_that_exists_or_an_issue_that_exists_is_thrown_away(tmp_path)
                   ["Add perfect numbers below 10,000 example (Trawl, beginner)"])
 
 
+
+@pytest.mark.parametrize("files, why", [
+    ({"playground/examples/perfect_numbers.trawl": "x"}, "example named 'perfect_numbers'"),
+    ({"benchmarks/vs/perfect.trawl": "x"}, "example named 'perfect'"),
+    ({"trawl/lib/numbers.trawl": ": sigma 1 ;\n: perfect dup sigma = ;\n"}, "word 'perfect' already exists"),
+    ({"docs/SPEC.md": "| `perfect` | ( n -- f ) | true for perfect numbers |"}, "SPEC.md already describes"),
+    ({"tests/programs/divisors.out": "small ones: 6, 28, 496, 8128\n"}, "already prints these numbers"),
+])
+def test_an_idea_the_repo_already_has_is_thrown_away(tmp_path, files, why):
+    clone = repo(tmp_path)
+    for name, text in files.items():
+        (clone / name).parent.mkdir(parents=True, exist_ok=True)
+        (clone / name).write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=why):
+        ss.verify(ss.TRAWL, PERFECT, clone, [])
+
+
+def test_a_short_telling_word_in_an_example_name_still_counts(tmp_path):
+    clone = repo(tmp_path, "examples/twin_primes.trawl")
+    idea = {**PERFECT, "topic": "twin primes below 100", "slug": "twins"}
+    with pytest.raises(ValueError, match="example named 'twin_primes'"):
+        ss.already_covered(ss.TRAWL, clone, idea, [3, 5])
+
+
+def test_a_shared_word_alone_does_not_make_a_match(tmp_path):
+    clone = repo(tmp_path, "examples/twin_primes.trawl")
+    idea = {**PERFECT, "topic": "twin composite numbers below 100", "slug": "twincomposites"}
+    ss.already_covered(ss.TRAWL, clone, idea, [3, 5])
+
+
+def test_a_leftover_untracked_file_in_a_git_checkout_does_not_block_an_idea(tmp_path):
+    clone = repo(tmp_path)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "examples" / "kaprekar.trawl").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(clone), "add", "examples/kaprekar.trawl"], check=True)
+    (clone / "examples" / "perfect.trawl").write_text("leftover", encoding="utf-8")
+    (clone / "notes.md").write_text("6 28 496 8128", encoding="utf-8")
+    ss.already_covered(ss.TRAWL, clone, PERFECT, [6, 28, 496, 8128])
+    assert ss.example_stems(clone) == ["kaprekar"]
+
+
+def test_a_number_in_an_example_name_counts_as_a_word(tmp_path):
+    clone = repo(tmp_path, "examples/multiples_of_3.trawl")
+    ss.already_covered(ss.TRAWL, clone, {**PERFECT, "topic": "multiples of 5 below 30", "slug": "fives"}, [5, 10])
+    with pytest.raises(ValueError, match="multiples_of_3"):
+        ss.already_covered(ss.TRAWL, clone, {**PERFECT, "topic": "multiples of 3 below 30", "slug": "threes"}, [3, 6])
+
+
+def test_a_nearby_but_different_repo_file_does_not_block_an_idea(tmp_path):
+    clone = repo(tmp_path)
+    (clone / "examples" / "abundant.trawl").write_text("# 12 18 20 24", encoding="utf-8")
+    (clone / "examples" / "perfect_squares.trawl").write_text("# 1 4 9 16", encoding="utf-8")
+    (clone / "examples" / "negatives.trawl").write_text("# -6 28 496 8128", encoding="utf-8")
+    (clone / "docs").mkdir()
+    (clone / "docs" / "SPEC.md").write_text("`sigma` sums divisors; 16 28 496 81280 are not it", encoding="utf-8")
+    assert ss.verify(ss.TRAWL, PERFECT, clone, [])[0].startswith("Add perfect numbers")
+
+
+def test_a_symlink_in_the_repo_is_never_followed(tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("6 28 496 8128", encoding="utf-8")
+    clone = repo(tmp_path / "clone")
+    try:
+        (clone / "docs.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine can't make symlinks")
+    assert ss.verify(ss.TRAWL, PERFECT, clone, [])[0].startswith("Add perfect numbers")
+
+
+def test_past_forever_rejects_fractions_an_example_already_shows(tmp_path):
+    clone = repo(tmp_path)
+    (clone / "tests").mkdir()
+    (clone / "tests" / "run.js").write_text("eq(ex('x.txt'), '…857142857143\\n…714285714286')", encoding="utf-8")
+    with pytest.raises(ValueError, match="tests/run.js already prints these numbers"):
+        ss.verify(ss.PF, SEVENTHS, clone, [], pf_runner=lambda c, p: PF_OUT)
+
+
+def test_the_model_is_shown_examples_from_every_examples_folder(tmp_path):
+    clone = repo(tmp_path, "examples/kaprekar.trawl", "playground/examples/collatz.trawl")
+    assert "collatz, kaprekar" in ss.prompt(ss.TRAWL, clone, [])[1]
+
 @pytest.mark.parametrize("bad", ["__import__('os').system('x')", "open('f').read()", "(lambda: 1)()",
                                  "[].append(1)", "eval('1')", "[n for n in range(10**9999)]", "2 ** n",
                                  "['```']", "[1.5]", "[6, 28] # checked"])
