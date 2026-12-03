@@ -6,6 +6,34 @@ it's done, and if you get stuck we'll help you finish. Bite is small on purpose,
 
 Questions, ideas, or not sure where to start? Ask in [Discussions](https://github.com/connabyss/bite/discussions).
 
+## Your first PR in 10 minutes
+
+Never opened a pull request before? This is the whole trip, start to finish.
+
+1. **Pick an issue.** Open the [good first issues](https://github.com/connabyss/bite/labels/good%20first%20issue)
+   and choose one nobody has claimed. Comment "I'll take this" so nobody else starts it. We'll assign it to you.
+2. **Fork and clone.** Press **Fork** on GitHub, then:
+   ```
+   git clone https://github.com/YOUR-NAME/bite && cd bite
+   git switch -c my-fix
+   pip install -e .[test]
+   ```
+3. **Make the change.** The issue says which file to open and what "done" looks like. A bug fix gets a test
+   that fails without your change: take the change out, run the test, see it fail, put it back.
+4. **Check it.** `python -m pytest -n auto` should pass. `bite live` tells you whether any test notices your
+   change (Bite checks Bite too).
+5. **Push and open the PR.**
+   ```
+   git commit -am "fix(recent): say so when a repo has no commits yet"
+   git push -u origin my-fix
+   ```
+   GitHub prints a link to open the pull request. Write `Fixes #123` in it and tick the checklist honestly.
+6. **What happens next.** CI runs on Linux, Windows and macOS, and a review bot (CodeRabbit) leaves comments
+   within a few minutes. Fix what's real or reply saying why not. A maintainer answers within a day, and once
+   it's green and the comments are handled, we squash-merge it. Your name goes in CONTRIBUTORS.md.
+
+Stuck at any step? Say so on the issue. That's normal, and we'll help you finish.
+
 ## Set up (one minute)
 
 ```
