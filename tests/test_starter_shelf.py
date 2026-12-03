@@ -19,7 +19,9 @@ spec.loader.exec_module(nc)
 PERFECT = {"topic": "perfect numbers below 10,000", "slug": "perfect",
            "hook": "A perfect number is the sum of its proper divisors: 6 = 1 + 2 + 3.",
            "bonus": "Why do they all end in 6 or 8?", "program": "",
-           "python": "[n for n in range(2, 10000) if sum(d for d in range(1, n) if n % d == 0) == n]",
+           # Divisors in pairs (d, n // d), so the check takes milliseconds even on a busy CI machine.
+           "python": "[n for n in range(2, 10000) if sum(d + n // d for d in range(2, 100) if d * d < n and n % d == 0)"
+                     " + 1 == n]",
            "expected": "6 28 496 8128"}
 SEVENTHS = {"topic": "sevenths side by side", "slug": "sevenths", "hook": "1/7 runs to the left forever.",
             "bonus": "Why does each one end in the digit it does?",
