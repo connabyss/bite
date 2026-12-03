@@ -64,7 +64,9 @@ def run_pf(clone, program, timeout=30):
         p = subprocess.run(["node", "cli.js", "--json", name], cwd=clone, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        got = json.loads(p.stdout or "{}")
+        if not (p.stdout or "").strip():  # a crash with nothing printed is this PC's trouble, not a program error
+            raise EngineTrouble(f"the engine printed nothing (exit {p.returncode})")
+        got = json.loads(p.stdout)
     except subprocess.TimeoutExpired:
         return False, f"didn't finish in {timeout} seconds"
     except ValueError:

@@ -219,6 +219,7 @@ def test_engine_trouble_on_this_pc_is_never_posted_or_marked_done(monkeypatch):
 
 
 def test_run_pf_turns_odd_engine_answers_into_engine_trouble(monkeypatch, tmp_path):
+    monkeypatch.setattr(t.tempfile, "tempdir", str(tmp_path))  # so the cleanup check below can fail
     class P:
         stdout = "[1, 2]"
     monkeypatch.setattr(t.subprocess, "run", lambda *a, **k: P())
@@ -246,3 +247,14 @@ def test_an_odd_lm_studio_answer_is_a_value_error(monkeypatch):
     monkeypatch.setattr(t.urllib.request, "urlopen", lambda *a, **k: R())
     with pytest.raises(ValueError):
         t.ask_model("http://x", "task")
+
+
+def test_a_crash_with_empty_output_is_engine_trouble_not_a_program_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(t.tempfile, "tempdir", str(tmp_path))
+
+    class P:
+        stdout, returncode = "", 1
+    monkeypatch.setattr(t.subprocess, "run", lambda *a, **k: P())
+    with pytest.raises(t.EngineTrouble):
+        t.run_pf(tmp_path, "show 1")
+    assert not any(tmp_path.iterdir())
