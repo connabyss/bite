@@ -1,6 +1,5 @@
 """Tests for --roast wording on results that previously had no roast line (#203)."""
 
-import pytest
 import recent
 
 

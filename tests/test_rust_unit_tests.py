@@ -5,7 +5,6 @@ always read as "no test noticed" (found by the overnight stress test, 2026-11-01
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest

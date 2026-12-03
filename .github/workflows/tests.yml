@@ -51,7 +51,13 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: python -m pip install -e .[test]
+          cache-dependency-path: .github/requirements/test.txt
+      # Test tools pinned by hash (OpenSSF Scorecard: Pinned-Dependencies); Bite itself has no dependencies.
+      - run: |
+          python -m pip install --require-hashes -r .github/requirements/test.txt
+          python -m pip install --no-deps -e .
+      # A linter that catches real mistakes (unused or undefined names, syntax Python 3.10 can't read), not style.
+      - if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: ruff check .
       # 4 at a time (pytest-xdist): about 4x faster, most of all on Windows, where each test starts slower (#16).
       - run: python -m pytest -v -n auto --dist worksteal --durations=20 --part ${{ matrix.part }}/${{ matrix.os == 'ubuntu-latest' && 1 || 2 }}

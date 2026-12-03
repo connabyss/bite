@@ -616,7 +616,7 @@ def preflight(cfg) -> str:
             return (f"Bite can't find {first!r}, the first word of the test command ({cmd}). "
                     "Install it, or set test_command in .bite.ini to the command that runs your tests.")
         if (MAVEN.search(cmd) or GRADLE.search(cmd)) and not (shutil.which("java") or os.environ.get("JAVA_HOME")):
-            return (f"Maven and Gradle need Java, and Bite can't find it (java isn't on PATH and JAVA_HOME isn't set), "
+            return ("Maven and Gradle need Java, and Bite can't find it (java isn't on PATH and JAVA_HOME isn't set), "
                     "so your tests can't run. Install a JDK (for example from https://adoptium.net), then run Bite again.")
         if words[1:3] == ["-m", "pytest"] and subprocess.run([first, "-c", "import pytest"],
                                                            capture_output=True).returncode != 0:

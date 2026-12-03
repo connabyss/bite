@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import bite  # noqa: E402
 import recent  # noqa: E402
 
 OLD = """pub struct Buf(pub Vec<u8>);

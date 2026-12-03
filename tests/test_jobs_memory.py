@@ -2,7 +2,6 @@
 checked before with ✅ isn't run again unless something it depends on changed. Neither may hide a real gap.
 No key, no network."""
 
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -186,7 +185,7 @@ def test_a_new_dependency_version_asks_again(tmp_path):
     (root / "shop.py").write_text("def total(xs):\n    return round(sum(xs), 2)\n")
     (root / "tests" / "test_round.py").write_text("import shop\n\n\ndef test_round():\n"
                                                   "    assert shop.total([0.1, 0.2]) == 0.3\n")
-    fix = commit(root, "Fix total rounding")
+    commit(root, "Fix total rounding")
     bite(root)
     assert "checked before" in bite(root)
     (root / "requirements.txt").write_text("decimal-helpers==2.0\n")

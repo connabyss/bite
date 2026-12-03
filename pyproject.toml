@@ -40,3 +40,11 @@ py-modules = ["ask", "bite", "bite_check", "bite_mcp", "live", "recent", "repo"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-s"
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["bite_check.egg-info"]
+
+[tool.ruff.lint]
+# Real mistakes only (unused names, undefined names, syntax that breaks on Python 3.10), not style.
+select = ["F", "E9"]

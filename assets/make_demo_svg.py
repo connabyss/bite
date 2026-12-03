@@ -76,7 +76,8 @@ out.append(f'<rect y="{y(0) - 12}" width="{CW:.1f}" height="16" fill="{T}" x="{x
 for i, (t, parts) in enumerate(LINES):
     if not parts:
         continue
-    spans = "".join(f'<tspan fill="{c}"{" font-weight=\"bold\"" if b else ""}>{escape(s)}</tspan>' for s, c, b in parts)
+    bold = ' font-weight="bold"'
+    spans = "".join(f'<tspan fill="{c}"{bold if b else ""}>{escape(s)}</tspan>' for s, c, b in parts)
     out.append(f'<text x="{PAD}" y="{y(i)}" opacity="0" xml:space="preserve">{spans}{show(t)}</text>')
 
 # Spinner at the end of the "free check" line while the tests run.
