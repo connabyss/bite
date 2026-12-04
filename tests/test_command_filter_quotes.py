@@ -32,6 +32,16 @@ def test_a_quoted_separator_does_not_end_the_option_scan(tmp_path):
     assert bite.command_ok('grep -n x";"y notes.txt', c)
 
 
+def test_a_quoted_program_name_is_still_the_program(tmp_path):
+    # Found by CodeRabbit on PR 321 (older than it): "find" was blanked to "", so DANGER never saw find.
+    c = cfg(tmp_path)
+    for cmd in ['"find" . -delete', "'sort' -o out x", 'ls; "find" . -delete', 'ls | "find" . -exec ls',
+                'timeout 5s "find" . -delete', 'for f in *; do "find" $f -delete; done']:
+        assert not bite.command_ok(cmd, c), cmd
+    for cmd in ['grep "find" -e x notes.txt', 'echo 5 "rm"', '"ls"', 'git log --grep "rm"']:
+        assert bite.command_ok(cmd, c), cmd
+
+
 def test_quoted_search_words_still_pass(tmp_path):
     c = cfg(tmp_path)
     for cmd in ['grep -rn "rm" .', "grep -n 'curl' notes.txt", 'echo "format"', "find . -name '*.py'"]:
