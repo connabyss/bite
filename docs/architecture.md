@@ -24,7 +24,7 @@ project's code and run with your user's rights. Details: [security-design.md](se
                          command filter     bite.py's permission check
                           |
                  your project's own test command
-                 (optionally inside contain_command: Docker, no network)
+                 (optionally inside contain_command, for example Docker, no network)
 ```
 
 ## One run of the free check (`bite --free`)
