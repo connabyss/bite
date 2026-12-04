@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "29 6 * * 3"   # Wednesdays 06:29 UTC
   pull_request:
-    paths: ["bite.py", "tests/fuzz_atheris.py", ".github/requirements/atheris.txt", ".github/workflows/fuzz.yml"]
+    paths: ["bite.py", "tests/fuzz_atheris.py", "tests/fuzz_oracle.py", ".github/requirements/atheris.txt", ".github/workflows/fuzz.yml"]
   workflow_dispatch:
 
 permissions: {}

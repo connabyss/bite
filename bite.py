@@ -230,11 +230,15 @@ def unquoted(cmd: str) -> str:
     """The command with the inside of each quoted word blanked, except words that are options
     ("--output=x" stays visible, so quoting a flag hides nothing). Those keep their text without the
     quotes, the way the shell reads them, and so does a quoted piece glued to the word before it:
-    find . -de"lete" and sort "-o" x are -delete and -o to the shell, so they are to DANGER too."""
+    find . -de"lete" and sort "-o" x are -delete and -o to the shell, so they are to DANGER too. A ; & | or
+    line break kept that way is plain text to the shell, so it becomes _ here: find . -name x";" -o -delete
+    is one find to the shell, and DANGER must not stop reading its options at that ;."""
     def keep(m):
         inner = m.group(0)[1:-1]
         glued = m.start() > 0 and not m.string[m.start() - 1].isspace()
-        return inner if glued or inner.lstrip().startswith("-") or "/proc" in inner else '""'
+        if glued or inner.lstrip().startswith("-") or "/proc" in inner:
+            return re.sub(r"[;&|\r\n]", "_", inner)
+        return '""'
     return re.sub(r"'[^']*'|\"[^\"]*\"", keep, cmd)
 
 
