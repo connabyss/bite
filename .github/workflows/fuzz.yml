@@ -37,10 +37,11 @@ jobs:
           python -m pip install --require-hashes --no-deps -r .github/requirements/atheris.txt
           secs=${{ github.event_name == 'pull_request' && 60 || 600 }}
           # The raw output stays on the runner: a find's traceback or input would spell out a way past the filter
-          # in a public log. Only the seed and the totals are printed; rerun locally to see the find.
+          # in a public log. Only the run count is printed (not even the seed, which could replay a find); a
+          # maintainer reruns the fuzzer locally and reports a confirmed find as a private advisory (SECURITY.md).
           status=0
           python tests/fuzz_atheris.py -max_total_time="$secs" -timeout=30 -print_final_stats=1 > atheris.log 2>&1 || status=$?
-          grep -E '^INFO: Seed:|^stat::number_of_executed_units' atheris.log || true
+          grep -E '^stat::number_of_executed_units' atheris.log || true
           if [ "$status" != 0 ]; then
             echo "::error::The fuzzer found a problem in the command filter. Details are kept off this public log: rerun tests/fuzz_atheris.py locally."
           fi

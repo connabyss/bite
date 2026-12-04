@@ -229,7 +229,7 @@ ENV_PEEK = re.compile(r"environ|\{[^}\s]*(,|\.\.)[^}\s]*\}", re.I)  # /proc/self
 def runs_here(before: str) -> bool:
     """True if the next word of a command whose text so far is `before` is a program the shell runs: the
     first word, a word after ; | & ( or a line break, or after a word that runs the next one (do, xargs ...)."""
-    before = before.rstrip()
+    before = before.rstrip(" \t")  # spaces only: a line break before the word makes it a program too
     return (not before or before[-1] in ";|&(\n"
             or re.search(r"(^|[\s;|&(])(do|then|else|xargs|env|nice|nohup|command|exec|sudo|timeout(\s+\S+)?)$",
                          before) is not None)
