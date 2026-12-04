@@ -85,6 +85,18 @@ or the `pf-bot` label on an issue or pull request. Code: [pf_teammate.py](pf_tea
 Turn it on with `"teammate": true` under `jobs`; a file named `TEAMMATE_OFF` next to
 night_clerk.py stops it before the next item (one already running finishes). Try it without posting: `python pf_teammate.py pr 100` or `python pf_teammate.py issue 36 "how do I show 1/13?"`.
 
+### The sandbox: test the PF bot without GitHub
+
+`python pf_sandbox.py` runs the bot's real code, with the real model and engine, on made-up pull requests and
+questions from [pf_sandbox_cases.json](pf_sandbox_cases.json). It never talks to GitHub (no key, no way to post),
+and the live bot keeps running. It writes `pf_sandbox_report.md`: for each broken example, whether a fix was tried,
+whether it runs, and whether it prints what the contributor meant (the output of the case's `ref` program); for
+each question, whether it answered and whether the answer is right. Add a case to the JSON to test a new idea.
+
+First run (2026-12-04): 10 broken examples. A fix was tried for 9, ran for 8, and printed what was meant for all 7
+with a known intent. One fix ran but changed the meaning (`is prime` became `is odd`), which is why the comment
+says "check it says what you meant". Questions: 2 of 4 answered, both right, and it stayed quiet on the rest.
+
 Stale claims are not Night Clerk's job: `.github/workflows/stale-claims.yml` in each repo nudges a claim after
 7 days with no pull request and frees it after 10, with fixed text and no AI. Set the repository variable
 `STARTER_SHELF_OFF` to `true` to stop it.

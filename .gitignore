@@ -16,3 +16,4 @@ slow-unit-*
 timeout-*
 oom-*
 leak-*
+bot/pf_sandbox_report.md

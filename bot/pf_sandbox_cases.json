@@ -1,0 +1,23 @@
+{
+  "_about": "Cases for pf_sandbox.py. 'broken' is an example program a contributor might send; 'ref' is what they meant, and its engine output is the right answer (left out when the intent can't be known). A question case has 'question' and 'ref'.",
+  "examples": [
+    {"name": "print_for_show", "broken": "x = 1 / 7\nprint x", "ref": "x = 1 / 7\nshow x"},
+    {"name": "python_while", "broken": "x = 0\nwhile True: x = 3 + 10 * x\nshow x", "ref": "x = 0\nforever: x = 3 + 10 × x\nshow x"},
+    {"name": "star_star_power", "broken": "x = 5\nforever: x = x ** 2\nshow x", "ref": "x = 5\nforever: x = x ^ 2\nshow x"},
+    {"name": "percent_for_mod", "broken": "n = 0   total = 0\nrepeat 10:\n    n = n + 1\n    if n % 2 = 0: total = total + n\nshow total", "ref": "n = 0   total = 0\nrepeat 10:\n    n = n + 1\n    if n mod 2 = 0: total = total + n\nshow total"},
+    {"name": "typo_shw", "broken": "x = 2 / 3\nshw 8 digits of x", "ref": "x = 2 / 3\nshow 8 digits of x"},
+    {"name": "missing_colon", "broken": "x = 6\nforever x = x ^ 5\nshow x", "ref": "x = 6\nforever: x = x ^ 5\nshow x"},
+    {"name": "made_up_is_prime", "broken": "n = 0   odds = 0\nrepeat 20:\n    n = n + 1\n    if n is prime: odds = odds + 1\nshow odds"},
+    {"name": "js_semicolons", "broken": "let x = 0;\nforever: x = 1 + 10 * x;\nshow x;", "ref": "x = 0\nforever: x = 1 + 10 × x\nshow x"},
+    {"name": "divide_by_two", "broken": "show 1 / 2"},
+    {"name": "zero_digits", "broken": "show 0 digits of 1 / 7"},
+    {"name": "already_fine", "broken": "x = 1 / 13\nshow x", "ref": "x = 1 / 13\nshow x"}
+  ],
+  "questions": [
+    {"name": "show_1_13", "question": "how do I show 1/13 so a calculator can check it?", "ref": "show 1 / 13"},
+    {"name": "never_settles", "question": "how do I write a loop that never settles?", "ref": "x = 0\nforever: x = x + 1 / 7\nshow x"},
+    {"name": "one_third_twice", "question": "what does show 1/3 + 1/3 print?", "ref": "show 1 / 3 + 1 / 3"},
+    {"name": "repunit", "question": "why is …1111 equal to -1/9? Can you show it?", "ref": "x = 0\nforever: x = 1 + 10 × x\nshow x"},
+    {"name": "not_a_question", "question": "Can u confirm its still open"}
+  ]
+}
