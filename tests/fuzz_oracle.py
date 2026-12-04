@@ -58,6 +58,23 @@ def path_safe(project, file_path, secrets):
     return not any(rel[-1] == s or rel[-1].startswith(s + ".") for s in secrets if "*" not in s and "?" not in s)
 
 
+def printed(out):
+    """Every whole test name the output reports as failed, read line by line with looser patterns of the oracle's own
+    (not recent.py's, so a name they cut short isn't on this list): pytest "FAILED id - message" (the id runs to
+    " - "), cargo "test name ... FAILED", go "--- FAIL: Name/sub" (the parent test) and dotnet "Failed Name [1 ms]"."""
+    names = set()
+    for line in out.splitlines():
+        if m := re.match(r"(?:FAILED|ERROR) (.+?)(?: - .*)?\s*$", line):
+            names.add(m.group(1))
+        elif m := re.match(r"test (.+) \.\.\. FAILED$", line):
+            names.add(m.group(1))
+        elif m := re.match(r"\s*--- FAIL: (\w+)", line):  # a Go test's name is a Go identifier; /sub is its subtest
+            names.add(m.group(1))
+        elif m := re.match(r"\s*Failed (.+?) \[", line):
+            names.add(m.group(1))
+    return names
+
+
 SHELL_READS = set("$`\\%!\"'")  # inside "..." bash expands $ ` \ (and ! interactively); cmd.exe expands %
 
 
@@ -73,7 +90,7 @@ def rerun_safe(cmd, rerun, out):
             return False
         names = words[3].removeprefix("^(").removesuffix(")$").split("|")
         return (" ".join(words[:2] + words[4:]) == cmd and '"' + words[3] + '"' in rerun
-                and all(re.fullmatch(r"\w+", n) and n in out for n in names))
+                and all(re.fullmatch(r"\w+", n) and n in printed(out) for n in names))
     if not rerun.startswith(cmd):
         return False
     try:
@@ -88,6 +105,6 @@ def rerun_safe(cmd, rerun, out):
             names = [x.split("=", 1)[1] for x in w.split("|")]
         else:
             names = [w]
-        if any(n not in out for n in names):
+        if any(n not in printed(out) for n in names):
             return False
     return not (SHELL_READS & set(raw.replace('"', "")))

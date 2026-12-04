@@ -48,3 +48,41 @@ def test_the_fuzzer_oracles_catch_what_they_should(tmp_path):
     assert not rerun_safe("pytest", 'pytest "t.py::test_never_ran"', out)
     assert rerun_safe("pytest", 'pytest "t.py::test_ok"', "FAILED t.py::test_ok - boom")
     assert rerun_safe("go test ./...", 'go test -run "^(TestA|TestB)$" ./...', "--- FAIL: TestA\n--- FAIL: TestB")
+
+
+def test_an_id_with_spaces_is_read_whole_and_refused(tmp_path):
+    """pytest prints test_x[1 2] with its space; the id used to be cut at the space into test_x[1."""
+    out = "FAILED tests/t.py::test_x[1 2] - boom\nFAILED tests/t.py::test_ok\n"
+    assert recent.FAILED_ID.findall(out) == ["tests/t.py::test_x[1 2]", "tests/t.py::test_ok"]
+    assert recent.only_these("python -m pytest -q", out, tmp_path) == ""
+
+
+def test_setting_tests_aside_never_builds_a_deselect_the_shell_would_read(tmp_path, monkeypatch):
+    """The set-aside step (tests that fail with nothing taken out get --deselect) used the same ids, and its command
+    also goes into FREE_REPORT.md's rerun recipe. An id like test_x[$(id)] now means no set-aside at all."""
+    import bite
+    ini = tmp_path / "b.ini"
+    ini.write_text(f"[bite]\nproject_folder = {tmp_path}\ntest_command = python -m pytest -q\n", encoding="utf-8")
+    cfg = bite.Config(ini)
+    ran = []
+    monkeypatch.setattr(recent.repo, "git", lambda *a, **k: "")
+    monkeypatch.setattr(recent, "pass_today", lambda *a, **k: True)
+    monkeypatch.setattr(recent, "run_tests", lambda sub, *a, **k: ran.append(sub.test_cmd) or {"ok": True, "out": "3 passed"})
+    monkeypatch.setattr(recent, "doing", lambda *a, **k: None)
+    now = {"out": "FAILED tests/t.py::test_x[$(id)] - boom\n1 failed, 3 passed\n"}
+    assert recent.set_aside(tmp_path, {"sha": "abc", "test_code": []}, cfg, tmp_path, now) is None
+    assert not ran
+    now = {"out": "FAILED tests/t.py::test_x[1] - boom\n1 failed, 3 passed\n"}
+    assert recent.set_aside(tmp_path, {"sha": "abc", "test_code": []}, cfg, tmp_path, now) is not None
+    assert ran == ['python -m pytest -q --deselect "tests/t.py::test_x[1]"']
+
+
+def test_the_rerun_oracle_wants_whole_names():
+    """The oracle compares whole reported names: a selector cut short at a space isn't one the tests printed."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fuzz_oracle import rerun_safe
+    out = "FAILED tests/t.py::test_x[1 2] - boom\n"
+    assert not rerun_safe("pytest", 'pytest "tests/t.py::test_x[1"', out)
+    assert rerun_safe("pytest", 'pytest "tests/t.py::test_ok"', "FAILED tests/t.py::test_ok - boom")
+    assert rerun_safe("cargo test", "cargo test -- --exact tests::rounds", "test tests::rounds ... FAILED")
+    assert rerun_safe("dotnet test", 'dotnet test --filter "FullyQualifiedName=Shop.A"', "  Failed Shop.A [1 ms]")

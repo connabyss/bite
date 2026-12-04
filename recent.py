@@ -1372,6 +1372,8 @@ def set_aside(root: Path, c: dict, fcfg, folder: Path, now: dict):
     ids = list(dict.fromkeys(FAILED_ID.findall(now["out"])))
     if not ids or len(ids) > MAX_ASIDE or not re.search(r"\b\d+ passed\b", now["out"]):
         return None
+    if not all(re.fullmatch(SAFE_ID, i) for i in ids):
+        return None  # an id the shell would read ($(id), a quote, a space) never goes into a --deselect
     own = {t.replace("\\", "/") for t in c.get("test_code", [])}
     if any(i.split("::")[0] in own for i in ids):
         return None  # the commit's own test: deselecting it would hide the very thing Bite checks
@@ -1799,7 +1801,9 @@ def judge(cfg, c: dict, diff: str, test: str, fail: str) -> dict:
     return last_json(text)
 
 
-FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)", re.M)  # pytest's summary: FAILED tests/t.py::test_x - ...
+# pytest's summary: FAILED tests/t.py::test_x - message. The id runs to " - " or the end of the line, so an id with a
+# space in it (test_x[1 2]) is read whole, and then refused by SAFE_ID, instead of cut short at the space.
+FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::.+?)(?: - .*)?\s*$", re.M)
 # A failed test id Bite may put back on a command line, inside double quotes. A parametrized id can hold anything its
 # test printed ($(id), `id`, %PATH%, a quote): those would run or break in bash and cmd, so the whole suite reruns.
 SAFE_ID = r"[\w./:\[\]\-,=+@#~()]+"

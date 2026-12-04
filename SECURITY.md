@@ -29,15 +29,17 @@ What Bite promises about security, its threat model and why we think it holds:
 
 Every release on PyPI is signed when it's published: PyPI's Trusted Publishing has this repo's `publish.yml`
 make a Sigstore attestation for each file, so there is no private signing key to steal. PyPI shows it under
-"Provenance" on each file's page. To check a file yourself:
+"Provenance" on each file's page. To check a file you downloaded:
 
 ```
 python -m pip install pypi-attestations
-python -m pypi_attestations verify pypi --repository https://github.com/connabyss/bite pypi:bite_check-1.0.11-py3-none-any.whl
+python -m pypi_attestations verify pypi --repository https://github.com/connabyss/bite bite_check-1.0.11-py3-none-any.whl
 ```
 
-Use the file name of the version you have. It passes only if the file was built and published by this repo's
-workflow.
+Pass the path of your own file (here, a wheel in the current folder): a file changed after it was published
+fails. Writing `pypi:bite_check-1.0.11-py3-none-any.whl` instead checks the copy on PyPI without a download. What
+a pass proves: the file is the one published to PyPI by a GitHub Actions run in connabyss/bite. It doesn't prove
+which workflow in the repo built it, or that the code in it is free of bugs.
 
 ## Which versions get fixes
 

@@ -6,8 +6,9 @@ What you can and can't expect from Bite in terms of security, and why we think t
 
 ## What you can expect
 
-1. **Bite never changes your project.** Every check runs on a fresh copy made with `git archive`. Your working
-   tree, branches and git history are only read.
+1. **Bite never changes your project's files.** Every check runs on a fresh copy made with `git archive`. Your
+   code, branches and git history are only read. Bite adds one folder of its own, `bite_proof/` (its report, with
+   a `.gitignore` so it stays out of your commits). The paid step's worker only edits its copy.
 2. **Your API key stays yours.** Bite reads it from `ANTHROPIC_API_KEY` or `key.txt` and sends it only to
    Anthropic, through the Agent SDK, for the paid step. It is removed from the environment of every test run
    (`bite.run_cmd` drops every `ANTHROPIC_*` and `CLAUDE_*` variable), and the worker may not read `key.txt` or
