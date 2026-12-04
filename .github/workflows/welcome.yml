@@ -5,7 +5,8 @@ name: welcome
 #
 # Pull requests are handled by a check every hour instead of pull_request_target. GitHub blocks
 # pull_request_target on public repos by default from December 2, 2026, and an hourly check needs no
-# exception to that safety rule. Each comment carries a hidden marker, so nobody is greeted or thanked twice.
+# exception to that safety rule. Each comment carries a hidden marker, so nobody is greeted or thanked twice, and a
+# merged PR the maintainer already thanked by hand after the merge gets no second thank-you.
 on:
   issues:
     types: [opened]
@@ -83,6 +84,10 @@ jobs:
             if [ "$merged" != "-" ]; then
               # the old pull_request_target version (before 2026-12-02) posted these without a marker
               if grep -qF -e "$thanks_mark" -e "Merged! Thank you, @" <<<"$said"; then continue; fi
+              # the maintainer already thanked them by hand after the merge: one thank-you per merge, never two
+              thanked=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
+                --jq ".[] | select(.user.login == \"$OWNER_LOGIN\" and .created_at >= \"$merged\") | .id")
+              if [ -n "$thanked" ]; then echo "#$number: already thanked by @$OWNER_LOGIN"; continue; fi
               body="Merged! Thank you, @$author 🙌 This goes out in the next Bite release, and you'll be thanked by name in its notes.
 
           Up for another one? Here are the [good first issues]($EASY).
