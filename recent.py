@@ -1799,7 +1799,10 @@ def judge(cfg, c: dict, diff: str, test: str, fail: str) -> dict:
     return last_json(text)
 
 
-FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::[^\s\"]+)", re.M)  # pytest's summary: FAILED tests/t.py::test_x - ...
+FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)", re.M)  # pytest's summary: FAILED tests/t.py::test_x - ...
+# A failed test id Bite may put back on a command line, inside double quotes. A parametrized id can hold anything its
+# test printed ($(id), `id`, %PATH%, a quote): those would run or break in bash and cmd, so the whole suite reruns.
+SAFE_ID = r"[\w./:\[\]\-,=+@#~()]+"
 GO_FAILED = re.compile(r"^\s*--- FAIL: ([A-Za-z_]\w*)", re.M)  # go test: --- FAIL: TestTotal (0.00s), subtests TestX/case
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$", re.M)  # cargo test: test tests::rounds ... FAILED
 DOTNET_FAILED = re.compile(r"^\s*Failed (\S+) \[", re.M)  # dotnet test: "  Failed Shop.Tests.Rounds [12 ms]"
@@ -1815,7 +1818,7 @@ def only_these(cmd: str, out: str, folder: Path) -> str:
         found = list(dict.fromkeys(pattern.findall(out)))
         return found if found and len(found) <= 40 and all(re.fullmatch(ok, n) for n in found) else []
     if "pytest" in cmd:
-        ids = names(FAILED_ID, r"\S+")
+        ids = names(FAILED_ID, SAFE_ID)
         return pytest_one_file(cmd, " ".join(f'"{i}"' for i in ids), folder) if ids else ""
     if ONE_COMMAND.search(cmd):
         return ""
