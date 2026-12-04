@@ -313,6 +313,27 @@ def test_a_labeled_pr_is_checked_again_only_when_its_code_changes(engine, monkey
     assert checked == ["aaa", "bbb"]
 
 
+def test_a_push_between_queueing_and_checking_stores_the_checked_head(engine, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["head"]["sha"]) or "b", "ok"))
+    labeled = {"number": 9, "updated_at": "u1", "pull_request": {}, "user": {"login": t.OWNER}, "body": ""}
+
+    class PushMidPass(HeadGH):
+        reads = 0
+
+        def get(self, path):
+            if "/pulls/" in path:
+                self.reads += 1
+                self.head = "aaa" if self.reads == 1 else "bbb"  # the label scan sees A, the check sees B
+            return super().get(path)
+    gh = PushMidPass(labeled=[labeled], issues={9: {"title": "t", "number": 9, "pull_request": {}}})
+    c = Clerk(gh)
+    t.run(c, REPO)
+    assert checked == ["bbb"] and c.state["teammate"]["done"]["l9"] == "bbb"
+    t.run(c, REPO)
+    assert checked == ["bbb"] and c.state["teammate"]["posted"] == 1
+
+
 def test_one_pr_asked_three_ways_is_checked_once(engine, monkeypatch):
     checked = []
     monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["number"]) or "b", "ok"))

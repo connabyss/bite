@@ -249,17 +249,24 @@ def run(clerk, repo):
         return clerk.gh.call("GET", path, accept="application/vnd.github.raw" if raw else
                              "application/vnd.github+json")
 
-    checked = set()  # PRs already checked this pass: a label, an outside PR and a /pf can all point at one PR
+    checked = {}  # PR number -> head SHA checked this pass: a label, an outside PR and a /pf can all point at one PR
+
+    def mark(key, value, sha):  # label and outside-PR asks remember the head that was really checked
+        done[key] = sha if sha and key[0] in "lp" else value
+
     for key, value, number, question, who in asks:
         if (HERE / "TEAMMATE_OFF").exists() or st["posted"] >= MAX_PER_DAY:
             return
         it = clerk.gh.get(f"/repos/{repo}/issues/{number}")
         if "pull_request" in it and number in checked:
-            done[key] = value
+            mark(key, value, checked[number])
             continue
+        sha = None
         try:
             if "pull_request" in it:
-                body, why = check_pr(clone, url, gh_get, clerk.gh.get(f"/repos/{repo}/pulls/{number}"))
+                pr = clerk.gh.get(f"/repos/{repo}/pulls/{number}")
+                sha = pr["head"]["sha"]
+                body, why = check_pr(clone, url, gh_get, pr)
             else:
                 body, why = answer_question(clone, url, it["title"], question, who, invited=True)
         except EngineTrouble as e:  # this PC's problem, not the program's: stop, nothing marked done, try next pass
@@ -269,8 +276,8 @@ def run(clerk, repo):
             clerk.log(f"{repo}#{number}: PF teammate skipped ({e})")
             continue
         if body is None:
-            done[key] = value
-            checked.add(number)
+            mark(key, value, sha)
+            checked[number] = sha
             clerk.log(f"{repo}#{number}: PF teammate stayed quiet ({why})")
             continue
         try:
@@ -278,8 +285,8 @@ def run(clerk, repo):
         except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
             clerk.log(f"{repo}#{number}: PF teammate couldn't post ({e})")
             continue
-        done[key] = value
-        checked.add(number)
+        mark(key, value, sha)
+        checked[number] = sha
         st["posted"] += 1
         clerk.log(f"{repo}#{number}: PF teammate commented")
 
