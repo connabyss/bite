@@ -82,8 +82,8 @@ or the `pf-bot` label on an issue or pull request. Code: [pf_teammate.py](pf_tea
   broken one is shown only if the fix runs. Pull requests that change `forever.js` or `cli.js` are skipped.
 - One comment per issue or pull request, edited in place. At most 3 a day. It never approves or merges.
 
-Turn it on with `"teammate": true` under `jobs`; stop it at once with a file named `TEAMMATE_OFF` next to
-night_clerk.py. Try it without posting: `python pf_teammate.py pr 100` or `python pf_teammate.py issue 36 "how do I show 1/13?"`.
+Turn it on with `"teammate": true` under `jobs`; a file named `TEAMMATE_OFF` next to
+night_clerk.py stops it before the next item (one already running finishes). Try it without posting: `python pf_teammate.py pr 100` or `python pf_teammate.py issue 36 "how do I show 1/13?"`.
 
 Stale claims are not Night Clerk's job: `.github/workflows/stale-claims.yml` in each repo nudges a claim after
 7 days with no pull request and frees it after 10, with fixed text and no AI. Set the repository variable
