@@ -9,3 +9,10 @@ bot/night_clerk.json
 bot/*.pem
 bot/night_clerk_state.json
 bot/night_clerk.log
+
+# libFuzzer output from tests/fuzz_atheris.py
+crash-*
+slow-unit-*
+timeout-*
+oom-*
+leak-*

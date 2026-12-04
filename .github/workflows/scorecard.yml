@@ -16,9 +16,9 @@ on:
 
 permissions: {}
 
-concurrency:  # a burst of merges runs it once, on the newest main
+concurrency:  # a burst of merges queues up to one more run on the newest main; a running one finishes (both uploads)
   group: scorecard-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   analysis:
