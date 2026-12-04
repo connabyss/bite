@@ -53,7 +53,7 @@ def test_the_fuzzer_oracles_catch_what_they_should(tmp_path):
 def test_an_id_with_spaces_is_read_whole_and_refused(tmp_path):
     """pytest prints test_x[1 2] with its space; the id used to be cut at the space into test_x[1."""
     out = "FAILED tests/t.py::test_x[1 2] - boom\nFAILED tests/t.py::test_ok\n"
-    assert recent.FAILED_ID.findall(out) == ["tests/t.py::test_x[1 2]", "tests/t.py::test_ok"]
+    assert recent.failed_ids(out) == ["tests/t.py::test_x[1 2]", "tests/t.py::test_ok"]
     assert recent.only_these("python -m pytest -q", out, tmp_path) == ""
 
 
@@ -86,3 +86,22 @@ def test_the_rerun_oracle_wants_whole_names():
     assert rerun_safe("pytest", 'pytest "tests/t.py::test_ok"', "FAILED tests/t.py::test_ok - boom")
     assert rerun_safe("cargo test", "cargo test -- --exact tests::rounds", "test tests::rounds ... FAILED")
     assert rerun_safe("dotnet test", 'dotnet test --filter "FullyQualifiedName=Shop.A"', "  Failed Shop.A [1 ms]")
+
+
+def test_an_id_cut_short_at_an_inner_dash_is_refused(tmp_path):
+    """test_x[a - b] is read up to the first " - " as test_x[a: its bracket never closes, so it can't be the id."""
+    out = "FAILED tests/t.py::test_x[a - b] - boom\nFAILED tests/t.py::test_ok - boom\n"
+    assert recent.only_these("python -m pytest -q", out, tmp_path) == ""
+    out = "FAILED tests/t.py::test_x[a-b] - boom\nFAILED tests/t.py::test_y[a[1]] - boom\n"
+    assert recent.only_these("python -m pytest -q", out, tmp_path).endswith(
+        '"tests/t.py::test_x[a-b]" "tests/t.py::test_y[a[1]]"')
+
+
+def test_a_huge_summary_line_is_read_in_one_pass():
+    """Test output is the project's, and Bite reads it after the run, past the test timeout. A long line of spaces
+    used to make the summary pattern backtrack; now it's one linear scan."""
+    import time
+    out = "FAILED tests/t.py::test_x" + " " * 200_000 + "x\n" + "FAILED " + "a" * 200_000 + "\n"
+    start = time.perf_counter()
+    assert recent.failed_ids(out) == ["tests/t.py::test_x" + " " * 200_000 + "x"]
+    assert time.perf_counter() - start < 2

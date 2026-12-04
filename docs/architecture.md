@@ -6,9 +6,10 @@ security side of the same design is in [security-design.md](security-design.md).
 
 ## The big picture
 
-Bite is plain Python (3.10+) with no runtime dependencies. It never edits your project's files or git
-history: tests run on throwaway copies. The one thing it writes in your project folder is its own output folder,
-`bite_proof/`, which comes with a `.gitignore` so it stays out of your commits.
+Bite is plain Python (3.10+) with no runtime dependencies. Its own steps never edit your project's code or git
+history: tests run on throwaway copies. It writes its output in your project's `bite_proof/` folder, and a
+JavaScript project's `node_modules/` is linked into each copy rather than copied. The tests themselves are your
+project's code and run with your user's rights. Details: [security-design.md](security-design.md).
 
 ```
            you, a coding AI, or the GitHub Action
