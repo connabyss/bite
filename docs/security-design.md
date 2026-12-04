@@ -11,8 +11,9 @@ What you can and can't expect from Bite in terms of security, and why we think t
    copy. Two exceptions, said plainly:
    - **`bite_proof/`** is Bite's own output folder in your project. Bite reuses it, overwrites its report files
      there (`report.html`, `FREE_REPORT.md`, `COMMENT.md`, `results.json` and others), and replaces
-     `bite_proof/missing_tests/` on each run. It writes a `.gitignore` there when there isn't one. Keep your own
-     files somewhere else.
+     `bite_proof/missing_tests/` on each run that gets as far as saving results. It writes a `.gitignore` there
+     when there isn't one; that keeps new files out of git, but a file git already tracks stays tracked. Keep your
+     own files somewhere else.
    - **`node_modules/`** in a JavaScript project is linked into each copy, not copied, so Node finds your
      packages. A test that writes into `node_modules` (a cache, say) writes into your real one.
 2. **Your API key stays yours.** Bite reads it from `ANTHROPIC_API_KEY` or `key.txt` and sends it only to
