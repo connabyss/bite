@@ -60,4 +60,16 @@ jobs:
       - if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         run: ruff check .
       # 4 at a time (pytest-xdist): about 4x faster, most of all on Windows, where each test starts slower (#16).
-      - run: python -m pytest -v -n auto --dist worksteal --durations=20 --part ${{ matrix.part }}/${{ matrix.os == 'ubuntu-latest' && 1 || 2 }}
+      - if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python == '3.13') }}
+        run: python -m pytest -v -n auto --dist worksteal --durations=20 --part ${{ matrix.part }}/${{ matrix.os == 'ubuntu-latest' && 1 || 2 }}
+      # One job also measures how much of Bite's code the tests run (statement coverage, counting the Bite runs the
+      # tests start in subprocesses), prints it, and fails under 80% (OpenSSF Best Practices Silver asks for 80%).
+      - if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        env:
+          COVERAGE_ROOT: ${{ github.workspace }}
+        run: |
+          python -m coverage run -m pytest -v -n auto --dist worksteal --durations=20
+          python -m coverage combine -q
+          python -m coverage report --skip-covered
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+

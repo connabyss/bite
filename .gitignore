@@ -16,3 +16,5 @@ slow-unit-*
 timeout-*
 oom-*
 leak-*
+.coverage
+.coverage.*

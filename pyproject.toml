@@ -48,3 +48,15 @@ extend-exclude = ["bite_check.egg-info"]
 [tool.ruff.lint]
 # Real mistakes only (unused names, undefined names, syntax that breaks on Python 3.10), not style.
 select = ["F", "E9"]
+
+[tool.coverage.run]
+# CI's coverage job (tests.yml) counts the Bite runs the tests start in subprocesses too: most tests run recent.py
+# on a practice repo. Set COVERAGE_ROOT to this folder's full path: those runs start in other folders.
+patch = ["subprocess"]
+parallel = true
+source = ["${COVERAGE_ROOT-.}"]
+data_file = "${COVERAGE_ROOT-.}/.coverage"
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+fail_under = 80
