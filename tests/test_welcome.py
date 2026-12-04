@@ -44,6 +44,12 @@ def test_pull_request_checks_never_overlap_and_read_every_page():
     assert pr_job.count("gh api --paginate") == 2  # the PR list and each PR's comments
 
 
+def test_an_owner_comment_after_the_merge_counts_as_the_thank_you():
+    pr_job = FLOW.split("  pull-requests:\n", 1)[1]
+    assert '.user.login == \\"$OWNER_LOGIN\\" and .created_at >= \\"$merged\\"' in pr_job
+    assert 'grep -qF "$owner_mark" <<<"$said"' in pr_job
+
+
 FAKE_GH = r'''#!/usr/bin/env bash
 args="$*"
 case "$args" in
@@ -52,6 +58,7 @@ case "$args" in
   *"issues/9/comments?per_page"*) echo '<!-- welcome:merged -->' ;;
   *"issues/13/comments?per_page"*) echo "Hi @hal, thanks for your first pull request to Bite! 🎉" ;;
   *"issues/14/comments?per_page"*) echo "Merged! Thank you, @ivy 🙌" ;;
+  *"issues/15/comments?per_page"*) echo '<!-- welcome:owner-thanked -->' ;;
   *"comments?per_page"*) echo "" ;;
   *"author:gina is:pull-request created:<"*) echo 1 ;;
   *"search/issues"*) echo 0 ;;
@@ -76,7 +83,8 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              + "11\terin\tUser\tclosed\t-" + t             # closed without merging: nothing
              + "12\tgina\tUser\topen\t-" + t               # opened a PR here before this one: nothing
              + "13\thal\tUser\topen\t-" + t                # greeted by the old workflow (no marker): nothing
-             + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # thanked by the old workflow: nothing
+             + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # thanked by the old workflow: nothing
+             + "15\tjo\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # the owner thanked them by hand: nothing
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
                OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))

@@ -71,6 +71,7 @@ jobs:
           set -euo pipefail
           hi_mark="<!-- welcome:first-pr -->"
           thanks_mark="<!-- welcome:merged -->"
+          owner_mark="<!-- welcome:owner-thanked -->"  # never posted: only marks an owner comment in $said
           since=$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-2d +%Y-%m-%dT%H:%M:%SZ)  # GNU date, else BSD/macOS
           # collect every recent PR first (all pages), so our own comments can't reorder the list mid-read
           recent=$(gh api --paginate "repos/$REPO/pulls?state=all&sort=updated&direction=desc&per_page=100" \
@@ -78,16 +79,16 @@ jobs:
           while IFS=$'\t' read -r number author type state merged created; do
             if [ -z "$number" ]; then continue; fi
             if [ "$author" = "$OWNER_LOGIN" ] || [ "$type" = "Bot" ]; then continue; fi
+            # the bot's own comments, plus a marker line if the owner commented after the merge (a hand-written thanks)
             said=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
-              --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+              --jq ".[] | if .user.login == \"github-actions[bot]\" then .body
+                    elif .user.login == \"$OWNER_LOGIN\" and .created_at >= \"$merged\" then \"$owner_mark\" else empty end")
             body=""
             if [ "$merged" != "-" ]; then
               # the old pull_request_target version (before 2026-12-02) posted these without a marker
               if grep -qF -e "$thanks_mark" -e "Merged! Thank you, @" <<<"$said"; then continue; fi
               # the maintainer already thanked them by hand after the merge: one thank-you per merge, never two
-              thanked=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
-                --jq ".[] | select(.user.login == \"$OWNER_LOGIN\" and .created_at >= \"$merged\") | .id")
-              if [ -n "$thanked" ]; then echo "#$number: already thanked by @$OWNER_LOGIN"; continue; fi
+              if grep -qF "$owner_mark" <<<"$said"; then echo "#$number: already thanked by @$OWNER_LOGIN"; continue; fi
               body="Merged! Thank you, @$author 🙌 This goes out in the next Bite release, and you'll be thanked by name in its notes.
 
           Up for another one? Here are the [good first issues]($EASY).
