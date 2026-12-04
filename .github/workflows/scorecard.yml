@@ -2,15 +2,23 @@ name: scorecard
 
 # OpenSSF Scorecard grades this repo's safety habits (pinned actions, code review, branch protection, CodeQL and
 # more) from 0 to 10. Pros often look at it before they trust a stranger's tool. Runs every Saturday, so the Sunday
-# findability report (connabyss/connabyss) shows a fresh score. Results go to the Security tab and to
-# scorecard.dev, which feeds the README badge. It only reads the repo: no code from anyone else runs here.
+# findability report (connabyss/connabyss) shows a fresh score. It also re-checks itself: every merge into main and
+# every branch protection change runs it again, so a fix closes its alert minutes after it lands, not next Saturday.
+# Results go to the Security tab and to scorecard.dev, which feeds the README badge. It only reads the repo: no
+# code from anyone else runs here.
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "23 9 * * 6"  # Saturdays 09:23 UTC
   branch_protection_rule:
   workflow_dispatch:
 
 permissions: {}
+
+concurrency:  # a burst of merges runs it once, on the newest main
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analysis:
