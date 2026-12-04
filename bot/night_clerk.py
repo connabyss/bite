@@ -776,6 +776,10 @@ class Clerk:
 
 
     # the PF teammate (pf_teammate.py): speaks only when invited (/pf or the pf-bot label)
+    def teammate_answers(self):
+        """True while the PF teammate would answer a /pf: its job is on and its off switch is absent."""
+        return bool(self.cfg["jobs"].get("teammate")) and not (pf_teammate.HERE / "TEAMMATE_OFF").exists()
+
     def teammate_all(self, repo):
         pf_teammate.run(self, repo)
 
@@ -807,7 +811,7 @@ class Clerk:
         answer = self.brain.local(system, user, starter_shelf.IDEA_SCHEMA)
         try:
             title, body, labels = starter_shelf.verify(repo, answer, clone, titles,
-                                                       teammate=bool(self.cfg["jobs"].get("teammate")))
+                                                       teammate=self.teammate_answers())
         except (ValueError, subprocess.SubprocessError, SyntaxError) as e:
             self.log(f"{repo}: starter idea thrown away ({e}): {json.dumps(answer)[:300]}")
             return

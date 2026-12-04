@@ -290,15 +290,48 @@ def test_an_answer_github_refused_is_tried_again_next_pass(engine):
     assert [p[0] for p in c.posts] == [7]
 
 
-def test_the_bots_own_comment_does_not_queue_a_labeled_pr_again(engine, monkeypatch):
-    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: ("body", "ok"))
-    labeled = {"number": 9, "updated_at": "u1", "pull_request": {}, "user": {"login": "someone"}, "body": ""}
-    issue = {"title": "t", "number": 9, "pull_request": {}, "updated_at": "u2"}  # what GitHub says after the post
-    c = Clerk(GH(labeled=[labeled], issues={9: issue}))
+class HeadGH(GH):
+    head = "aaa"
+
+    def get(self, path):
+        got = super().get(path)
+        return {**got, "head": {"sha": self.head}} if "/pulls/" in path else got
+
+
+def test_a_labeled_pr_is_checked_again_only_when_its_code_changes(engine, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["head"]["sha"]) or "b", "ok"))
+    labeled = {"number": 9, "updated_at": "u1", "pull_request": {}, "user": {"login": t.OWNER}, "body": ""}
+    gh = HeadGH(labeled=[labeled], issues={9: {"title": "t", "number": 9, "pull_request": {}}})
+    c = Clerk(gh)
     t.run(c, REPO)
     labeled["updated_at"] = "u2"  # the bot's own comment moved it
     t.run(c, REPO)
-    assert [p[0] for p in c.posts] == [9] and c.state["teammate"]["posted"] == 1
-    labeled["updated_at"] = issue["updated_at"] = "u3"  # someone else pushed or commented
+    assert checked == ["aaa"]
+    gh.head = "bbb"  # a new push
     t.run(c, REPO)
-    assert [p[0] for p in c.posts] == [9, 9]
+    assert checked == ["aaa", "bbb"]
+
+
+def test_one_pr_asked_three_ways_is_checked_once(engine, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["number"]) or "b", "ok"))
+    labeled = {"number": 1, "updated_at": "u", "pull_request": {}, "user": {"login": "contributor"}, "body": ""}
+    gh = GH([comment(5, "/pf does this run?", number=1)], labeled=[labeled], pulls=[pull(1, "contributor")],
+            issues={1: {"title": "t", "number": 1, "pull_request": {}}})
+    c = Clerk(gh)
+    t.run(c, REPO)
+    assert checked == [1] and len(c.posts) == 1 and c.state["teammate"]["posted"] == 1
+    assert {"c5", "l1", "p1"} <= set(c.state["teammate"]["done"])
+
+
+def test_comments_are_read_newest_first(engine):
+    seen = []
+
+    class Spy(GH):
+        def pages(self, path, limit=10):
+            seen.append(path)
+            return super().pages(path, limit)
+    t.run(Clerk(Spy()), REPO)
+    asked = next(p for p in seen if "/issues/comments" in p)
+    assert "sort=updated" in asked and "direction=desc" in asked

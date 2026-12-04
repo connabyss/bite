@@ -731,3 +731,12 @@ def test_a_bot_re_editing_its_summary_does_not_wake_the_referee_again():
     c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}), jobs=REF)
     c.run()
     assert gh.writes == []
+
+
+def test_the_shelf_offers_pf_only_while_the_teammate_would_answer(monkeypatch, tmp_path):
+    monkeypatch.setattr(nc.pf_teammate, "HERE", tmp_path)
+    c = clerk(FakeGitHub(), jobs={"teammate": True})
+    assert c.teammate_answers()
+    (tmp_path / "TEAMMATE_OFF").write_text("", encoding="utf-8")
+    assert not c.teammate_answers()
+    assert not clerk(FakeGitHub(), jobs={}).teammate_answers()

@@ -228,7 +228,9 @@ def run(clerk, repo):
         if yes and f"c{c['id']}" not in done and user.get("type") != "Bot" and user.get("login") != me:
             asks.append((f"c{c['id']}", "done", int(c["issue_url"].rsplit("/", 1)[1]), question, user.get("login")))
     for it in clerk.gh.pages(f"/repos/{repo}/issues?state=open&labels={LABEL}&since={st['since']}", limit=1):
-        stamp = it["updated_at"] if "pull_request" in it else "asked"
+        # a labeled PR is checked again only when its code changes (a new head), so the bot's own comment, which
+        # moves updated_at, never queues it again
+        stamp = clerk.gh.get(f"/repos/{repo}/pulls/{it['number']}")["head"]["sha"] if "pull_request" in it else "asked"
         if done.get(f"l{it['number']}") != stamp:
             asks.append((f"l{it['number']}", stamp, it["number"], it.get("body") or "", it["user"]["login"]))
     # outside pull requests that change example programs get the check without an invite: it's the strongest skill,
@@ -247,10 +249,14 @@ def run(clerk, repo):
         return clerk.gh.call("GET", path, accept="application/vnd.github.raw" if raw else
                              "application/vnd.github+json")
 
+    checked = set()  # PRs already checked this pass: a label, an outside PR and a /pf can all point at one PR
     for key, value, number, question, who in asks:
         if (HERE / "TEAMMATE_OFF").exists() or st["posted"] >= MAX_PER_DAY:
             return
         it = clerk.gh.get(f"/repos/{repo}/issues/{number}")
+        if "pull_request" in it and number in checked:
+            done[key] = value
+            continue
         try:
             if "pull_request" in it:
                 body, why = check_pr(clone, url, gh_get, clerk.gh.get(f"/repos/{repo}/pulls/{number}"))
@@ -264,6 +270,7 @@ def run(clerk, repo):
             continue
         if body is None:
             done[key] = value
+            checked.add(number)
             clerk.log(f"{repo}#{number}: PF teammate stayed quiet ({why})")
             continue
         try:
@@ -271,11 +278,8 @@ def run(clerk, repo):
         except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
             clerk.log(f"{repo}#{number}: PF teammate couldn't post ({e})")
             continue
-        if key.startswith("l") and value != "asked":
-            # a labeled PR is keyed on updated_at, and the bot's own comment just moved it: store the new stamp,
-            # so only someone else's activity queues it again
-            value = clerk.gh.get(f"/repos/{repo}/issues/{number}").get("updated_at", value)
         done[key] = value
+        checked.add(number)
         st["posted"] += 1
         clerk.log(f"{repo}#{number}: PF teammate commented")
 
