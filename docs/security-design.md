@@ -33,9 +33,13 @@ What you can and can't expect from Bite in terms of security, and why we think t
 
 - **Bite runs your project's tests, so it runs your project's code**, with your user's rights. That is the
   point of a test run, and Bite can't make untrusted code safe. Checking a project you don't trust? Set
-  `contain_command` (AGENTS.md) so every test and worker command runs in a Docker box with no network.
+  `contain_command` (AGENTS.md) so every test and worker command runs in a Docker box with no network (see the
+  next two points).
 - **The command filter is a guard rail, not a sandbox.** It is tested and fuzzed hard, but a box
   (`contain_command`) is the real wall. Use one for untrusted projects.
+- **Bite doesn't check your box.** `contain_command` is a template you write: Bite fills in the project folder and
+  the command and runs it. It doesn't check that it really starts Docker, turns the network off (`--network none`)
+  or mounts only the copy. Write it with those, and try it once by hand before you trust it.
 - **A result is not a security review** of your code. Bite tests what a commit claimed, nothing more.
 
 ## Threat model
