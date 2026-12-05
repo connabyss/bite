@@ -78,3 +78,25 @@ def test_a_folder_setting_no_system_can_open_is_a_config_error_not_a_traceback(t
         repo.load_cfg(tmp_path)
     except repo.ConfigError as e:
         assert "can't be opened" in str(e)
+
+
+def test_the_crash_hunt_ignores_a_bite_config_set_outside(monkeypatch):
+    # The harness needs Atheris, which only the fuzz job installs: a stand-in lets pytest import it.
+    import contextlib
+    import importlib
+    import types
+    stub = types.ModuleType("atheris")
+    stub.instrument_imports = contextlib.nullcontext
+    monkeypatch.setitem(sys.modules, "atheris", stub)
+    monkeypatch.setenv("BITE_CONFIG", str(KIT / "no-such.ini"))
+    monkeypatch.syspath_prepend(str(KIT / "tests"))
+    monkeypatch.delitem(sys.modules, "fuzz_parsers", raising=False)
+    saved = dict(bite_mcp.TOOLS)
+    try:
+        importlib.import_module("fuzz_parsers")
+        import os
+        assert "BITE_CONFIG" not in os.environ  # its config target reads its own .bite.ini
+    finally:
+        bite_mcp.TOOLS.clear()
+        bite_mcp.TOOLS.update(saved)  # the harness stubs the tools out; put the real ones back
+        sys.modules.pop("fuzz_parsers", None)
