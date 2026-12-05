@@ -164,6 +164,9 @@ def load_cfg(root: Path):
                "a line isn't in the form name = value" if isinstance(e, configparser.ParsingError) else
                type(e).__name__)
         raise ConfigError(f"Bite can't read {ini.name}: {why}. Fix that line and run Bite again.") from None
+    except OSError as e:  # a folder setting no system can look at (a name too long, a character it refuses)
+        raise ConfigError(f"Bite can't read {ini.name}: a folder in it can't be opened ({e.strerror or type(e).__name__}). "
+                          "Fix that path, or take that line out to use the default.") from None
     except ValueError as e:  # a number setting that isn't a number
         raise ConfigError(f"Bite can't read {ini.name}: a setting that needs a number has {str(e).split(': ', 1)[-1]}. "
                           "Fix it, or take that line out to use the default.") from None

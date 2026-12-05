@@ -148,6 +148,8 @@ def answer(msg: dict):
     if "id" not in msg:
         return None  # notifications (initialized, cancelled) need no reply
     params = msg.get("params") or {}
+    if not isinstance(params, dict):  # a list, a string or a number from a broken client: say so, stay up
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Invalid params: expected an object"}}
     if method == "initialize":
         from recent import _installed_version
         result = {"protocolVersion": params.get("protocolVersion") or PROTOCOL,
@@ -160,12 +162,16 @@ def answer(msg: dict):
     elif method == "tools/list":
         result = {"tools": [TOOL, ASK]}
     elif method == "tools/call":
-        run = TOOLS.get(params.get("name"))
+        name, args = params.get("name"), params.get("arguments") or {}
+        run = TOOLS.get(name) if isinstance(name, str) else None
+        if run is not None and not isinstance(args, dict):
+            return {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}}
         if run is None:
             return {"jsonrpc": "2.0", "id": mid,
                     "error": {"code": -32602, "message": f"Unknown tool: {params.get('name')}"}}
         try:
-            text, err = run(params.get("arguments") or {})
+            text, err = run(args)
         except Exception as e:  # a broken check is reported to the AI, never a dead server
             text, err = f"Bite's check stopped with an error: {type(e).__name__}: {e}", True
         result = {"content": [{"type": "text", "text": text}], "isError": err}
@@ -185,7 +191,11 @@ def serve(inp, out) -> int:
         except ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
-            reply = answer(msg)
+            try:
+                reply = answer(msg)
+            except Exception as e:  # one odd message must never take the server down for the rest of the session
+                reply = {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
+                         "error": {"code": -32603, "message": f"Internal error: {type(e).__name__}"}}
         if reply is not None:
             out.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
             out.flush()

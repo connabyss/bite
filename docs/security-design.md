@@ -90,5 +90,9 @@ What you can and can't expect from Bite in terms of security, and why we think t
 
 - About 670 offline tests on Linux, macOS and Windows, at least 80% statement coverage, enforced in CI.
 - [Atheris](https://github.com/google/atheris) fuzzing of the command filter, the worker's file access and the
-  rerun command: 1 minute on pull requests that touch them, 10 minutes every week (`.github/workflows/fuzz.yml`).
+  rerun command (`tests/fuzz_atheris.py`), and of every reader of text Bite didn't write: MCP messages, the
+  Claude Code hook's transcript, test output, commit titles, source files, diffs and `.bite.ini`
+  (`tests/fuzz_parsers.py`, which checks they never crash). 1 minute each on pull requests that touch them,
+  10 minutes each every week (`.github/workflows/fuzz.yml`). Inputs it once crashed on stay fixed in
+  `tests/test_fuzz_finds.py`.
 - CodeQL and OpenSSF Scorecard on every merge to `main`; Dependabot for dependencies; ruff in CI.

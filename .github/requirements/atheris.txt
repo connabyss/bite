@@ -1,4 +1,4 @@
-# Atheris (coverage-guided fuzzing) for tests/fuzz_atheris.py (the worker command filter) in .github/workflows/fuzz.yml.
+# Atheris (coverage-guided fuzzing) for tests/fuzz_atheris.py (security lines) and tests/fuzz_parsers.py (crashes) in .github/workflows/fuzz.yml.
 # Hash-pinned (Scorecard Pinned-Dependencies). Linux x86-64 wheels only; the fuzz job runs on ubuntu-latest.
 atheris==3.1.0 \
     --hash=sha256:ec5e11f21a4c197fe91f7aea2b2de88e623c73a21fc07b105ac6329a1588457b \
