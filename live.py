@@ -181,7 +181,9 @@ def turn_start(data: dict) -> float:
             continue
         if not isinstance(rec, dict):
             continue  # a line that's JSON but not a record ("x", 3, [...]) says nothing about who wrote
-        message = rec.get("message") or {}
+        message = rec.get("message")
+        if message is None:
+            message = {}
         if not isinstance(message, dict):
             continue  # a record whose message is a string or a list can't be told apart from a tool result
         content = message.get("content")
