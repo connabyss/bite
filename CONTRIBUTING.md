@@ -65,6 +65,8 @@ left unchecked. The one real ask:
 - **For a bug fix, a test that fails without your change.** That's Bite's whole point, so we hold ourselves to
   it too. Not sure your test catches it? Run `bite live` before you commit: it tells you whether any test
   notices your change.
+- **For a new feature, tests for it** (a new command, option, language or message): added to `tests/` in the same
+  PR. CI also fails if the tests cover less than 80% of Bite's code.
 - `python -m pytest` passes, and CI is green (those checks do block the merge).
 - One fix per PR, with plain words in the description: what was wrong, what you changed, how you checked.
 - A short title in the [Conventional Commit](https://www.conventionalcommits.org/) style, like
@@ -74,6 +76,17 @@ left unchecked. The one real ask:
 Nice to have, never required: light and dark screenshots if it changes how something looks (we can take them).
 If a small piece is left over, a maintainer may finish it for you and keep you as co-author.
 Once it's merged, you're credited by name in [CONTRIBUTORS.md](CONTRIBUTORS.md) and in the next release's notes.
+
+## Code style
+
+- Python follows [PEP 8](https://peps.python.org/pep-0008/) naming and layout, with lines kept near 120
+  characters. The rules we enforce are ruff's (`[tool.ruff]` in pyproject.toml): `ruff check .` must pass, and CI
+  runs it. It catches unused and undefined names and syntax Python 3.10 can't read.
+- Standard library only: Bite has no runtime dependencies, so don't add one.
+- Use `pathlib` for paths and open text files with `encoding="utf-8"` (CI runs on Windows too).
+- Messages users read are plain words, in US English (a test checks the spelling).
+- How the code fits together: [docs/architecture.md](docs/architecture.md). Who decides what:
+  [GOVERNANCE.md](GOVERNANCE.md). What's planned: [ROADMAP.md](ROADMAP.md).
 
 ## Where things are
 

@@ -1,15 +1,17 @@
 name: fuzz
 
-# Atheris (tests/fuzz_atheris.py), a coverage-guided fuzzer, throws random commands at the paid step's command
-# filter (bite.command_ok) and keeps the ones that reach new code. A crash, or a command it lets through that has a
-# redirect, a secret file name or a dangerous word outside quotes, is a find. 10 minutes weekly, 1 minute on pull
-# requests that touch the filter. A find fails the run, which emails the maintainer. It opens no public issue on
-# purpose: a way past the filter is a security hole, and SECURITY.md asks for those to stay private until fixed.
+# Atheris (tests/fuzz_atheris.py), a coverage-guided fuzzer, attacks Bite's three security lines and keeps the
+# inputs that reach new code: the paid step's command filter (bite.command_ok), the worker's file access
+# (bite.edit_ok, bite.read_ok) and the rerun command built from test output (recent.only_these). A crash, a command
+# with a redirect, a secret file name or a dangerous word outside quotes, a file outside the project copy, or a
+# rerun name the shell would expand is a find. 10 minutes weekly, 1 minute on pull requests that touch that code.
+# A find fails the run, which emails the maintainer. It opens no public issue on purpose: a way past these lines is
+# a security hole, and SECURITY.md asks for those to stay private until fixed.
 on:
   schedule:
     - cron: "29 6 * * 3"   # Wednesdays 06:29 UTC
   pull_request:
-    paths: ["bite.py", "tests/fuzz_atheris.py", "tests/fuzz_oracle.py", ".github/requirements/atheris.txt", ".github/workflows/fuzz.yml"]
+    paths: ["bite.py", "recent.py", "tests/fuzz_atheris.py", "tests/fuzz_oracle.py", ".github/requirements/atheris.txt", ".github/workflows/fuzz.yml"]
   workflow_dispatch:
 
 permissions: {}

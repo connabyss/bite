@@ -51,14 +51,15 @@ def fake_pr(case):
 
 def try_example(clone, url, case):
     want = want_of(clone, case)
-    ran_ok, _ = t.run_pf(clone, case["broken"])
+    ran_ok, broken_out = t.run_pf(clone, case["broken"])
     pr, gh_get = fake_pr(case)
-    seen = {}
+    seen, calls = {}, []
     real_run = t.run_pf
 
-    def spy(cl, prog):  # remember the fix the bot tried, and what it printed
+    def spy(cl, prog):  # the bot runs the sent program first; any later run is a fix it tried, even an unchanged one
         got = real_run(cl, prog)
-        if prog.strip() != case["broken"].strip():
+        calls.append(prog)
+        if len(calls) > 1:
             seen["fix"], seen["fix_out"], seen["fix_ok"] = prog, got[1], got[0]
         return got
     t.run_pf = spy
@@ -69,8 +70,9 @@ def try_example(clone, url, case):
     row = {"name": case["name"], "kind": "example", "broken_runs": ran_ok, "fix_tried": "fix" in seen,
            "fix_runs": bool(seen.get("fix_ok")), "fix_shown": bool(body and "A fix that does run" in body),
            "fix": seen.get("fix", ""), "fix_out": seen.get("fix_out", ""), "body": body or f"(quiet: {why})"}
-    row["right"] = None if want is None else (row["fix_runs"] and seen.get("fix_out") == want) or (ran_ok and
-                                                                                                    not seen)
+    # a fix must print what was meant; with no fix tried, the program as sent must already print it
+    row["right"] = None if want is None else (row["fix_runs"] and seen.get("fix_out") == want) or (
+        ran_ok and not seen and broken_out == want)
     return row
 
 

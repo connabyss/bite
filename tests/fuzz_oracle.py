@@ -42,3 +42,69 @@ def shell_safe(cmd, secrets):
         if any(w.startswith("--output") for w in low):
             return False
     return True
+
+
+def path_safe(project, file_path, secrets):
+    """False if file_path, opened from inside project, would land outside it (.., an absolute path, a symlink that
+    points out), inside .git, or on a secret file. Uses os.path.realpath, not the filter's Path.resolve()."""
+    import os
+    root = os.path.realpath(project)
+    target = os.path.realpath(os.path.join(root, file_path))
+    if os.path.commonpath([root, target]) != root:
+        return False
+    rel = os.path.relpath(target, root).lower().split(os.sep)  # on Linux a backslash is part of a name
+    if ".git" in rel:
+        return False
+    return not any(rel[-1] == s or rel[-1].startswith(s + ".") for s in secrets if "*" not in s and "?" not in s)
+
+
+def printed(out):
+    """Every whole test name the output reports as failed, read line by line with looser patterns of the oracle's own
+    (not recent.py's, so a name they cut short isn't on this list): pytest "FAILED id - message" (the id runs to
+    " - "), cargo "test name ... FAILED", go "--- FAIL: Name/sub" (the parent test) and dotnet "Failed Name [1 ms]"."""
+    names = set()
+    for line in out.splitlines():
+        if m := re.match(r"(?:FAILED|ERROR) (.+?)(?: - .*)?\s*$", line):
+            names.add(m.group(1))
+        elif m := re.match(r"test (.+) \.\.\. FAILED$", line):
+            names.add(m.group(1))
+        elif m := re.match(r"\s*--- FAIL: (\w+)", line):  # a Go test's name is a Go identifier; /sub is its subtest
+            names.add(m.group(1))
+        elif m := re.match(r"\s*Failed (.+?) \[", line):
+            names.add(m.group(1))
+    return names
+
+
+SHELL_READS = set("$`\\%!\"'")  # inside "..." bash expands $ ` \ (and ! interactively); cmd.exe expands %
+
+
+def rerun_safe(cmd, rerun, out):
+    """False if the rerun command Bite built from test output (recent.only_these) has a word the shell would
+    expand or that breaks the quoting, or a test name the output never printed."""
+    if not rerun:
+        return True
+    if cmd.startswith("go test") and rerun.startswith("go test -run "):
+        try:
+            words = shlex.split(rerun, posix=True)
+        except ValueError:
+            return False
+        names = words[3].removeprefix("^(").removesuffix(")$").split("|")
+        return (" ".join(words[:2] + words[4:]) == cmd and '"' + words[3] + '"' in rerun
+                and all(re.fullmatch(r"\w+", n) and n in printed(out) for n in names))
+    if not rerun.startswith(cmd):
+        return False
+    try:
+        added = shlex.split(rerun[len(cmd):], posix=True)
+    except ValueError:
+        return False
+    raw = rerun[len(cmd):]
+    for w in added:
+        if w.startswith("-") or w == "--":
+            continue  # cargo's --exact and --, dotnet's --filter: Bite's own words
+        if w.startswith("FullyQualifiedName="):
+            names = [x.split("=", 1)[1] for x in w.split("|")]
+        else:
+            names = [w]
+        if any(n not in printed(out) for n in names):
+            return False
+    return not (SHELL_READS & set(raw.replace('"', "")))

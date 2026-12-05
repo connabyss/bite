@@ -3,6 +3,25 @@
 What changed in each Bite release, newest first. Numbers link to the pull request on
 github.com/connabyss/bite. Install or update: `pipx install --force bite-check --pip-args="--no-cache-dir"`.
 
+## 1.0.12 (2026-12-04)
+
+A security release: it closes ways past the paid step's command filter and keeps odd test names out of the
+shell. Thanks to [@Beehtrix](https://github.com/Beehtrix) for two pull requests (#313, #314).
+
+- The paid step's command filter no longer lets through `find . -de"lete"`, `find . -"delete"`, `sort "-o" x`,
+  `"find" . -delete`, `'sort' -o out` or `find . -name x";" -o -delete`: the shell reads each one as the
+  dangerous command, and now the filter does too. A path too long for the OS is refused instead of crashing the
+  filter (#321).
+- A failing pytest test whose name holds shell characters (`test_x[$(id)]`, a quote, a `%`) no longer goes into
+  the rerun or `--deselect` command, where the shell could run it: Bite reruns the whole suite instead. Test
+  names with spaces are read whole, and the pytest summary is read in one pass, so a very long line can't stall
+  it (#323).
+- In a repo with no commits yet, Bite says so plainly instead of "0 commits changed code in all 0 commits" (#313).
+- A mistyped subcommand (`bite liv`) gets a "Did you mean bite live?" hint (#314).
+- An Atheris fuzzer now checks the command filter, the worker's file access and the rerun command, CI fails
+  under 80% statement coverage, and new docs cover governance, the roadmap, the architecture and the security
+  design (#321, #323).
+
 ## 1.0.11 (2026-12-03)
 
 A small release about two quiet mistakes: a code file skipped because a test's name happened to contain it, and

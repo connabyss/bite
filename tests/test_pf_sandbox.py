@@ -53,6 +53,18 @@ def test_an_example_that_already_runs_gets_no_fix(fake):
     assert row["broken_runs"] and not row["fix_tried"] and row["right"] is True
 
 
+def test_an_example_that_runs_but_prints_something_else_is_not_right(fake):
+    row = sb.try_example(Path("."), "u", {"name": "p", "broken": "show 1 / 13", "ref": "x = 1 / 7\nshow x"})
+    assert row["broken_runs"] and not row["fix_tried"] and row["right"] is False
+
+
+def test_a_fix_that_repeats_the_broken_program_still_counts_as_tried(fake):
+    fake["model"] = "print x"
+    row = sb.try_example(Path("."), "u", {"name": "p", "broken": "print x", "ref": "x = 1 / 7\nshow x"})
+    assert row["fix_tried"] and not row["fix_runs"] and row["right"] is False
+    assert "| p | fix doesn't run (not shown) |" in sb.report([row])
+
+
 def test_questions_are_scored_against_the_ref(fake):
     fake["model"] = "show 1 / 13"
     right = sb.try_question(Path("."), "u", {"name": "q", "question": "how do I show 1/13?", "ref": "show 1 / 13"})

@@ -1369,9 +1369,11 @@ def set_aside(root: Path, c: dict, fcfg, folder: Path, now: dict):
     if not PYTEST_RUNNER.search(cmd) or ONE_COMMAND.search(cmd) or fcfg.contain or now.get("hung") \
             or now["out"].startswith("not run:") or bite.load_failure(now["out"]):
         return None
-    ids = list(dict.fromkeys(FAILED_ID.findall(now["out"])))
+    ids = failed_ids(now["out"])
     if not ids or len(ids) > MAX_ASIDE or not re.search(r"\b\d+ passed\b", now["out"]):
         return None
+    if not all(re.fullmatch(SAFE_ID, i) for i in ids):
+        return None  # an id the shell would read ($(id), a quote, a space) never goes into a --deselect
     own = {t.replace("\\", "/") for t in c.get("test_code", [])}
     if any(i.split("::")[0] in own for i in ids):
         return None  # the commit's own test: deselecting it would hide the very thing Bite checks
@@ -1799,7 +1801,20 @@ def judge(cfg, c: dict, diff: str, test: str, fail: str) -> dict:
     return last_json(text)
 
 
-FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::[^\s\"]+)", re.M)  # pytest's summary: FAILED tests/t.py::test_x - ...
+# pytest's summary: FAILED tests/t.py::test_x - message. A plain scan to the end of the line (no backtracking, so a
+# long line of test output costs one pass); failed_ids() then cuts the id at " - ".
+FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S*?::[^\n]*)", re.M)
+# A failed test id Bite may put back on a command line, inside double quotes. A parametrized id can hold anything its
+# test printed ($(id), `id`, %PATH%, a quote, a space): those would run or break in bash and cmd, so the whole suite
+# reruns. Brackets come only as one closing [...] group, so an id cut short at a " - " inside it
+# (test_x[a - b] read as test_x[a) is refused too.
+_ID_CHARS = r"\w./:\-,=+@#~()"
+SAFE_ID = rf"[{_ID_CHARS}]+(?:\[[{_ID_CHARS}\[\]]*\])?"
+
+
+def failed_ids(out: str) -> list:
+    """The failed test ids in pytest's summary, each once, in order: the words after FAILED/ERROR up to " - "."""
+    return list(dict.fromkeys(m.split(" - ", 1)[0].rstrip() for m in FAILED_ID.findall(out)))
 GO_FAILED = re.compile(r"^\s*--- FAIL: ([A-Za-z_]\w*)", re.M)  # go test: --- FAIL: TestTotal (0.00s), subtests TestX/case
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$", re.M)  # cargo test: test tests::rounds ... FAILED
 DOTNET_FAILED = re.compile(r"^\s*Failed (\S+) \[", re.M)  # dotnet test: "  Failed Shop.Tests.Rounds [12 ms]"
@@ -1812,10 +1827,10 @@ def only_these(cmd: str, out: str, folder: Path) -> str:
     cargo test: those names with --exact. dotnet test: a --filter of their full names. Others (npm test, Maven,
     Gradle) print failures too many ways to pick them out safely, so the whole suite answers there."""
     def names(pattern, ok=r"[\w:.]+"):
-        found = list(dict.fromkeys(pattern.findall(out)))
+        found = failed_ids(out) if pattern is FAILED_ID else list(dict.fromkeys(pattern.findall(out)))
         return found if found and len(found) <= 40 and all(re.fullmatch(ok, n) for n in found) else []
     if "pytest" in cmd:
-        ids = names(FAILED_ID, r"\S+")
+        ids = names(FAILED_ID, SAFE_ID)
         return pytest_one_file(cmd, " ".join(f'"{i}"' for i in ids), folder) if ids else ""
     if ONE_COMMAND.search(cmd):
         return ""
