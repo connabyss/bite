@@ -93,6 +93,11 @@ and the live bot keeps running. It writes `pf_sandbox_report.md`: for each broke
 whether it runs, and whether it prints what the contributor meant (the output of the case's `ref` program); for
 each question, whether it answered and whether the answer is right. Add a case to the JSON to test a new idea.
 
+"Without GitHub" is not host isolation: the engine (`node cli.js`) runs with your own rights, so point `--clone` only
+at a past-forever checkout you trust. For steady scores use a checkout of its own (`--clone path/to/copy`), since
+Night Clerk may update its shelf copy mid-run. `--url` picks the model server; the case questions, programs and
+engine errors go to it, so keep it on your own machine (the default, LM Studio on localhost).
+
 First run (2026-12-04): 10 broken examples. A fix was tried for 9, ran for 8, and printed what was meant for all 7
 with a known intent. One fix ran but changed the meaning (`is prime` became `is odd`), which is why the comment
 says "check it says what you meant". Questions: 2 of 4 answered, both right, and it stayed quiet on the rest.
