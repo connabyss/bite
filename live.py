@@ -181,8 +181,10 @@ def turn_start(data: dict) -> float:
             continue
         if not isinstance(rec, dict):
             continue  # a line that's JSON but not a record ("x", 3, [...]) says nothing about who wrote
-        message = rec.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
+        message = rec.get("message") or {}
+        if not isinstance(message, dict):
+            continue  # a record whose message is a string or a list can't be told apart from a tool result
+        content = message.get("content")
         blocks = content if isinstance(content, list) else []
         if rec.get("type") == "user" and not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
             started = stamp(rec.get("timestamp"))  # the person wrote (tool results are logged as "user" too)

@@ -62,6 +62,14 @@ def test_live_hook_skips_transcript_lines_that_arent_records(tmp_path):
     assert live.turn_start({"transcript_path": str(t)}) == live.stamp("2026-12-05T10:00:00Z")
 
 
+def test_live_hook_keeps_the_turn_start_when_a_broken_record_comes_after_it(tmp_path):
+    t = tmp_path / "t.jsonl"
+    lines = ['{"type": "user", "message": {"content": "go"}, "timestamp": "2026-12-05T10:00:00Z"}',
+             '{"type": "user", "message": "hi"}', '{"type": "user", "message": [1], "timestamp": "nope"}']
+    t.write_text("\n".join(lines), encoding="utf-8")
+    assert live.turn_start({"transcript_path": str(t)}) == live.stamp("2026-12-05T10:00:00Z")
+
+
 def test_a_folder_setting_no_system_can_open_is_a_config_error_not_a_traceback(tmp_path, monkeypatch):
     monkeypatch.delenv("BITE_CONFIG", raising=False)
     (tmp_path / ".bite.ini").write_text("[bite]\nproject_folder = " + "x" * 300 + "\n", encoding="utf-8")

@@ -22,6 +22,8 @@ tests/test_fuzz_finds.py, so pytest keeps them fixed without Atheris.
     python tests/fuzz_parsers.py -max_total_time=120      (any libFuzzer flag works; a crash exits non-zero)
 """
 import io
+import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -37,6 +39,8 @@ with atheris.instrument_imports():
     import live
     import recent
     import repo
+
+os.environ.pop("BITE_CONFIG", None)  # the config target must read its own .bite.ini, not one named outside
 
 # Tools stubbed out: a tools/call must reach the argument handling, not run git and the tests on this repo.
 bite_mcp.TOOLS = {name: (lambda args: ("ok", False)) for name in bite_mcp.TOOLS}
@@ -76,8 +80,49 @@ def text(fdp, pieces, most=20, size=400):
     return fdp.ConsumeUnicodeNoSurrogates(size) if fdp.ConsumeBool() else pick(fdp, pieces, most)
 
 
+def value(fdp, depth=0):
+    """Any JSON value: a broken client sends a list where an object goes, a number where a name goes."""
+    kind = fdp.ConsumeIntInRange(0, 5 if depth < 3 else 3)
+    if kind == 0:
+        return None
+    if kind == 1:
+        return fdp.ConsumeBool()
+    if kind == 2:
+        return fdp.ConsumeInt(4) if fdp.ConsumeBool() else fdp.ConsumeRegularFloat()
+    if kind == 3:
+        return fdp.PickValueInList(WORDS) if fdp.ConsumeBool() else fdp.ConsumeUnicodeNoSurrogates(30)
+    if kind == 4:
+        return [value(fdp, depth + 1) for _ in range(fdp.ConsumeIntInRange(0, 3))]
+    return {fdp.PickValueInList(WORDS): value(fdp, depth + 1) for _ in range(fdp.ConsumeIntInRange(0, 4))}
+
+
+WORDS = ["jsonrpc", "2.0", "id", "method", "params", "name", "arguments", "initialize", "ping", "tools/list",
+         "tools/call", "check_fix", "ask_bite", "folder", "since", "question", "last", "protocolVersion", "type",
+         "user", "message", "content", "timestamp", "tool_result", "2026-12-05T10:00:00Z", ""]
+
+
+def message(fdp):
+    """A JSON-RPC message with the right keys and any values in them."""
+    msg = {"jsonrpc": "2.0", "id": value(fdp), "method": fdp.PickValueInList(WORDS[7:11]), "params": value(fdp)}
+    if fdp.ConsumeBool():
+        msg["params"] = {"name": fdp.PickValueInList(WORDS[11:13]) if fdp.ConsumeBool() else value(fdp),
+                         "arguments": value(fdp), "protocolVersion": value(fdp)}
+    for key in list(msg):
+        if fdp.ConsumeIntInRange(0, 7) == 0:
+            del msg[key]
+    return json.dumps(msg)
+
+
+def record(fdp):
+    """A transcript line shaped like Claude Code's, with any values in it."""
+    rec = {"type": fdp.PickValueInList(["user", "assistant"]) if fdp.ConsumeBool() else value(fdp),
+           "message": {"content": value(fdp)} if fdp.ConsumeBool() else value(fdp), "timestamp": value(fdp)}
+    return json.dumps(rec if fdp.ConsumeBool() else value(fdp))
+
+
 def mcp(fdp):
-    lines = [text(fdp, JSON_PIECES, 25).encode("utf-8", "surrogatepass") for _ in range(fdp.ConsumeIntInRange(1, 3))]
+    lines = [(message(fdp) if fdp.ConsumeBool() else text(fdp, JSON_PIECES, 25)).encode("utf-8", "surrogatepass")
+             for _ in range(fdp.ConsumeIntInRange(1, 3))]
     if fdp.ConsumeBool():
         lines.append(fdp.ConsumeBytes(200))
     out = io.BytesIO()
@@ -88,7 +133,8 @@ def hook(fdp):
     live.stamp(text(fdp, ["2026-12-05", "T", "10:00:00", "Z", "+05:00", "-", ":", ".123", "0001-01-01", "9999",
                           " ", "1", "24:00"], 8, 60))
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
-        f.write("\n".join(text(fdp, JSON_PIECES, 25) for _ in range(fdp.ConsumeIntInRange(1, 3))))
+        f.write("\n".join(record(fdp) if fdp.ConsumeBool() else text(fdp, JSON_PIECES, 25)
+                          for _ in range(fdp.ConsumeIntInRange(1, 3))))
     try:
         live.turn_start({"transcript_path": f.name})
     finally:
