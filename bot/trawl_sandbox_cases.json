@@ -1,0 +1,22 @@
+{
+  "_about": "Cases for trawl_sandbox.py. 'broken' is an example a contributor might send; 'ref' is what they meant, and its Trawl output is the right answer (left out when the intent can't be known). A question case has 'question' and 'ref'.",
+  "examples": [
+    {"name": "use_numbers_missing", "broken": "28 sigma .", "ref": "use numbers\n28 sigma ."},
+    {"name": "loop_no_drop", "broken": "1 1 [ dup . 1 + dup 6 < ] drop drop", "ref": "1 1 [ drop dup . 1 + dup 6 < ] drop drop"},
+    {"name": "forth_do_loop", "broken": "11 1 do i . loop", "ref": "1 1 [ drop dup . 1 + dup 11 < ] drop drop"},
+    {"name": "word_not_closed", "broken": ": cube dup dup * *\n5 cube .", "ref": ": cube dup dup * * ;\n5 cube ."},
+    {"name": "pow_typo", "broken": "2 64 pow .", "ref": "2 64 power ."},
+    {"name": "mod_word", "broken": "17 5 mod .", "ref": "17 5 % ."},
+    {"name": "sweep_two_answers", "broken": ": d9? dup 10 digsum 9 = ;\n0 1000 sweep d9? .", "ref": ": d9? 10 digsum 9 = ;\n0 1000 sweep d9? ."},
+    {"name": "string_quotes", "broken": "\"hello reef\" .", "ref": ".\" hello reef\""},
+    {"name": "divide_by_zero", "broken": "10 0 / ."},
+    {"name": "already_fine", "broken": "use stdlib\n462 1071 gcd .", "ref": "use stdlib\n462 1071 gcd ."}
+  ],
+  "questions": [
+    {"name": "count_primes", "question": "how do I count the primes below 1000?", "ref": ": p? prime ;\n2 1000 sweep p? ."},
+    {"name": "digit_sum", "question": "what's the digit sum of 2 to the 100?", "ref": "2 100 power 10 digsum ."},
+    {"name": "one_to_ten", "question": "how do I print 1 to 10 on one line?", "ref": "1 1 [ drop dup . 1 + dup 11 < ] drop drop"},
+    {"name": "totient", "question": "how do I get Euler's totient of 360?", "ref": "use numbers\n360 totient ."},
+    {"name": "not_a_question", "question": "Can u confirm its still open"}
+  ]
+}
