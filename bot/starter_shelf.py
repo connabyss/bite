@@ -241,7 +241,7 @@ def already_covered(repo, clone, idea, value):
             raise ValueError(f"{rel.as_posix()} already prints these numbers")
 
 
-def verify(repo, idea, clone, existing_titles, pf_runner=run_pf, teammate=False):
+def verify(repo, idea, clone, existing_titles, pf_runner=run_pf, teammate=False, trawl_teammate=False):
     """(title, body, labels) for an idea that checks out, or ValueError saying why not. clone is a fresh copy of
     the repo on disk; existing_titles are the titles of every issue, open or closed."""
     idea = {k: str(idea.get(k, "")).strip() for k in IDEA_SCHEMA["properties"]}
@@ -280,7 +280,7 @@ def verify(repo, idea, clone, existing_titles, pf_runner=run_pf, teammate=False)
             raise ValueError("too many numbers for a starter example")
         expected = " ".join(map(str, value))
         check_prose(idea, numbers_in(expected) | numbers_in(idea["python"]))
-        return title, trawl_body(slug, idea, expected), LABELS[TRAWL]
+        return title, trawl_body(slug, idea, expected, trawl_teammate), LABELS[TRAWL]
     out = pf_runner(clone, idea["program"])
     lines = out.splitlines()
     if len(lines) != len(value) or not 1 < len(lines) <= 12:
@@ -304,6 +304,8 @@ def glance(lang, files, check, time, contributing, stuck=""):
 # Past Forever's local model answers when invited (bot/pf_teammate.py), so starter issues say how to invite it,
 # but only while Night Clerk's teammate job is on (otherwise nobody would answer)
 PF_STUCK = "Comment `/pf` followed by your question, and the local Past Forever bot answers with a program it ran."
+# the same for Trawl (bot/trawl_teammate.py), only while its job is on
+TRAWL_STUCK = "Comment `/trawl` followed by your question, and the local Trawl bot answers with a program it ran."
 
 
 FOOT = ("\n\nOne starter issue per person at a time, so everyone gets a turn. Comment here to claim it.\n\n"
@@ -311,11 +313,11 @@ FOOT = ("\n\nOne starter issue per person at a time, so everyone gets a turn. Co
         "above was recomputed by code before posting.</sub>")
 
 
-def trawl_body(slug, idea, expected):
+def trawl_body(slug, idea, expected, trawl_teammate=False):
     return (glance("Trawl (tests in Python)", f"new `examples/{slug}.trawl`, and add `\"{slug}\"` to `QUICK_EXAMPLES` "
                    "in `tests/test_trawl.py`", f"`trawl run examples/{slug}.trawl` prints the output below, then "
                    "`python -m pytest tests/test_trawl.py -k example --all`", "about 30 minutes",
-                   "https://github.com/connabyss/trawl/blob/main/CONTRIBUTING.md")
+                   "https://github.com/connabyss/trawl/blob/main/CONTRIBUTING.md", TRAWL_STUCK if trawl_teammate else None)
             + f"{idea['hook']}\n\nWrite a short Trawl program that finds {idea['topic']}.\n\n"
             f"## Expected output\n\n```\n{expected}\n```\n\n## How\n\n"
             "- `use numbers` has helpers like `sigma`, `reverse ( x base -- y )` and `ndigits`, and `prime` is "

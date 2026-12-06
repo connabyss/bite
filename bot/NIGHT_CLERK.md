@@ -39,7 +39,7 @@ Welcoming newcomers stays with `welcome.yml`. Each repo gets its own ledger issu
    https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read&metadata=read
 2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
 3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`, `connabyss/trawl` and `connabyss/past-forever`.
-4. Put `night_clerk.py`, `starter_shelf.py`, `pf_teammate.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
+4. Put `night_clerk.py`, `starter_shelf.py`, `pf_teammate.py`, `trawl_teammate.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
    `night_clerk.example.json` with the App ID) in one folder, e.g. `Desktop\night-clerk`.
 5. Start LM Studio's server with the model (StartQwen.bat does it), then `python night_clerk.py`.
 6. After the first digest opens **The Night Ledger** issue, pin it once on GitHub.
@@ -101,6 +101,34 @@ engine errors go to it, so keep it on your own machine (the default, LM Studio o
 First run (2026-12-04): 10 broken examples. A fix was tried for 9, ran for 8, and printed what was meant for all 7
 with a known intent. One fix ran but changed the meaning (`is prime` became `is odd`), which is why the comment
 says "check it says what you meant". Questions: 2 of 4 answered, both right, and it stayed quiet on the rest.
+
+## The Trawl teammate (job `trawl_teammate`)
+
+The same idea for connabyss/trawl, with no fine-tune: gpt-oss-20b (already loaded in LM Studio) gets Trawl's
+README, `docs/SPEC.md` and `docs/STDLIB.md` with every request. Invite-only again: a comment with a line starting
+`/trawl` (say `/trawl how do I count the primes below 1000?`), or the `trawl-bot` label. Code:
+[trawl_teammate.py](trawl_teammate.py).
+
+- On an issue, the model writes a program; it runs with `python -m trawl run` from the repo, and it is posted
+  only if it runs and prints something. If it stops with an error, the model sees Trawl's error once and tries again.
+  `/trawl` invites that aren't about Trawl at all (say "can you confirm it's still open") get no answer.
+- On a pull request, every changed `examples/*.trawl` is run and the output listed (60 seconds each; a slower one is
+  named as not checked, not called broken). Pull requests from people other than CH get this without an invite. A
+  fix is shown only if it runs. Pull requests that change `trawl/` itself are skipped.
+- One comment per issue or pull request, edited in place. At most 3 a day. It never approves or merges.
+
+Turn it on with `"trawl_teammate": true` under `jobs`; a file named `TRAWL_BOT_OFF` next to night_clerk.py stops it.
+While it is on, new Trawl starter issues say "Comment `/trawl`". Try it without posting:
+`python trawl_teammate.py pr 12` or `python trawl_teammate.py issue 40 "how do I print 1 to 10?"`.
+
+`python trawl_sandbox.py` is its sandbox (cases in [trawl_sandbox_cases.json](trawl_sandbox_cases.json), report in
+`trawl_sandbox_report.md`), with the same rules as the PF one: no GitHub, but Trawl runs with your own rights, so
+point `--clone` only at a Trawl checkout you trust.
+
+First run (2026-12-06): 10 example cases (9 broken, 1 already fine). A fix was tried for all 9 and ran for 6: 5
+printed what was meant and the 6th (divide by zero) has no known intent. The 3 that didn't run were never shown.
+Questions: 3 of 4 answered, all right, and it stayed quiet on the off-topic one. Before building it, a head-to-head
+on 32 tasks: gpt-oss-20b with the docs got 23-24, 27 with one retry; Qwen2.5-Coder-7B with the docs got 14.
 
 Stale claims are not Night Clerk's job: `.github/workflows/stale-claims.yml` in each repo nudges a claim after
 7 days with no pull request and frees it after 10, with fixed text and no AI. Set the repository variable
