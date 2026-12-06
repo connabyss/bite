@@ -14,7 +14,7 @@ import sys
 NUDGE_DAYS = 7
 FREE_DAYS = 10
 LABEL = "good first issue"
-FOOTER = "\n\n---\n_Posted automatically by the stale-claims workflow._"
+FOOTER = "\n\n<sub>This note is automatic, from the stale-claims workflow.</sub>"
 BOT = "github-actions[bot]"  # who posts as the workflow's GITHUB_TOKEN; only its nudges count
 
 

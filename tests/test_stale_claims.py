@@ -111,6 +111,10 @@ def test_no_release_once_the_starter_label_is_gone(monkeypatch):
     assert not any("DELETE" in a for a, _ in calls)
 
 
+def test_the_footer_is_small_print_like_the_other_bots():
+    # the welcome bot and Night Clerk sign off in <sub> small print; a "---" rule and italics looked like another bot
+    assert sc.FOOTER.strip().startswith("<sub>") and sc.FOOTER.strip().endswith("</sub>") and "---" not in sc.FOOTER
+
 class _Patch:
     """Just enough of pytest's monkeypatch for running this file on its own."""
     def __init__(self):
