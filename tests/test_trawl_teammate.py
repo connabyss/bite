@@ -197,7 +197,8 @@ def test_real_trawl_runs_from_the_examples_folder(tmp_path):
     (pkg / "__main__.py").write_text(
         "import sys, pathlib, time\nsrc = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')\n"
         "if 'sleep' in src: time.sleep(5)\n"
-        "if 'loud' in src:\n    while True: sys.stdout.write('x' * 65536)\n"
+        "if 'loud' in src: sys.stdout.write('x' * 65536 * 4)\n"  # 262 KB, then exits fine
+        "if 'chatty' in src: sys.stdout.write('x' * 65536 * 3)\n"  # 197 KB: under the limit
         "if 'bad' in src: sys.stderr.write('~ ' + sys.argv[2] + ':1: nope\\n'); sys.exit(1)\n"
         "print(pathlib.Path(sys.argv[2]).parent.name)\n", encoding="utf-8")
     (tmp_path / "examples").mkdir()
@@ -205,8 +206,10 @@ def test_real_trawl_runs_from_the_examples_folder(tmp_path):
     ok, out = t.run_code(tmp_path, "bad")
     assert ok is False and "program.trawl" in out and "_bot_" not in out
     assert t.run_code(tmp_path, "sleep", timeout=1)[0] is None
-    ok, why = t.run_code(tmp_path, "loud", timeout=30)  # stopped at MAX_OUTPUT, long before the timeout
+    ok, why = t.run_code(tmp_path, "loud", timeout=10)  # past MAX_OUTPUT: not checked, even though it exits fine
     assert ok is None and "KB" in why
+    ok, out = t.run_code(tmp_path, "chatty", timeout=10)
+    assert ok is True and len(out) > 196_000
     assert not list((tmp_path / "examples").iterdir())  # temp files cleaned up
 
 

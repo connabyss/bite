@@ -82,9 +82,9 @@ def _capped_run(cmd, cwd, timeout):
 
     def drain(stream, key):
         while chunk := stream.read(65536):
-            if len(got[key]) < MAX_OUTPUT:
-                got[key] += chunk[:MAX_OUTPUT - len(got[key])]
-            else:
+            room = MAX_OUTPUT - len(got[key])
+            got[key] += chunk[:room]
+            if len(chunk) > room:  # this chunk crossed the limit: stop the program now
                 loud.set()
                 p.kill()
                 break
