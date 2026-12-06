@@ -255,3 +255,22 @@ def test_trawl_starter_issues_mention_slash_trawl_only_while_the_bot_answers():
     idea = {"hook": "h", "topic": "t", "python": "1", "bonus": "b"}
     assert "Comment `/trawl`" in starter_shelf.trawl_body("s", idea, "1", True)
     assert "Comment `/trawl`" not in starter_shelf.trawl_body("s", idea, "1", False)
+
+
+def test_a_rename_out_of_trawl_still_counts_as_an_engine_change(fake):
+    files = [{"filename": "old_interp.py", "previous_filename": "trawl/interp.py", "status": "renamed"},
+             {"filename": "examples/a.trawl", "status": "added"}]
+    body, why = t.check_pr(Path("."), "u", "m", files_gh(files, {}), PR)
+    assert body is None and "Trawl itself" in why
+
+
+def test_example_paths_are_url_encoded(fake):
+    asked = []
+
+    def gh_get(path, raw=False):
+        if raw:
+            asked.append(path)
+            return "use numbers\n28 sigma ."
+        return [{"filename": "examples/my #1.trawl", "status": "added"}] if "page=1" in path else []
+    t.check_pr(Path("."), "u", "m", gh_get, PR)
+    assert asked == ["/repos/connabyss/trawl/contents/examples/my%20%231.trawl?ref=abcdef1234"]

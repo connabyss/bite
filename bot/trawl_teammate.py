@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -238,7 +239,7 @@ def check_pr(clone, url, model, gh_get, pr):
         files += got
         if len(got) < 100:
             break
-    if any(is_engine(f["filename"]) for f in files):
+    if any(is_engine(f["filename"]) or is_engine(f.get("previous_filename") or "") for f in files):
         return None, "the PR changes Trawl itself, so main's Trawl can't judge it"
     progs = [f for f in files if is_example(f["filename"]) and f["status"] != "removed"]
     if not progs:
@@ -247,7 +248,7 @@ def check_pr(clone, url, model, gh_get, pr):
     results, slow = [], []
     for f in progs[:MAX_EXAMPLES]:
         folder = f["filename"].rsplit("/", 1)[0]
-        src = gh_get(f"/repos/{REPO}/contents/{f['filename']}?ref={sha}", raw=True)
+        src = gh_get(f"/repos/{REPO}/contents/{urllib.parse.quote(f['filename'])}?ref={sha}", raw=True)
         ok, out = run_code(Path(clone), src, folder)
         if ok is None:
             slow.append(f["filename"])
