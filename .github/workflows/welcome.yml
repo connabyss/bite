@@ -84,7 +84,8 @@ jobs:
           thank_you() {
             local number=$1 author=$2 merged=$3 title=$4 closes=$5 what files where before n suf text
             what=$(sed -E 's/^[a-z]+(\([^)]*\))?!?: *//' <<<"$title")
-            what="${what^}"  # "docs(x): the nine numbers" reads as "The nine numbers"
+            # "docs(x): the nine numbers" reads as "The nine numbers" (tr, not ${what^}: macOS has bash 3.2)
+            what="$(printf '%s' "${what:0:1}" | tr '[:lower:]' '[:upper:]')${what:1}"
             files=$(gh api "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename')
             where=""
             if grep -q '^examples/' <<<"$files"; then where="the examples"; fi
