@@ -3,13 +3,16 @@ name: welcome
 # Says hi to people the first time they open an issue or pull request here, and thanks them when their pull
 # request is merged. It only posts comments: it never checks out or runs anyone's code.
 #
-# Pull requests are handled by a check every hour instead of pull_request_target. GitHub blocks
-# pull_request_target on public repos by default from December 2, 2026, and an hourly check needs no
-# exception to that safety rule. Each comment carries a hidden marker, so nobody is greeted or thanked twice, and a
+# Pull requests are handled by a sweep instead of pull_request_target. GitHub blocks
+# pull_request_target on public repos by default from December 2, 2026, and a sweep needs no exception to
+# that safety rule. The sweep runs on every push to main (a merge is a push, so thanks come within a minute)
+# and every hour as a backstop; it only reads main's own copy of this file. Each comment carries a hidden marker, so nobody is greeted or thanked twice, and a
 # merged PR the maintainer already thanked by hand after the merge gets no second thank-you.
 on:
   issues:
     types: [opened]
+  push:
+    branches: [main]  # a merge: thank the author right away
   schedule:
     - cron: "17 * * * *"  # every hour, at minute 17
   workflow_dispatch:
@@ -21,6 +24,9 @@ env:
   DISCUSS: https://github.com/connabyss/bite/discussions
   GUIDE: https://github.com/connabyss/bite/blob/main/CONTRIBUTING.md
   EASY: https://github.com/connabyss/bite/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22
+  NAME: Bite
+  RELEASE_NOTE: "It goes out in the next Bite release, and you'll be thanked by name in its notes."
+  PLAYGROUND: ""  # changed files that show up in the playground (a grep -E pattern, empty: none)
   AUTO: "<sub>This hello is automatic. A real reply from me is on its way.</sub>"
 
 jobs:
@@ -73,10 +79,33 @@ jobs:
           thanks_mark="<!-- welcome:merged -->"
           owner_mark="<!-- welcome:owner-thanked -->"  # never posted: only marks an owner comment in $said
           since=$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-2d +%Y-%m-%dT%H:%M:%SZ)  # GNU date, else BSD/macOS
+          # A thank-you that says what they did: the PR's title without its "feat(x):" prefix, where it shows up
+          # (from the changed files), the issues it closes and how many of their PRs were merged here.
+          thank_you() {
+            local number=$1 author=$2 merged=$3 title=$4 closes=$5 what files where before n suf text
+            what=$(sed -E 's/^[a-z]+(\([^)]*\))?!?: *//' <<<"$title")
+            what="${what^}"  # "docs(x): the nine numbers" reads as "The nine numbers"
+            files=$(gh api "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename')
+            where=""
+            if grep -q '^examples/' <<<"$files"; then where="the examples"; fi
+            if [ -n "$PLAYGROUND" ] && grep -qE "$PLAYGROUND" <<<"$files"; then where="${where:+$where and }the playground"; fi
+            if [ -z "$where" ] && grep -qiE '(^docs/|\.md$)' <<<"$files"; then where="the docs"; fi
+            # merged before this one, so the count is right even before search has seen this merge
+            before=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request is:merged merged:<$merged" --jq .total_count)
+            n=$((before + 1))
+            case $((n % 100)) in 11|12|13) suf=th ;; *) case $((n % 10)) in 1) suf=st ;; 2) suf=nd ;; 3) suf=rd ;; *) suf=th ;; esac ;; esac
+            text="Merged! Thank you, @$author. **$what** is part of $NAME now${where:+, in $where}."
+            if [ -n "$closes" ]; then text="$text It closes #${closes// /, #}."; fi
+            if [ "$n" -eq 1 ]; then text="$text That's your first merged pull request here."
+            else text="$text That's your $n$suf merged pull request here."; fi
+            if [ -n "$RELEASE_NOTE" ]; then text="$text $RELEASE_NOTE"; fi
+            printf '%s\n\nUp for another one? Here are the [good first issues](%s).\n%s' "$text" "$EASY" "$thanks_mark"
+          }
           # collect every recent PR first (all pages), so our own comments can't reorder the list mid-read
           recent=$(gh api --paginate "repos/$REPO/pulls?state=all&sort=updated&direction=desc&per_page=100" \
-            --jq ".[] | select(.updated_at > \"$since\") | [.number, .user.login, .user.type, .state, (.merged_at // \"-\"), .created_at] | @tsv")
-          while IFS=$'\t' read -r number author type state merged created; do
+            --jq ".[] | select(.updated_at > \"$since\") | [.number, .user.login, .user.type, .state, (.merged_at // \"-\"), .created_at, .title,
+                  ([(.body // \"\") | scan(\"(?i)\\\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? +#([0-9]+)\") | .[0]] | unique | join(\" \"))] | @tsv")
+          while IFS=$'\t' read -r number author type state merged created title closes; do
             if [ -z "$number" ]; then continue; fi
             if [ "$author" = "$OWNER_LOGIN" ] || [ "$type" = "Bot" ]; then continue; fi
             # the bot's own comments, plus a marker line if the owner commented after the merge (a hand-written thanks)
@@ -89,10 +118,7 @@ jobs:
               if grep -qF -e "$thanks_mark" -e "Merged! Thank you, @" <<<"$said"; then continue; fi
               # the maintainer already thanked them by hand after the merge: one thank-you per merge, never two
               if grep -qF "$owner_mark" <<<"$said"; then echo "#$number: already thanked by @$OWNER_LOGIN"; continue; fi
-              body="Merged! Thank you, @$author 🙌 This goes out in the next Bite release, and you'll be thanked by name in its notes.
-
-          Up for another one? Here are the [good first issues]($EASY).
-          $thanks_mark"
+              body=$(thank_you "$number" "$author" "$merged" "$title" "$closes")
             elif [ "$state" = "open" ]; then
               if grep -qF -e "$hi_mark" -e "thanks for your first pull request to Bite" <<<"$said"; then continue; fi
               # first-timer = nothing by them here before this PR (later PRs don't count against it)

@@ -21,7 +21,9 @@ PR_SCRIPT = textwrap.dedent(FLOW.split("  pull-requests:\n", 1)[1].split("- run:
 def test_it_never_runs_code_and_no_longer_needs_pull_request_target():
     lines = TRIGGERS.splitlines()
     top_level = {x.strip().rstrip(":") for x in lines if x.startswith("  ") and not x.startswith("   ")}
-    assert top_level == {"issues", "schedule", "workflow_dispatch"}
+    # push (to main only) is a merge landing: the sweep runs main's own copy of this file, never a fork's
+    assert top_level == {"issues", "push", "schedule", "workflow_dispatch"}
+    assert "  push:\n    branches: [main]" in TRIGGERS
     assert "actions/checkout" not in FLOW and "uses:" not in FLOW
 
 
@@ -61,6 +63,9 @@ case "$args" in
   *"issues/15/comments?per_page"*) echo '<!-- welcome:owner-thanked -->' ;;
   *"comments?per_page"*) echo "" ;;
   *"author:gina is:pull-request created:<"*) echo 1 ;;
+  *"pulls/6/files"*) printf 'examples/armstrong.trawl\nplayground/index.html\ntests/test_trawl.py\n' ;;
+  *"pulls/16/files"*) echo "README.md" ;;
+  *"author:bob is:pull-request is:merged merged:<"*) echo 2 ;;
   *"search/issues"*) echo 0 ;;
   *"/comments -f body="*) printf '%s\n===\n' "$args" >> "$FAKE_LOG" ;;
 esac
@@ -73,9 +78,11 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
     gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "posts.log"
-    t = "\t2026-12-02T00:00:00Z\n"  # created_at
+    t = "\t2026-12-02T00:00:00Z\tfix: a thing\t\n"  # created_at, title, issues it closes
     pulls = ("5\talice\tUser\topen\t-" + t               # first PR (even if she opened another since): hello
-             + "6\tbob\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # merged (by anyone, even connabyss): thanks
+             # merged (by anyone, even connabyss): a thank-you that names what it was, where it shows and what it closed
+             + "6\tbob\tUser\tclosed\t2026-12-02T01:00:00Z\t2026-12-02T00:00:00Z\tdocs(examples): armstrong numbers\t84 90\n"
+             + "16\tkim\tUser\tclosed\t2026-12-02T01:00:00Z\t2026-12-02T00:00:00Z\tTypo in the README\t\n"
              + "7\tconnabyss\tUser\topen\t-" + t           # the owner: nothing
              + "8\tcarol\tUser\topen\t-" + t               # already greeted: nothing
              + "9\tdave\tUser\tclosed\t2026-12-01T01:00:00Z" + t  # already thanked: nothing
@@ -86,12 +93,18 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # thanked by the old workflow: nothing
              + "15\tjo\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # the owner thanked them by hand: nothing
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
-               OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto",
+               OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto", NAME="Bite",
+               RELEASE_NOTE="Next release.", PLAYGROUND="^playground/",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))
     subprocess.run(["bash", "-c", PR_SCRIPT], env=env, check=True, capture_output=True, text=True)
     posts = log.read_text(encoding="utf-8").split("===\n")[:-1]
-    assert len(posts) == 2
+    assert len(posts) == 3
     assert "issues/5/comments" in posts[0] and "first pull request to Bite" in posts[0]
     assert "<!-- welcome:first-pr -->" in posts[0]
-    assert "issues/6/comments" in posts[1] and "Merged! Thank you, @bob" in posts[1]
-    assert "<!-- welcome:merged -->" in posts[1]
+    assert "issues/6/comments" in posts[1] and "<!-- welcome:merged -->" in posts[1]
+    assert ("Merged! Thank you, @bob. **Armstrong numbers** is part of Bite now, in the examples and the "
+            "playground. It closes #84, #90. That's your 3rd merged pull request here. Next release.") in posts[1]
+    assert "issues/16/comments" in posts[2]
+    assert ("Merged! Thank you, @kim. **Typo in the README** is part of Bite now, in the docs. "
+            "That's your first merged pull request here. Next release.") in posts[2]
+    assert "It closes" not in posts[2]
