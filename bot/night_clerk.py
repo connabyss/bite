@@ -795,8 +795,8 @@ class Clerk:
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
         if moved:
             now_pr = self.gh.get(f"/repos/{repo}/pulls/{pr['number']}")
-            if now_pr["head"]["sha"] != head or now_pr.get("draft"):
-                return False  # pushed again (or made a draft) while reading: leave it for the next look
+            if now_pr["head"]["sha"] != head or now_pr.get("draft") or now_pr.get("state", "open") != "open":
+                return False  # pushed again, made a draft or closed while reading: leave it for the next look
         full = diff_text(files)
         diff = full[: self.cfg["local_max_chars"] // 3]
         clipped = len(full) > len(diff) or any(len(text) > 3000 for _, _, text, _ in said[:len(parts)])
@@ -807,13 +807,14 @@ class Clerk:
         answer = self.brain.local(REFEREE_SYSTEM.format(about=self.about(repo)), prompt, REFEREE_SCHEMA)
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
         raw = answer.get("points") if isinstance(answer, dict) else None
-        if not isinstance(raw, list):  # a garbled answer is not an all clear: never let it wipe a "fix it"
-            self.log(f"{key}: the model's referee answer had no list of points; trying again next pass")
+        usable = [p for p in (raw if isinstance(raw, list) else [])
+                  if isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))]
+        if not isinstance(raw, list) or (raw and not usable):  # garbled is not an all clear: never wipe a "fix it"
+            self.log(f"{key}: the model's referee answer had no usable points; trying again next pass")
             return False
         body = referee_body(head, heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
         # a first comment only when there's something to do: a list of "skip it"s is nothing to act on
-        found = any(isinstance(p, dict) and p.get("call") in ("fix it", "maintainer decides") and clean(p.get("what"))
-                    for p in raw)
+        found = any(p["call"] in ("fix it", "maintainer decides") for p in usable)
         if found or mine:  # nothing to act on and nothing said before: stay quiet, one bot comment fewer
             self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
             shas[key] = head

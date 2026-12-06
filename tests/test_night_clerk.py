@@ -582,13 +582,23 @@ def test_referee_never_calls_a_pr_safe_when_the_model_gave_nothing_usable():
     gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
     c = clerk(gh, Empty(), jobs=REF)
     c.run()
-    assert gh.writes == []  # nothing to act on and nothing said before: no comment at all, never "safe"
-    assert "connabyss/bite#7" in c.state["refereed"]  # and it doesn't ask the model again every pass
+    assert gh.writes == [] and "connabyss/bite#7" not in c.state["refereed"]  # unusable is not "safe": try again
     mine = {"id": 77, "user": CLERK, "updated_at": OLD, "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for "
             "`abc1234`\n- **fix it** · old point"}
     gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()], comments={7: [mine]})
     clerk(gh, Empty(), st=state(refereed={"connabyss/bite#7": OLD}), jobs=REF).run()
-    body = gh.writes[0][2]["body"]  # an earlier verdict is cleared, not left standing
+    assert gh.writes == []  # an unusable answer never turns an earlier "fix it" into an all clear
+
+    class Clear(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True, "points": []}
+    c = clerk(gh, Clear(), jobs=REF)
+    c.run()  # a real empty answer with nothing said before: no comment, and it doesn't ask again every pass
+    gh2 = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    c2 = clerk(gh2, Clear(), jobs=REF)
+    c2.run()
+    assert gh2.writes == [] and "connabyss/bite#7" in c2.state["refereed"]
+    body = gh.writes[0][2]["body"]  # with an earlier verdict, a real empty answer clears it
     assert gh.writes[0][0] == "PATCH" and "old point" not in body and "All clear at `abc1234`" in body
     assert "safe to merge" not in body and "Read the bots' comments yourself" in body
 
@@ -719,6 +729,17 @@ def test_a_new_head_that_shares_the_first_seven_characters_still_counts_as_moved
     assert [m for m, _, _ in gh.writes] == ["PATCH"]
 
 
+def test_a_pr_closed_while_the_referee_reads_is_left_alone():
+    class Closed(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "state": "closed"}
+    gh = Closed(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == []
+
+
 def test_a_pr_made_a_draft_while_the_referee_reads_is_left_alone():
     class Drafted(ReviewGitHub):
         def get(self, path):
@@ -779,6 +800,32 @@ def test_the_loop_looks_for_new_pushes_every_minute_between_full_passes(tmp_path
     # a full pass, four quick looks a minute apart, then the next full pass five minutes after the first
     assert seen == [False, True, True, True, True, False, True, True, True, True, False]
     assert len(asked) == 1  # one app token, reused, not one a minute
+
+
+def test_after_github_rejects_a_token_the_next_pass_asks_for_a_fresh_one(tmp_path, monkeypatch):
+    (tmp_path / "night_clerk.json").write_text(json.dumps({"app_id": "1", "dry_run": True}), encoding="utf-8")
+    (tmp_path / nc.DEFAULTS["key_file"]).write_text("not a real key", encoding="utf-8")
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    handed = []
+    monkeypatch.setattr(nc, "install_token", lambda cfg, repo: handed.append(FakeGitHub()) or handed[-1])
+    now = [float(NOW)]
+    monkeypatch.setattr(nc.time, "time", lambda: now[0])
+    used = []
+
+    def run(self, quick=False):
+        used.append(self.gh)
+        if len(used) == 1:
+            self.gh.rejected = True  # GitHub said 401 and a job caught it
+    monkeypatch.setattr(nc.Clerk, "run", run)
+
+    def sleep(s):
+        now[0] += s
+        if len(used) >= 3:
+            raise StopIteration
+    monkeypatch.setattr(nc.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        nc.main(["--config", str(tmp_path / "night_clerk.json")])
+    assert used[1] is not used[0] and used[2] is used[1]  # a fresh token after the 401, then reused
 
 
 def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():
