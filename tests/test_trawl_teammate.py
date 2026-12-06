@@ -292,7 +292,9 @@ def test_sandbox_ref_or_fix_at_a_limit_is_not_scored(fake, monkeypatch):
     runs.update(ref=(True, "56"), fix=(None, "didn't finish in 60 seconds"))
     fake["answers"] = ["fix"]
     row = sb.try_example(Path("."), "u", "m", case)
-    assert row["kind"] == "slow" and "its fix" in row["body"]
+    text = sb.report([row])
+    assert row["kind"] == "example" and row["right"] is None and "Broken examples: 1" in text
+    assert "| x | fix hit the time or output limit (not checked, not shown) |" in text
 
 
 def test_sandbox_scores_the_run_check_pr_saw(fake, monkeypatch):

@@ -76,12 +76,11 @@ def try_example(clone, url, model, case):
     ran_ok, broken_out = first[0] if first else (None, why)
     if ran_ok is None:  # too slow or too loud to judge: reported apart, never counted as broken
         return not_checked(case, broken_out)
-    if "fix" in seen and seen["fix_ok"] is None:  # the fix hit a limit: no verdict on it either way
-        return not_checked(case, f"its fix {seen['fix_out']}")
     row = {"name": case["name"], "kind": "example", "broken_runs": bool(ran_ok), "fix_tried": "fix" in seen,
+           "fix_limit": "fix" in seen and seen["fix_ok"] is None,  # the fix hit a limit: no verdict on the fix
            "fix_runs": seen.get("fix_ok") is True, "fix_shown": bool(body and "A fix that does run" in body),
            "fix": seen.get("fix", ""), "fix_out": seen.get("fix_out", ""), "body": body or f"(quiet: {why})"}
-    row["right"] = None if want is None else (row["fix_runs"] and seen.get("fix_out") == want) or (
+    row["right"] = None if want is None or row["fix_limit"] else (row["fix_runs"] and seen.get("fix_out") == want) or (
         bool(ran_ok) and not seen and broken_out == want)
     return row
 
@@ -115,6 +114,10 @@ def report(rows):
     if slow:
         head, rest = text.split("\n\n", 1)
         text = f"{head}\n\nNot checked (past the time or output limit, so not scored): {', '.join(slow)}.\n\n{rest}"
+    for r in rows:  # a broken example stays counted; only its fix is unjudged
+        if r.get("fix_limit"):
+            text = text.replace(f"| {r['name']} | fix doesn't run (not shown) |",
+                                f"| {r['name']} | fix hit the time or output limit (not checked, not shown) |", 1)
     return text
 
 
