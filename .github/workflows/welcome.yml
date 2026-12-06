@@ -5,14 +5,19 @@ name: welcome
 #
 # Pull requests are handled by a sweep instead of pull_request_target. GitHub blocks
 # pull_request_target on public repos by default from December 2, 2026, and a sweep needs no exception to
-# that safety rule. The sweep runs on every push to main (a merge is a push, so thanks come within a minute)
-# and every hour as a backstop; it only reads main's own copy of this file. Each comment carries a hidden marker, so nobody is greeted or thanked twice, and a
-# merged PR the maintainer already thanked by hand after the merge gets no second thank-you.
+# that safety rule. The sweep runs on every push to main (a merge is a push, so thanks come within a minute),
+# when a pull request's codeql run starts (so a new one gets its hello right away), and every hour as a backstop.
+# It only reads main's own copy of this file. Each comment carries a hidden marker, so nobody is greeted or
+# thanked twice. A merged PR the maintainer already thanked by hand after the merge gets no second thank-you,
+# and an open PR the maintainer already commented on or reviewed gets no hello.
 on:
   issues:
     types: [opened]
   push:
     branches: [main]  # a merge: thank the author right away
+  workflow_run:
+    workflows: [codeql]  # runs on every pull request, so a new one gets its hello right away
+    types: [requested]
   schedule:
     - cron: "17 * * * *"  # every hour, at minute 17
   workflow_dispatch:
@@ -110,6 +115,7 @@ jobs:
             if [ -z "$number" ]; then continue; fi
             if [ "$author" = "$OWNER_LOGIN" ] || [ "$type" = "Bot" ]; then continue; fi
             # the bot's own comments, plus a marker line if the owner commented after the merge (a hand-written thanks)
+            # or, on an open PR (merged is "-", which sorts before every date), at all
             said=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
               --jq ".[] | if .user.login == \"github-actions[bot]\" then .body
                     elif .user.login == \"$OWNER_LOGIN\" and .created_at >= \"$merged\" then \"$owner_mark\" else empty end")
@@ -127,6 +133,10 @@ jobs:
               issues=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:issue created:<$created" --jq .total_count)
               prs=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request created:<$created" --jq .total_count)
               if [ $((issues + prs)) -gt 0 ]; then continue; fi
+              # the maintainer already commented or reviewed: a hello that says a reply is on its way would read backwards
+              if grep -qF "$owner_mark" <<<"$said"; then echo "#$number: @$OWNER_LOGIN already replied"; continue; fi
+              reviewed=$(gh api "repos/$REPO/pulls/$number/reviews?per_page=100" --jq "[.[] | select(.user.login == \"$OWNER_LOGIN\")] | length") || continue
+              if [ "${reviewed:-0}" -gt 0 ]; then echo "#$number: @$OWNER_LOGIN already reviewed"; continue; fi
               body="Hi @$author, thanks for your first pull request to Bite! 🎉 CI runs the tests on Linux, Windows and macOS, and if anything goes red, the log says why. I'll review it soon.
 
           The [contributing guide]($GUIDE) has the short checklist, and [Discussions]($DISCUSS) is open for any questions.
