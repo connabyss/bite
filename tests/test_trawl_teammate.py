@@ -292,14 +292,14 @@ def test_sandbox_ref_or_fix_at_a_limit_is_not_scored(fake, monkeypatch):
     runs.update(ref=(True, "56"), fix=(None, "didn't finish in 60 seconds"))
     fake["answers"] = ["fix"]
     row = sb.try_example(Path("."), "u", "m", case)
-    assert row["fix_tried"] and not row["fix_runs"] and row["right"] is None
+    assert row["kind"] == "slow" and "its fix" in row["body"]
 
 
 def test_sandbox_scores_the_run_check_pr_saw(fake, monkeypatch):
-    seq = iter([(None, "didn't finish in 60 seconds")])
+    seq = iter([(True, "56")])  # one result only: a second run of the same program would raise StopIteration
     monkeypatch.setattr(t, "run_code", lambda *a, **k: next(seq))
-    row = sb.try_example(Path("."), "u", "m", {"name": "x", "broken": "slow"})
-    assert row["kind"] == "slow"  # one run only: the sandbox doesn't run the program a second time
+    row = sb.try_example(Path("."), "u", "m", {"name": "x", "broken": "fine"})
+    assert row["broken_runs"] and not row["fix_tried"]
 
 
 def test_a_labeled_outside_pr_is_checked_once_per_commit(fake, monkeypatch):

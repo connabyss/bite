@@ -76,11 +76,12 @@ def try_example(clone, url, model, case):
     ran_ok, broken_out = first[0] if first else (None, why)
     if ran_ok is None:  # too slow or too loud to judge: reported apart, never counted as broken
         return not_checked(case, broken_out)
+    if "fix" in seen and seen["fix_ok"] is None:  # the fix hit a limit: no verdict on it either way
+        return not_checked(case, f"its fix {seen['fix_out']}")
     row = {"name": case["name"], "kind": "example", "broken_runs": bool(ran_ok), "fix_tried": "fix" in seen,
            "fix_runs": seen.get("fix_ok") is True, "fix_shown": bool(body and "A fix that does run" in body),
            "fix": seen.get("fix", ""), "fix_out": seen.get("fix_out", ""), "body": body or f"(quiet: {why})"}
-    limit = "fix" in seen and seen["fix_ok"] is None  # the fix hit a limit: no verdict on it
-    row["right"] = None if want is None or limit else (row["fix_runs"] and seen.get("fix_out") == want) or (
+    row["right"] = None if want is None else (row["fix_runs"] and seen.get("fix_out") == want) or (
         bool(ran_ok) and not seen and broken_out == want)
     return row
 
