@@ -274,3 +274,10 @@ def test_example_paths_are_url_encoded(fake):
         return [{"filename": "examples/my #1.trawl", "status": "added"}] if "page=1" in path else []
     t.check_pr(Path("."), "u", "m", gh_get, PR)
     assert asked == ["/repos/connabyss/trawl/contents/examples/my%20%231.trawl?ref=abcdef1234"]
+
+
+def test_a_labeled_issue_with_only_a_title_gets_answered(fake):
+    it = {"number": 8, "title": "How do I count the primes below 1000?", "body": None, "user": {"login": "x"}}
+    c = Clerk(GH(labeled=[it], issues={8: it}))
+    t.run(c, REPO)
+    assert [p[0] for p in c.posts] == [8] and "count the primes" in fake["asked"][0]

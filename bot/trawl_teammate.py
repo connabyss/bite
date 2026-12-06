@@ -32,8 +32,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.parse
 import urllib.request
+from urllib.parse import quote
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -248,7 +248,7 @@ def check_pr(clone, url, model, gh_get, pr):
     results, slow = [], []
     for f in progs[:MAX_EXAMPLES]:
         folder = f["filename"].rsplit("/", 1)[0]
-        src = gh_get(f"/repos/{REPO}/contents/{urllib.parse.quote(f['filename'])}?ref={sha}", raw=True)
+        src = gh_get(f"/repos/{REPO}/contents/{quote(f['filename'])}?ref={sha}", raw=True)
         ok, out = run_code(Path(clone), src, folder)
         if ok is None:
             slow.append(f["filename"])
@@ -301,7 +301,8 @@ def run(clerk, repo):
     for it in clerk.gh.pages(f"/repos/{repo}/issues?state=open&labels={LABEL}&since={st['since']}", limit=10):
         stamp = clerk.gh.get(f"/repos/{repo}/pulls/{it['number']}")["head"]["sha"] if "pull_request" in it else "asked"
         if done.get(f"l{it['number']}") != stamp:
-            asks.append((f"l{it['number']}", stamp, it["number"], it.get("body") or "", it["user"]["login"]))
+            question = f"{it.get('title') or ''}\n{it.get('body') or ''}".strip()  # a title alone can be the question
+            asks.append((f"l{it['number']}", stamp, it["number"], question, it["user"]["login"]))
     for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open"):
         user = pr.get("user") or {}
         if (pr.get("draft") or user.get("type") == "Bot" or user.get("login") in (OWNER, me)
