@@ -309,7 +309,7 @@ TRAWL_STUCK = "Comment `/trawl` followed by your question, and the local Trawl b
 
 
 FOOT = ("\n\nOne starter issue per person at a time, so everyone gets a turn. Comment here to claim it.\n\n"
-        f"{MARK}\n<sub>Opened by night-clerk-bite[bot] on CH's PC. The idea came from a local model; every number "
+        f"{MARK}\n<sub>Opened by night-clerk-bite[bot] on the maintainer's PC. The idea came from a local model; every number "
         "above was recomputed by code before posting.</sub>")
 
 

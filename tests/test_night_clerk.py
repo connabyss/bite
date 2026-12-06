@@ -154,6 +154,55 @@ def test_model_text_cannot_ping_link_or_inject_html():
     assert "z" * 700 not in body
 
 
+def test_a_garbled_answer_does_not_spill_one_part_into_another():
+    spilled = {"what": "Footers show tags as code. why':'The bot missed pushes. learn':'Poll cheaply.'}",
+               "why": "The bot missed pushes.", "learn": 'Poll cheaply. "what": "x"'}
+    parts = nc.tidy(spilled)
+    assert parts == {"what": "Footers show tags as code.", "why": "The bot missed pushes.", "learn": "Poll cheaply."}
+    assert nc.tidy({"what": "Why it matters: speed", "why": "w", "learn": "l"})["what"] == "Why it matters: speed"
+
+
+def test_the_public_verdict_wins_over_a_lagging_state_file():
+    # the edit for def5678 landed but the state file still says abc1234 (a crash before saving); the PR is back
+    # on abc1234, so the comment names a commit the PR isn't on: weigh it again
+    gh = ReviewGitHub(pulls=[pr(sha="abc1234def")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment("def5678")]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run()
+    assert [m for m, _, _ in gh.writes] == ["PATCH"] and "`abc1234`" in gh.writes[0][2]["body"]
+
+
+def test_a_repo_that_fails_gets_a_fresh_token_next_time():
+    forgot = []
+    def token_for(cfg, repo):
+        raise urllib.error.URLError("401 bad credentials")
+    token_for.forget = forgot.append
+    nc.run_repos({**nc.DEFAULTS, "jobs": {}, "repos": ["connabyss/bite"]}, FakeBrain(), state(), NOW, lambda m: None,
+                 token_for=token_for)
+    assert forgot == ["connabyss/bite"]
+
+
+def test_a_cached_token_github_rejects_is_dropped_even_when_the_jobs_catch_the_401(monkeypatch):
+    def refuse(req, timeout=60):
+        raise urllib.error.HTTPError(req.full_url, 401, "Bad credentials", {}, None)
+    monkeypatch.setattr(nc.urllib.request, "urlopen", refuse)
+    cached, forgot = nc.GitHub("old-token"), []
+    def token_for(cfg, repo):
+        return cached
+    token_for.forget = forgot.append
+    said = []
+    nc.run_repos({**nc.DEFAULTS, "jobs": dict(REF), "repos": ["connabyss/bite"]}, FakeBrain(), state(), NOW,
+                 said.append, token_for=token_for, quick=True)
+    assert cached.rejected and forgot == ["connabyss/bite"]
+
+
+def test_a_tag_the_note_talks_about_stays_readable():
+    # trawl #105: "checks that the footer starts with <sub>" was posted as "starts with and ends with ."
+    said = nc.clean("the footer starts with <sub> and ends with </sub>, not <img src=x>")
+    assert said == "the footer starts with `<sub>` and ends with `</sub>`, not"
+
+
 def test_long_dashes_are_swapped_for_plain_ones():
     gh = FakeGitHub(pulls=[pr()], files={7: [f("a.py")]})
     clerk(gh, FakeBrain(local={**GOOD, "learn": "Pin it\u2014small rules work."})).run()
@@ -386,7 +435,7 @@ def test_dry_run_loop_keeps_its_first_start_time(tmp_path, monkeypatch):
     clock = iter(range(NOW, NOW + 10_000, 600))
     monkeypatch.setattr(nc.time, "time", lambda: next(clock))
     seen = []
-    monkeypatch.setattr(nc.Clerk, "run", lambda self: seen.append(self.state["since"]))
+    monkeypatch.setattr(nc.Clerk, "run", lambda self, quick=False: seen.append(self.state["since"]))
 
     def sleep(_):
         if len(seen) >= 3:
@@ -476,6 +525,11 @@ class ReviewGitHub(FakeGitHub):
             return self.inline
         return super().pages(path, limit)
 
+    def get(self, path):  # the referee reads the pull request again to see it wasn't pushed while it read
+        if "/pulls/" in path:
+            return next(p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[1]))
+        return super().get(path)
+
 
 class RefBrain(FakeBrain):
     def local(self, system, user, schema):
@@ -499,7 +553,7 @@ def test_referee_weighs_the_bots_and_suggests_never_pushes():
     assert (method, path) == ("POST", "/repos/connabyss/bite/issues/7/comments")
     body = data["body"]
     assert body.startswith(nc.REF_MARK) and "bot referee for `abc1234`" in body
-    assert "**Verdict: bots disagree**" in body  # two bots spoke
+    assert "**The bots disagree.**" in body  # two bots spoke
     assert "- **fix it** · None crashes the parser (coderabbitai)." in body and "if x is None:" in body
     assert "- **skip it** · rename a variable" in body and "ignored" not in body  # no change shown for a skip
     assert "merge it now" not in body  # only the three calls it may make
@@ -526,8 +580,26 @@ def test_referee_never_calls_a_pr_safe_when_the_model_gave_nothing_usable():
         def local(self, system, user, schema):
             return {"agree": True, "points": [{"what": "x", "bot": "y", "call": "merge it now", "why": ""}]}
     gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
-    clerk(gh, Empty(), jobs=REF).run()
-    body = gh.writes[0][2]["body"]
+    c = clerk(gh, Empty(), jobs=REF)
+    c.run()
+    assert gh.writes == [] and "connabyss/bite#7" not in c.state["refereed"]  # unusable is not "safe": try again
+    mine = {"id": 77, "user": CLERK, "updated_at": OLD, "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for "
+            "`abc1234`\n- **fix it** · old point"}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()], comments={7: [mine]})
+    clerk(gh, Empty(), st=state(refereed={"connabyss/bite#7": OLD}), jobs=REF).run()
+    assert gh.writes == []  # an unusable answer never turns an earlier "fix it" into an all clear
+
+    class Clear(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True, "points": []}
+    c = clerk(gh, Clear(), jobs=REF)
+    c.run()  # a real empty answer with nothing said before: no comment, and it doesn't ask again every pass
+    gh2 = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    c2 = clerk(gh2, Clear(), jobs=REF)
+    c2.run()
+    assert gh2.writes == [] and "connabyss/bite#7" in c2.state["refereed"]
+    body = gh.writes[0][2]["body"]  # with an earlier verdict, a real empty answer clears it
+    assert gh.writes[0][0] == "PATCH" and "old point" not in body and "All clear at `abc1234`" in body
     assert "safe to merge" not in body and "Read the bots' comments yourself" in body
 
 
@@ -578,9 +650,182 @@ def test_a_new_chatty_comment_does_not_wake_an_old_change_request():
 def test_a_badly_shaped_model_answer_still_makes_a_safe_note():
     for answer in ({"points": "fix everything"}, {"points": ["x", None]}, ["not", "a", "dict"]):
         body = nc.referee_body("abc1234", {"a", "b"}, answer, "a model")
-        assert "Read the bots' comments yourself" in body and "**Verdict:" not in body  # no agree answer, no verdict
-    assert "**Verdict:" not in nc.referee_body("abc1234", {"a", "b"}, {"agree": "yes", "points": []}, "m")
-    assert "bots agree" in nc.referee_body("abc1234", {"a", "b"}, {"agree": True, "points": []}, "m")
+        assert "Read the bots' comments yourself" in body and "disagree" not in body  # no agree answer, no verdict
+    assert "disagree" not in nc.referee_body("abc1234", {"a", "b"}, {"agree": "yes", "points": []}, "m")
+    # only a disagreement is news: "bots agree" read like a pass on top of a fix list
+    agree = nc.referee_body("abc1234", {"a", "b"}, {"agree": True, "points": []}, "m")
+    assert "agree" not in agree and "All clear at `abc1234`" in agree
+    assert "The bots disagree." in nc.referee_body("abc1234", {"a", "b"}, {"agree": False, "points": []}, "m")
+
+
+def test_referee_notes_are_one_line_and_never_glued_to_the_verdict():
+    body = nc.referee_body("abc1234", {"a"}, {"points": []}, "m", unread=4, clipped=True)
+    assert "merge.\n\n_4 older bot remarks didn't fit" in body and body.count("\n_") == 1
+    assert "CH's PC" not in body and "the maintainer's PC" in body
+
+
+def ref_comment(sha="abc1234"):
+    return {"id": 77, "user": CLERK, "created_at": OLD, "updated_at": OLD,
+            "body": f"{nc.REF_MARK}\n**Night Clerk** · bot referee for `{sha}`\n\n- **fix it** · None crashes it"}
+
+
+def test_a_new_push_gets_the_verdict_weighed_again_within_a_minute():
+    # the verdict was for abc1234 and no bot spoke since; the contributor pushed def5678 with the fix
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    brain = RefBrain()
+    c = clerk(gh, brain, st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    [(method, path, data)] = gh.writes
+    assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/77")
+    assert "bot referee for `def5678`" in data["body"]
+    assert "New commits landed after these remarks" in brain.calls[0][2]
+    assert c.state["refereed_sha"]["connabyss/bite#7"] == "def5678aaa"
+    c.run(quick=True)  # the same head again: nothing to do, not even a model call
+    assert len(gh.writes) == 1 and len(brain.calls) == 1
+
+
+def test_the_quick_look_leaves_unmoved_and_unrefereed_prs_alone():
+    gh = ReviewGitHub(pulls=[pr(sha="abc1234def"), pr(8, sha="fff0000")], files={7: [f("a.py")], 8: [f("b.py")]},
+                      reviews=[rabbit_review()], comments={7: [ref_comment()]})
+    brain = RefBrain()
+    clerk(gh, brain, st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == [] and brain.calls == []  # #8 has no verdict yet: that waits for a full pass
+
+
+def test_the_quick_look_skips_drafts_and_skipped_authors_like_the_full_pass():
+    st = {"connabyss/bite#7": "abc1234def", "connabyss/bite#8": "abc1234def"}
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa", draft=True), pr(8, sha="def5678aaa", login="dependabot[bot]")],
+                      files={7: [f("a.py")], 8: [f("b.py")]}, reviews=[rabbit_review()],
+                      comments={7: [ref_comment()], 8: [ref_comment()]})
+    brain = RefBrain()
+    clerk(gh, brain, st=state(refereed=dict.fromkeys(st, SINCE), refereed_sha=dict(st)), jobs=REF).run(quick=True)
+    assert gh.writes == [] and brain.calls == []
+
+
+def test_a_push_while_the_referee_reads_waits_for_the_next_look():
+    class Moving(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "head": {"sha": "9999999aaa"}}
+    gh = Moving(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                comments={7: [ref_comment()]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    assert gh.writes == [] and c.state["refereed_sha"]["connabyss/bite#7"] == "abc1234def"
+
+
+def test_a_new_head_that_shares_the_first_seven_characters_still_counts_as_moved():
+    assert nc.same_commit("abc1234" + "0" * 33, "abc1234" + "0" * 33)
+    assert not nc.same_commit("abc1234" + "1" * 33, "abc1234" + "0" * 33)
+    assert nc.same_commit("abc1234" + "1" * 33, "abc1234")  # only 7 known (read off a comment): best we can do
+    full_old, full_new = "abc1234" + "0" * 33, "abc1234" + "1" * 33
+    gh = ReviewGitHub(pulls=[pr(sha=full_new)], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": full_old}),
+          jobs=REF).run(quick=True)
+    assert [m for m, _, _ in gh.writes] == ["PATCH"]
+
+
+def test_a_pr_closed_while_the_referee_reads_is_left_alone():
+    class Closed(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "state": "closed"}
+    gh = Closed(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == []
+
+
+def test_a_pr_made_a_draft_while_the_referee_reads_is_left_alone():
+    class Drafted(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "draft": True}
+    gh = Drafted(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                 comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == []
+
+
+def test_skip_only_answers_post_nothing_and_a_garbled_one_never_clears_a_fix():
+    class Skips(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True, "points": [{"what": "rename x", "bot": "b", "call": "skip it", "why": "style",
+                                               "change": ""}]}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    clerk(gh, Skips(), jobs=REF).run()
+    assert gh.writes == []  # nothing to act on: no first comment
+    class Garbled(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True}
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    c = clerk(gh, Garbled(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    assert gh.writes == [] and c.state["refereed_sha"]["connabyss/bite#7"] == "abc1234def"  # tried again next look
+
+
+def test_a_verdict_from_before_heads_were_remembered_is_read_off_its_comment():
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment("abc1234")]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}), jobs=REF)
+    c.run()
+    assert [m for m, _, _ in gh.writes] == ["PATCH"] and "`def5678`" in gh.writes[0][2]["body"]
+
+
+def test_the_loop_looks_for_new_pushes_every_minute_between_full_passes(tmp_path, monkeypatch):
+    (tmp_path / "night_clerk.json").write_text(json.dumps({"app_id": "1", "dry_run": True}), encoding="utf-8")
+    (tmp_path / nc.DEFAULTS["key_file"]).write_text("not a real key", encoding="utf-8")
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    asked = []
+    monkeypatch.setattr(nc, "install_token", lambda cfg, repo: asked.append(repo) or FakeGitHub())
+    now = [float(NOW)]
+    monkeypatch.setattr(nc.time, "time", lambda: now[0])
+    seen = []
+    monkeypatch.setattr(nc.Clerk, "run", lambda self, quick=False: seen.append(quick))
+
+    def sleep(s):
+        assert s <= 60
+        now[0] += s
+        if len(seen) >= 11:
+            raise StopIteration
+    monkeypatch.setattr(nc.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        nc.main(["--config", str(tmp_path / "night_clerk.json")])
+    # a full pass, four quick looks a minute apart, then the next full pass five minutes after the first
+    assert seen == [False, True, True, True, True, False, True, True, True, True, False]
+    assert len(asked) == 1  # one app token, reused, not one a minute
+
+
+def test_after_github_rejects_a_token_the_next_pass_asks_for_a_fresh_one(tmp_path, monkeypatch):
+    (tmp_path / "night_clerk.json").write_text(json.dumps({"app_id": "1", "dry_run": True}), encoding="utf-8")
+    (tmp_path / nc.DEFAULTS["key_file"]).write_text("not a real key", encoding="utf-8")
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    handed = []
+    monkeypatch.setattr(nc, "install_token", lambda cfg, repo: handed.append(FakeGitHub()) or handed[-1])
+    now = [float(NOW)]
+    monkeypatch.setattr(nc.time, "time", lambda: now[0])
+    used = []
+
+    def run(self, quick=False):
+        used.append(self.gh)
+        if len(used) == 1:
+            self.gh.rejected = True  # GitHub said 401 and a job caught it
+    monkeypatch.setattr(nc.Clerk, "run", run)
+
+    def sleep(s):
+        now[0] += s
+        if len(used) >= 3:
+            raise StopIteration
+    monkeypatch.setattr(nc.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        nc.main(["--config", str(tmp_path / "night_clerk.json")])
+    assert used[1] is not used[0] and used[2] is used[1]  # a fresh token after the 401, then reused
 
 
 def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():

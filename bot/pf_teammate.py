@@ -43,7 +43,7 @@ SYSTEM = ("You write programs in Past Forever, a small programming language (10-
 PF_WORDS = re.compile(r"\b(show|forever|digits?|loop|settle|ends in|repeat|hunt|why|10-adic|program|syntax|"
                       r"example|\d+\s*/\s*\d+)\b", re.I)
 ENGINE_FILES = {"forever.js", "cli.js"}
-HEAD = ("**Past Forever bot** (a local model, pf-qwen7b, running on CH's PC. Not a person, and it can be wrong.)")
+HEAD = ("**Past Forever bot** (a local model, pf-qwen7b, running on the maintainer's PC. Not a person, and it can be wrong.)")
 FOOT = ("\n\n<sub>Every program here was run in Past Forever (`node cli.js`) before posting, and the output shown "
         "is what the engine printed. This bot only comments: it never approves or merges. A maintainer has the "
         "final word.</sub>")
