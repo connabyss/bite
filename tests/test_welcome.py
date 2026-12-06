@@ -43,7 +43,7 @@ def test_the_owner_and_bots_are_never_welcomed_on_issues():
 def test_pull_request_checks_never_overlap_and_read_every_page():
     pr_job = FLOW.split("  pull-requests:\n", 1)[1]
     assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
-    assert pr_job.count("gh api --paginate") == 2  # the PR list and each PR's comments
+    assert pr_job.count("gh api --paginate") == 3  # the PR list, each PR's comments and a merged PR's files
 
 
 def test_an_owner_comment_after_the_merge_counts_as_the_thank_you():
@@ -66,6 +66,7 @@ case "$args" in
   *"pulls/6/files"*) printf 'examples/armstrong.trawl\nplayground/index.html\ntests/test_trawl.py\n' ;;
   *"pulls/16/files"*) echo "README.md" ;;
   *"author:bob is:pull-request is:merged merged:<"*) echo 2 ;;
+  *"author:lee is:pull-request is:merged merged:<"*) echo "HTTP 502" >&2; exit 1 ;;
   *"search/issues"*) echo 0 ;;
   *"/comments -f body="*) printf '%s\n===\n' "$args" >> "$FAKE_LOG" ;;
 esac
@@ -91,7 +92,9 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              + "12\tgina\tUser\topen\t-" + t               # opened a PR here before this one: nothing
              + "13\thal\tUser\topen\t-" + t                # greeted by the old workflow (no marker): nothing
              + "14\tivy\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # thanked by the old workflow: nothing
-             + "15\tjo\tUser\tclosed\t2026-12-02T01:00:00Z" + t)  # the owner thanked them by hand: nothing
+             + "15\tjo\tUser\tclosed\t2026-12-02T01:00:00Z" + t  # the owner thanked them by hand: nothing
+             # the merge count lookup failed: no wrong "first" thank-you, no marker, so the next run tries again
+             + "17\tlee\tUser\tclosed\t2026-12-02T01:00:00Z" + t)
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
                OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto", NAME="Bite",
                RELEASE_NOTE="Next release.", PLAYGROUND="^playground/",
@@ -108,3 +111,4 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
     assert ("Merged! Thank you, @kim. **Typo in the README** is part of Bite now, in the docs. "
             "That's your first merged pull request here. Next release.") in posts[2]
     assert "It closes" not in posts[2]
+    assert not any("issues/17/comments" in p for p in posts)

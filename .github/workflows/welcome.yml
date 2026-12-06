@@ -86,13 +86,13 @@ jobs:
             what=$(sed -E 's/^[a-z]+(\([^)]*\))?!?: *//' <<<"$title")
             # "docs(x): the nine numbers" reads as "The nine numbers" (tr, not ${what^}: macOS has bash 3.2)
             what="$(printf '%s' "${what:0:1}" | tr '[:lower:]' '[:upper:]')${what:1}"
-            files=$(gh api "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename')
+            files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename') || return
             where=""
             if grep -q '^examples/' <<<"$files"; then where="the examples"; fi
             if [ -n "$PLAYGROUND" ] && grep -qE "$PLAYGROUND" <<<"$files"; then where="${where:+$where and }the playground"; fi
             if [ -z "$where" ] && grep -qiE '(^docs/|\.md$)' <<<"$files"; then where="the docs"; fi
             # merged before this one, so the count is right even before search has seen this merge
-            before=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request is:merged merged:<$merged" --jq .total_count)
+            before=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request is:merged merged:<$merged" --jq .total_count) || return
             n=$((before + 1))
             case $((n % 100)) in 11|12|13) suf=th ;; *) case $((n % 10)) in 1) suf=st ;; 2) suf=nd ;; 3) suf=rd ;; *) suf=th ;; esac ;; esac
             text="Merged! Thank you, @$author. **$what** is part of $NAME now${where:+, in $where}."
@@ -119,7 +119,8 @@ jobs:
               if grep -qF -e "$thanks_mark" -e "Merged! Thank you, @" <<<"$said"; then continue; fi
               # the maintainer already thanked them by hand after the merge: one thank-you per merge, never two
               if grep -qF "$owner_mark" <<<"$said"; then echo "#$number: already thanked by @$OWNER_LOGIN"; continue; fi
-              body=$(thank_you "$number" "$author" "$merged" "$title" "$closes")
+              # a failed lookup posts nothing (no marker), so the next run tries again
+              body=$(thank_you "$number" "$author" "$merged" "$title" "$closes") || { echo "#$number: lookup failed, will retry"; continue; }
             elif [ "$state" = "open" ]; then
               if grep -qF -e "$hi_mark" -e "thanks for your first pull request to Bite" <<<"$said"; then continue; fi
               # first-timer = nothing by them here before this PR (later PRs don't count against it)
