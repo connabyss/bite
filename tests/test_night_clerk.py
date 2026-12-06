@@ -183,6 +183,20 @@ def test_a_repo_that_fails_gets_a_fresh_token_next_time():
     assert forgot == ["connabyss/bite"]
 
 
+def test_a_cached_token_github_rejects_is_dropped_even_when_the_jobs_catch_the_401(monkeypatch):
+    def refuse(req, timeout=60):
+        raise urllib.error.HTTPError(req.full_url, 401, "Bad credentials", {}, None)
+    monkeypatch.setattr(nc.urllib.request, "urlopen", refuse)
+    cached, forgot = nc.GitHub("old-token"), []
+    def token_for(cfg, repo):
+        return cached
+    token_for.forget = forgot.append
+    said = []
+    nc.run_repos({**nc.DEFAULTS, "jobs": dict(REF), "repos": ["connabyss/bite"]}, FakeBrain(), state(), NOW,
+                 said.append, token_for=token_for, quick=True)
+    assert cached.rejected and forgot == ["connabyss/bite"]
+
+
 def test_a_tag_the_note_talks_about_stays_readable():
     # trawl #105: "checks that the footer starts with <sub>" was posted as "starts with and ends with ."
     said = nc.clean("the footer starts with <sub> and ends with </sub>, not <img src=x>")
@@ -691,6 +705,29 @@ def test_a_push_while_the_referee_reads_waits_for_the_next_look():
               jobs=REF)
     c.run(quick=True)
     assert gh.writes == [] and c.state["refereed_sha"]["connabyss/bite#7"] == "abc1234def"
+
+
+def test_a_new_head_that_shares_the_first_seven_characters_still_counts_as_moved():
+    assert nc.same_commit("abc1234" + "0" * 33, "abc1234" + "0" * 33)
+    assert not nc.same_commit("abc1234" + "1" * 33, "abc1234" + "0" * 33)
+    assert nc.same_commit("abc1234" + "1" * 33, "abc1234")  # only 7 known (read off a comment): best we can do
+    full_old, full_new = "abc1234" + "0" * 33, "abc1234" + "1" * 33
+    gh = ReviewGitHub(pulls=[pr(sha=full_new)], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": full_old}),
+          jobs=REF).run(quick=True)
+    assert [m for m, _, _ in gh.writes] == ["PATCH"]
+
+
+def test_a_pr_made_a_draft_while_the_referee_reads_is_left_alone():
+    class Drafted(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "draft": True}
+    gh = Drafted(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                 comments={7: [ref_comment()]})
+    clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == []
 
 
 def test_skip_only_answers_post_nothing_and_a_garbled_one_never_clears_a_fix():

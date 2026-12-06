@@ -161,6 +161,7 @@ def write_allowed(method, path):
 class GitHub:
     def __init__(self, token=None, scheme="token"):
         self.token, self.scheme = token, scheme
+        self.rejected = False  # GitHub said 401 to this token: the jobs catch the error, the token cache reads this
 
     def call(self, method, path, data=None, accept="application/vnd.github+json"):
         if not write_allowed(method, path.split("?")[0]):
@@ -172,8 +173,13 @@ class GitHub:
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
             req.add_header("Authorization", f"{self.scheme} {self.token}")
-        with urllib.request.urlopen(req, timeout=60) as r:
-            body = r.read().decode("utf-8")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                body = r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                self.rejected = True
+            raise
         return json.loads(body) if body and accept.endswith("json") else body
 
     def get(self, path):
@@ -476,6 +482,11 @@ def snippet(text, limit=400):
 REF_SHA = re.compile(r"bot referee for `([0-9a-f]{7,40})`")
 
 
+def same_commit(head, seen):
+    """seen is a full SHA from the state file, or 7 characters read off a comment: compare as much as we have."""
+    return bool(seen) and (head == seen if len(seen) == 40 else head.startswith(seen))
+
+
 def referee_body(sha, voices, answer, who, unread=0, clipped=False):
     raw = (answer or {}).get("points") if isinstance(answer, dict) else None
     points = [p for p in (raw if isinstance(raw, list) else [])
@@ -746,7 +757,7 @@ class Clerk:
             key = f"{repo}#{pr['number']}"
             if pr.get("draft") or pr["user"]["login"] in self.cfg["skip_authors"]:
                 continue  # the same pull requests the full pass leaves alone
-            if shas.get(key) and not pr["head"]["sha"].startswith(shas[key][:7]):
+            if shas.get(key) and not same_commit(pr["head"]["sha"], shas[key]):
                 try:
                     self.referee(repo, pr)
                 except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
@@ -759,12 +770,12 @@ class Clerk:
         mine = [c for c in talk if c["user"]["login"] == self.cfg["bot_login"] and REF_MARK in (c.get("body") or "")]
         if mine:  # the public verdict says which commit it weighed: trust it over the state file, which can lag
             m = REF_SHA.search(mine[0].get("body") or "")  # (a crash after the edit, or a verdict from before heads
-            if m and not (shas.get(key) or "").startswith(m.group(1)):  # were remembered)
+            if m and not (shas.get(key) or "").startswith(m.group(1)):  # keep the full SHA when they agree  # were remembered)
                 shas[key] = m.group(1)
         said = self.remarks(repo, pr["number"], talk)
         last = self.state["refereed"].get(key)
         # new commits since the verdict: its points may be fixed now, so weigh them again against the new diff
-        moved = bool(mine) and bool(shas.get(key)) and not head.startswith(shas[key][:7])
+        moved = bool(mine) and bool(shas.get(key)) and not same_commit(head, shas[key])
         if last is None and not moved:  # no verdict yet: a bot must have asked for a change since it started watching
             if not any(asks and t > self.state["since"] for t, _, _, asks in said):
                 return False
@@ -782,8 +793,10 @@ class Clerk:
             parts.append(piece)
             heard.add(who)
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
-        if moved and self.gh.get(f"/repos/{repo}/pulls/{pr['number']}")["head"]["sha"] != head:
-            return False  # pushed again while reading: the verdict would name a commit it didn't read; next look
+        if moved:
+            now_pr = self.gh.get(f"/repos/{repo}/pulls/{pr['number']}")
+            if now_pr["head"]["sha"] != head or now_pr.get("draft"):
+                return False  # pushed again (or made a draft) while reading: leave it for the next look
         full = diff_text(files)
         diff = full[: self.cfg["local_max_chars"] // 3]
         clipped = len(full) > len(diff) or any(len(text) > 3000 for _, _, text, _ in said[:len(parts)])
@@ -905,12 +918,17 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
     """One pass over every repo. A repo that fails (say, the app isn't installed there) is logged and skipped; the
     repos after it still get their turn. quick: only the referee's look for new commits."""
     token_for = token_for or install_token
+    forget = getattr(token_for, "forget", lambda r: None)
     for repo in cfg["repos"]:
+        gh = None
         try:
-            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).run(quick)
+            gh = token_for(cfg, repo)
+            Clerk({**cfg, "repos": [repo]}, gh, brain, state, now, log).run(quick)
         except (urllib.error.URLError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
             log(f"~ {repo} stopped this pass: {e}. Trying again next pass.")
-            getattr(token_for, "forget", lambda r: None)(repo)  # a rejected token: ask for a fresh one next time
+            forget(repo)  # it may have been the token: ask for a fresh one next time
+        if getattr(gh, "rejected", False):  # a 401 the jobs caught and logged themselves
+            forget(repo)
 
 
 def main(argv=None):
