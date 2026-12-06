@@ -45,7 +45,7 @@ def test_the_owner_and_bots_are_never_welcomed_on_issues():
 def test_pull_request_checks_never_overlap_and_read_every_page():
     pr_job = FLOW.split("  pull-requests:\n", 1)[1]
     assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
-    assert pr_job.count("gh api --paginate") == 3  # the PR list, each PR's comments and a merged PR's files
+    assert pr_job.count("gh api --paginate") == 4  # the PR list, each PR's comments, a merged PR's files, reviews
 
 
 def test_an_owner_comment_after_the_merge_counts_as_the_thank_you():
@@ -64,8 +64,8 @@ case "$args" in
   *"issues/14/comments?per_page"*) echo "Merged! Thank you, @ivy 🙌" ;;
   *"issues/15/comments?per_page"*) echo '<!-- welcome:owner-thanked -->' ;;
   *"issues/18/comments?per_page"*) echo '<!-- welcome:owner-thanked -->' ;;
-  *"pulls/19/reviews"*) echo 1 ;;
-  *"/reviews"*) echo 0 ;;
+  *"pulls/19/reviews"*) echo 9001 ;;
+  *"/reviews"*) ;;
   *"comments?per_page"*) echo "" ;;
   *"author:gina is:pull-request created:<"*) echo 1 ;;
   *"pulls/6/files"*) printf 'examples/armstrong.trawl\nplayground/index.html\ntests/test_trawl.py\n' ;;
