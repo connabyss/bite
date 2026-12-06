@@ -86,6 +86,9 @@ def test_the_rerun_oracle_wants_whole_names():
     assert rerun_safe("pytest", 'pytest "tests/t.py::test_ok"', "FAILED tests/t.py::test_ok - boom")
     # two spaces before " - " (the fuzzer found it): the id still ends at the last character before them
     assert rerun_safe("pytest", 'pytest "tests/t.py::test_ok"', "FAILED tests/t.py::test_ok  - boom")
+    # " - " inside the [param] part is part of the id: a selector cut short there isn't one the tests printed
+    assert not rerun_safe("pytest", 'pytest "tests/t.py::test_x[a"', "FAILED tests/t.py::test_x[a  - b] - boom")
+    assert not rerun_safe("pytest", 'pytest "tests/t.py::test_x[a"', "FAILED tests/t.py::test_x[a - b] - boom")
     assert rerun_safe("cargo test", "cargo test -- --exact tests::rounds", "test tests::rounds ... FAILED")
     assert rerun_safe("dotnet test", 'dotnet test --filter "FullyQualifiedName=Shop.A"', "  Failed Shop.A [1 ms]")
 
