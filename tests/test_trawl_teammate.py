@@ -281,3 +281,36 @@ def test_a_labeled_issue_with_only_a_title_gets_answered(fake):
     c = Clerk(GH(labeled=[it], issues={8: it}))
     t.run(c, REPO)
     assert [p[0] for p in c.posts] == [8] and "count the primes" in fake["asked"][0]
+
+
+def test_sandbox_ref_or_fix_at_a_limit_is_not_scored(fake, monkeypatch):
+    runs = {"ref": (None, "didn't finish in 60 seconds")}
+    monkeypatch.setattr(t, "run_code", lambda clone, prog, *a, **k: runs.get(prog, (False, "~ broken")))
+    case = {"name": "x", "broken": "bad", "ref": "ref"}
+    assert sb.try_example(Path("."), "u", "m", case)["kind"] == "slow"
+    assert sb.try_question(Path("."), "u", "m", {"name": "q", "question": "count primes", "ref": "ref"})["kind"] == "slow"
+    runs.update(ref=(True, "56"), fix=(None, "didn't finish in 60 seconds"))
+    fake["answers"] = ["fix"]
+    row = sb.try_example(Path("."), "u", "m", case)
+    assert row["fix_tried"] and not row["fix_runs"] and row["right"] is None
+
+
+def test_sandbox_scores_the_run_check_pr_saw(fake, monkeypatch):
+    seq = iter([(None, "didn't finish in 60 seconds")])
+    monkeypatch.setattr(t, "run_code", lambda *a, **k: next(seq))
+    row = sb.try_example(Path("."), "u", "m", {"name": "x", "broken": "slow"})
+    assert row["kind"] == "slow"  # one run only: the sandbox doesn't run the program a second time
+
+
+def test_a_labeled_outside_pr_is_checked_once_per_commit(fake, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, model, gh_get, pr: (checked.append(pr["number"]) or "b", "ok"))
+    pr = {"number": 4, "user": {"login": "contributor", "type": "User"}, "head": {"sha": "abc"},
+          "updated_at": "2026-12-06T00:00:00Z"}
+    it = {"number": 4, "title": "t", "body": "", "user": {"login": "contributor"}, "pull_request": {}}
+    c = Clerk(GH(labeled=[it], pulls=[pr], issues={4: it}))
+    c.state["trawl_teammate"] = {"day": "2026-12-06", "posted": t.MAX_PER_DAY - 1}
+    t.run(c, REPO)
+    c.state["trawl_teammate"]["day"] = "2026-12-05"  # next day: the same commit must not be checked again
+    t.run(c, REPO)
+    assert checked == [4]

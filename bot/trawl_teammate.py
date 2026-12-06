@@ -319,15 +319,17 @@ def run(clerk, repo):
 
     checked = {}
 
-    def mark(key, value, sha):
+    def mark(key, value, sha, number):
         done[key] = sha if sha and key[0] in "lp" else value
+        if sha:  # a checked PR: both ways it can be queued (label, outside PR) are done for this commit
+            done[f"l{number}"] = done[f"p{number}"] = sha
 
     for key, value, number, question, who in asks:
         if (HERE / OFF).exists() or st["posted"] >= MAX_PER_DAY:
             return
         it = clerk.gh.get(f"/repos/{repo}/issues/{number}")
         if "pull_request" in it and number in checked:
-            mark(key, value, checked[number])
+            mark(key, value, checked[number], number)
             continue
         sha = None
         try:
@@ -344,7 +346,7 @@ def run(clerk, repo):
             clerk.log(f"{repo}#{number}: Trawl bot skipped ({e})")
             continue
         if body is None:
-            mark(key, value, sha)
+            mark(key, value, sha, number)
             checked[number] = sha
             clerk.log(f"{repo}#{number}: Trawl bot stayed quiet ({why})")
             continue
@@ -353,7 +355,7 @@ def run(clerk, repo):
         except OSError as e:
             clerk.log(f"{repo}#{number}: Trawl bot couldn't post ({e})")
             continue
-        mark(key, value, sha)
+        mark(key, value, sha, number)
         checked[number] = sha
         st["posted"] += 1
         clerk.log(f"{repo}#{number}: Trawl bot commented")

@@ -27,9 +27,19 @@ def want_of(clone, case):
     if not case.get("ref"):
         return None
     ok, out = t.run_code(clone, case["ref"])
+    if ok is None:  # the ref hit the time or output limit: no answer to score against
+        raise HitLimit(out)
     if not ok:
         raise ValueError(f"case {case['name']}: its ref program doesn't run: {out}")
     return out
+
+
+class HitLimit(Exception):
+    """A run went past the time or output limit, so the case can't be scored."""
+
+
+def not_checked(case, why):
+    return {"name": case["name"], "kind": "slow", "body": f"(not checked: {why})"}
 
 
 def fake_pr(case):
@@ -43,18 +53,19 @@ def fake_pr(case):
 
 
 def try_example(clone, url, model, case):
-    want = want_of(clone, case)
-    ran_ok, broken_out = t.run_code(clone, case["broken"])
-    if ran_ok is None:  # too slow or too loud to judge: reported apart, never counted as broken
-        return {"name": case["name"], "kind": "slow", "body": f"(not checked: {broken_out})"}
+    try:
+        want = want_of(clone, case)
+    except HitLimit as e:
+        return not_checked(case, f"its ref {e}")
     pr, gh_get = fake_pr(case)
-    seen, calls = {}, []
+    seen, first = {}, []
     real_run = t.run_code
 
-    def spy(cl, prog, *a, **k):  # the first run is the program as sent; the last later one is the fix it ended with
-        got = real_run(cl, prog, *a, **k)
-        calls.append(prog)
-        if len(calls) > 1:
+    def spy(cl, prog, *a, **k):  # the first run is the program as sent (scored as check_pr saw it); the last later
+        got = real_run(cl, prog, *a, **k)  # one is the fix it ended with
+        if not first:
+            first.append(got)
+        else:
             seen["fix"], seen["fix_out"], seen["fix_ok"] = prog, got[1], got[0]
         return got
     t.run_code = spy
@@ -62,16 +73,23 @@ def try_example(clone, url, model, case):
         body, why = t.check_pr(clone, url, model, gh_get, pr)
     finally:
         t.run_code = real_run
+    ran_ok, broken_out = first[0] if first else (None, why)
+    if ran_ok is None:  # too slow or too loud to judge: reported apart, never counted as broken
+        return not_checked(case, broken_out)
     row = {"name": case["name"], "kind": "example", "broken_runs": bool(ran_ok), "fix_tried": "fix" in seen,
-           "fix_runs": bool(seen.get("fix_ok")), "fix_shown": bool(body and "A fix that does run" in body),
+           "fix_runs": seen.get("fix_ok") is True, "fix_shown": bool(body and "A fix that does run" in body),
            "fix": seen.get("fix", ""), "fix_out": seen.get("fix_out", ""), "body": body or f"(quiet: {why})"}
-    row["right"] = None if want is None else (row["fix_runs"] and seen.get("fix_out") == want) or (
+    limit = "fix" in seen and seen["fix_ok"] is None  # the fix hit a limit: no verdict on it
+    row["right"] = None if want is None or limit else (row["fix_runs"] and seen.get("fix_out") == want) or (
         bool(ran_ok) and not seen and broken_out == want)
     return row
 
 
 def try_question(clone, url, model, case):
-    want = want_of(clone, case)
+    try:
+        want = want_of(clone, case)
+    except HitLimit as e:
+        return not_checked(case, f"its ref {e}")
     last, real_run = {}, t.run_code
 
     def spy(*a, **k):  # score Trawl's full output, not the comment's shortened copy of it
