@@ -913,6 +913,8 @@ def guess_test_command(folder: Path) -> str:
             t = ""
         if isinstance(t, str) and t and "no test specified" not in t:
             return "npm test"
+    if (f / "deno.json").is_file() or (f / "deno.jsonc").is_file():
+        return "deno test"
     if (f / "Cargo.toml").is_file():
         return "cargo test"
     if (f / "go.mod").is_file():

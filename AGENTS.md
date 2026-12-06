@@ -99,7 +99,7 @@ without your change, then call it again. "Couldn't check" is not a pass: say so.
   package. If they have no pipx: `python -m pip install --user pipx`, `python -m pipx ensurepath`, new window.
   Bite checks for git and the test runner (e.g. pytest) first and prints the install line if one is missing.
 - Optional `.bite.ini` in their repo, first line `[bite]` (older files with `[kit]` still work), then
-  `test_command = <their test command>` (Bite guesses pytest, npm test, cargo test, go test, dotnet test, Maven or Gradle when it isn't set; the project's own mvnw or gradlew first). `claim_command` runs one test
+  `test_command = <their test command>` (Bite guesses pytest, npm test, deno test, cargo test, go test, dotnet test, Maven or Gradle when it isn't set; the project's own mvnw or gradlew first). `claim_command` runs one test
   file (`{file}`) if adding the file to test_command doesn't work for their runner. For dotnet test Bite runs
   the claim test with `--filter "FullyQualifiedName~BiteClaim"` instead of a file path; for Maven with
   `-Dtest=BiteClaim*` and for Gradle with `--tests "*BiteClaim*"`, inside the claim's own module. Maven and Gradle

@@ -75,3 +75,21 @@ def test_npm_cargo_and_go_guesses(tmp_path):
     go_dir = tmp_path / "go"
     write(go_dir, "go.mod", "module example.com/demo\n")
     assert bite.guess_test_command(go_dir) == "go test ./..."
+
+
+@pytest.mark.parametrize("filename", ["deno.json", "deno.jsonc"])
+def test_deno_config_guesses_deno_test(tmp_path, filename):
+    write(tmp_path, filename, "{}\n")
+    assert bite.guess_test_command(tmp_path) == "deno test"
+
+
+def test_package_json_test_script_takes_precedence_over_deno(tmp_path):
+    write(tmp_path, "package.json", '{"scripts": {"test": "jest"}}')
+    write(tmp_path, "deno.json", "{}\n")
+    assert bite.guess_test_command(tmp_path) == "npm test"
+
+
+def test_package_json_without_test_script_falls_back_to_deno(tmp_path):
+    write(tmp_path, "package.json", '{"name": "demo"}')
+    write(tmp_path, "deno.json", "{}\n")
+    assert bite.guess_test_command(tmp_path) == "deno test"
