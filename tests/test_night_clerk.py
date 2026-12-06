@@ -154,6 +154,35 @@ def test_model_text_cannot_ping_link_or_inject_html():
     assert "z" * 700 not in body
 
 
+def test_a_garbled_answer_does_not_spill_one_part_into_another():
+    spilled = {"what": "Footers show tags as code. why':'The bot missed pushes. learn':'Poll cheaply.'}",
+               "why": "The bot missed pushes.", "learn": 'Poll cheaply. "what": "x"'}
+    parts = nc.tidy(spilled)
+    assert parts == {"what": "Footers show tags as code.", "why": "The bot missed pushes.", "learn": "Poll cheaply."}
+    assert nc.tidy({"what": "Why it matters: speed", "why": "w", "learn": "l"})["what"] == "Why it matters: speed"
+
+
+def test_the_public_verdict_wins_over_a_lagging_state_file():
+    # the edit for def5678 landed but the state file still says abc1234 (a crash before saving); the PR is back
+    # on abc1234, so the comment names a commit the PR isn't on: weigh it again
+    gh = ReviewGitHub(pulls=[pr(sha="abc1234def")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment("def5678")]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run()
+    assert [m for m, _, _ in gh.writes] == ["PATCH"] and "`abc1234`" in gh.writes[0][2]["body"]
+
+
+def test_a_repo_that_fails_gets_a_fresh_token_next_time():
+    forgot = []
+    def token_for(cfg, repo):
+        raise urllib.error.URLError("401 bad credentials")
+    token_for.forget = forgot.append
+    nc.run_repos({**nc.DEFAULTS, "jobs": {}, "repos": ["connabyss/bite"]}, FakeBrain(), state(), NOW, lambda m: None,
+                 token_for=token_for)
+    assert forgot == ["connabyss/bite"]
+
+
 def test_a_tag_the_note_talks_about_stays_readable():
     # trawl #105: "checks that the footer starts with <sub>" was posted as "starts with and ends with ."
     said = nc.clean("the footer starts with <sub> and ends with </sub>, not <img src=x>")

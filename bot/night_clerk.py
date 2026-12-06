@@ -384,9 +384,13 @@ def clean(text, limit=600):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+LEAK = re.compile(r"""\s*['"]?\b(?:what|why|learn)['"]?\s*[:=]\s*['"].*""", re.S)
+
+
 def tidy(answer):
-    """The three parts of an explanation, cleaned, or None if the model left one out."""
-    parts = {k: clean((answer or {}).get(k)) for k in ("what", "why", "learn")}
+    """The three parts of an explanation, cleaned, or None if the model left one out. A model that garbles its JSON
+    can spill the next part into this one (bite #331: "...as code. why':'The change fixes..."): cut it there."""
+    parts = {k: clean(LEAK.sub("", str((answer or {}).get(k) or ""))) for k in ("what", "why", "learn")}
     return parts if all(parts.values()) else None
 
 
@@ -753,9 +757,9 @@ class Clerk:
         shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         mine = [c for c in talk if c["user"]["login"] == self.cfg["bot_login"] and REF_MARK in (c.get("body") or "")]
-        if key not in shas and mine:  # a verdict from before Night Clerk remembered heads: read it off the comment
-            m = REF_SHA.search(mine[0].get("body") or "")
-            if m:
+        if mine:  # the public verdict says which commit it weighed: trust it over the state file, which can lag
+            m = REF_SHA.search(mine[0].get("body") or "")  # (a crash after the edit, or a verdict from before heads
+            if m and not (shas.get(key) or "").startswith(m.group(1)):  # were remembered)
                 shas[key] = m.group(1)
         said = self.remarks(repo, pr["number"], talk)
         last = self.state["refereed"].get(key)
@@ -906,6 +910,7 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
             Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).run(quick)
         except (urllib.error.URLError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
             log(f"~ {repo} stopped this pass: {e}. Trying again next pass.")
+            getattr(token_for, "forget", lambda r: None)(repo)  # a rejected token: ask for a fresh one next time
 
 
 def main(argv=None):
@@ -949,6 +954,8 @@ def main(argv=None):
         if repo not in tokens or tokens[repo][0] < time.time():
             tokens[repo] = (time.time() + 3000, install_token(cfg, repo))
         return tokens[repo][1]
+
+    token_for.forget = lambda repo: tokens.pop(repo, None)
 
     next_full = 0.0
     while True:
