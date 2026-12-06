@@ -89,6 +89,9 @@ def test_the_rerun_oracle_wants_whole_names():
     # " - " inside the [param] part is part of the id: a selector cut short there isn't one the tests printed
     assert not rerun_safe("pytest", 'pytest "tests/t.py::test_x[a"', "FAILED tests/t.py::test_x[a  - b] - boom")
     assert not rerun_safe("pytest", 'pytest "tests/t.py::test_x[a"', "FAILED tests/t.py::test_x[a - b] - boom")
+    # brackets in the path aren't the test's [param] part
+    assert rerun_safe("pytest", 'pytest "tests/[s]/t.py::test_x"', "FAILED tests/[s]/t.py::test_x - AssertionError: [1]")
+    assert rerun_safe("pytest", 'pytest "tests/[s]/t.py::test_x[a  - b]"', "FAILED tests/[s]/t.py::test_x[a  - b] - boom")
     assert rerun_safe("cargo test", "cargo test -- --exact tests::rounds", "test tests::rounds ... FAILED")
     assert rerun_safe("dotnet test", 'dotnet test --filter "FullyQualifiedName=Shop.A"', "  Failed Shop.A [1 ms]")
 
