@@ -133,7 +133,7 @@ def test_bots_itself_other_repos_off_switch_and_daily_cap(fake, tmp_path):
     many = Clerk(GH([comment(i, "/trawl count primes?", number=i) for i in range(1, 6)]))
     t.run(many, REPO)
     assert len(many.posts) == t.MAX_PER_DAY
-    (tmp_path / t.OFF).write_text("")
+    (tmp_path / t.OFF).write_text("", encoding="utf-8")
     off = Clerk(GH([comment(9, "/trawl count primes?")]))
     t.run(off, REPO)
     assert off.posts == [] and not t.answers(off)
@@ -175,7 +175,7 @@ def test_a_slow_example_is_named_not_called_broken(fake):
     assert "It runs." in body and "not checked: `examples/hunt.trawl`" in body
     only_slow, why = t.check_pr(Path("."), "u", "m", files_gh([{"filename": "examples/hunt.trawl", "status": "added"}],
                                                               {"examples/hunt.trawl": "slow"}), PR)
-    assert only_slow is None and "time limit" in why
+    assert "none finished" in only_slow and "not checked: `examples/hunt.trawl`" in only_slow and "run." not in only_slow
 
 
 def test_outside_prs_are_checked_without_an_invite(fake, monkeypatch):
@@ -193,17 +193,20 @@ def test_real_trawl_runs_from_the_examples_folder(tmp_path):
     """run_code with a stand-in trawl package: shows the folder, the timeout and the hidden temp-file name."""
     pkg = tmp_path / "trawl"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "__main__.py").write_text(
-        "import sys, pathlib, time\nsrc = pathlib.Path(sys.argv[2]).read_text()\n"
+        "import sys, pathlib, time\nsrc = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')\n"
         "if 'sleep' in src: time.sleep(5)\n"
+        "if 'loud' in src:\n    while True: sys.stdout.write('x' * 65536)\n"
         "if 'bad' in src: sys.stderr.write('~ ' + sys.argv[2] + ':1: nope\\n'); sys.exit(1)\n"
-        "print(pathlib.Path(sys.argv[2]).parent.name)\n")
+        "print(pathlib.Path(sys.argv[2]).parent.name)\n", encoding="utf-8")
     (tmp_path / "examples").mkdir()
     assert t.run_code(tmp_path, "ok") == (True, "examples")
     ok, out = t.run_code(tmp_path, "bad")
     assert ok is False and "program.trawl" in out and "_bot_" not in out
     assert t.run_code(tmp_path, "sleep", timeout=1)[0] is None
+    ok, why = t.run_code(tmp_path, "loud", timeout=30)  # stopped at MAX_OUTPUT, long before the timeout
+    assert ok is None and "KB" in why
     assert not list((tmp_path / "examples").iterdir())  # temp files cleaned up
 
 
@@ -211,6 +214,29 @@ def test_sandbox_scores_a_fix_against_the_ref(fake):
     fake["answers"] = ["use numbers\n28 sigma ."]
     row = sb.try_example(Path("."), "u", "m", {"name": "x", "broken": "28 sigma .", "ref": "use numbers\n28 sigma ."})
     assert row["fix_runs"] and row["right"] is True and "Trawl bot sandbox report" in sb.report([row])
+
+
+def test_sandbox_scores_full_output_not_the_shortened_comment(fake, monkeypatch):
+    long = " ".join(str(n) for n in range(1, 700))  # longer than the 1500 characters a comment shows
+    monkeypatch.setattr(t, "run_code", lambda *a, **k: (True, long))
+    row = sb.try_question(Path("."), "u", "m", {"name": "q", "question": "print the numbers 1 to 699", "ref": "x"})
+    assert len(long) > 1500 and row["out"] == long and row["right"] is True
+
+
+def test_sandbox_never_counts_a_slow_example_as_broken(monkeypatch):
+    monkeypatch.setattr(t, "run_code", lambda *a, **k: (None, "didn't finish in 60 seconds"))
+    row = sb.try_example(Path("."), "u", "m", {"name": "hunt", "broken": "slow"})
+    text = sb.report([row])
+    assert "Broken examples: 0" in text and "Not checked" in text and "hunt" in text
+
+
+def test_invites_are_read_past_the_first_page(fake):
+    class Paged(GH):
+        def pages(self, path, limit=10):
+            if "/pulls?" not in path:
+                assert limit > 1, path
+            return super().pages(path, limit)
+    t.run(Clerk(Paged([comment(1, "/trawl count primes?")])), REPO)
 
 
 def test_sandbox_cases_are_well_formed_and_it_cannot_post():

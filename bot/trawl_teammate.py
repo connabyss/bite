@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -44,6 +45,7 @@ LABEL = "trawl-bot"
 OFF = "TRAWL_BOT_OFF"
 STATE = "trawl_teammate"
 TIMEOUT = 60
+MAX_OUTPUT = 200_000  # bytes kept from a program's stdout or stderr; past this it's stopped (memory stays bounded)
 # even when invited, a question gets a program only if it's about numbers or Trawl itself ("can you confirm it's
 # still open?" gets nothing, not a program that prints "yes")
 TRAWL_WORDS = re.compile(r"\b(trawl|print|count|prime|digits?|sum|loop|stack|word|sweep|base|numbers?|power|"
@@ -71,9 +73,43 @@ def is_example(path):
 
 # ---------------------------------------------------------------- Trawl and the model
 
+def _capped_run(cmd, cwd, timeout):
+    """Run cmd; (returncode, stdout, stderr), keeping at most MAX_OUTPUT bytes of each. returncode is "slow" or
+    "loud" when it was stopped for running past timeout or printing past MAX_OUTPUT."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    got, loud = {"out": b"", "err": b""}, threading.Event()
+
+    def drain(stream, key):
+        while chunk := stream.read(65536):
+            if len(got[key]) < MAX_OUTPUT:
+                got[key] += chunk[:MAX_OUTPUT - len(got[key])]
+            else:
+                loud.set()
+                p.kill()
+                break
+    readers = [threading.Thread(target=drain, args=(p.stdout, "out"), daemon=True),
+               threading.Thread(target=drain, args=(p.stderr, "err"), daemon=True)]
+    for r in readers:
+        r.start()
+    try:
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        code = "slow"
+    for r in readers:
+        r.join(5)
+    if loud.is_set():
+        code = "loud"
+    text = {k: v.decode("utf-8", errors="replace") for k, v in got.items()}
+    return code, text["out"], text["err"]
+
+
 def run_code(clone, program, folder="examples", timeout=TIMEOUT):
     """(ok, output) for one program, run from clone/folder so its `use` lines find their neighbors. ok is None when
-    it didn't finish in time (not a verdict on the program). A bad program is (False, why), never an exception."""
+    it didn't finish in time or printed past MAX_OUTPUT (not a verdict on the program). A bad program is
+    (False, why), never an exception."""
     where = Path(clone) / folder
     if not where.is_dir():
         where = Path(clone)
@@ -81,18 +117,18 @@ def run_code(clone, program, folder="examples", timeout=TIMEOUT):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
             f.write(program.strip() + "\n")
-        p = subprocess.run([sys.executable, "-m", "trawl", "run", name], cwd=clone, capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace",
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        return None, f"didn't finish in {timeout} seconds"
+        code, stdout, stderr = _capped_run([sys.executable, "-m", "trawl", "run", name], clone, timeout)
     except OSError as e:
         raise EngineTrouble(f"couldn't start Trawl ({e})") from None
     finally:
         Path(name).unlink(missing_ok=True)
-    out = (p.stdout or "").strip()
-    if p.returncode:
-        err = ((p.stderr or "").strip() or out or f"exit {p.returncode}").replace(name, "program.trawl").replace(Path(name).name, "program.trawl")
+    if code == "slow":
+        return None, f"didn't finish in {timeout} seconds"
+    if code == "loud":
+        return None, f"printed more than {MAX_OUTPUT // 1000} KB, so it was stopped"
+    out = stdout.strip()
+    if code:
+        err = (stderr.strip() or out or f"exit {code}").replace(name, "program.trawl").replace(Path(name).name, "program.trawl")
         if "No module named trawl" in err:
             raise EngineTrouble("this copy has no trawl package")
         return False, (out + "\n" + err).strip() if out and err != out else err
@@ -169,11 +205,15 @@ def pr_body(sha, results, skipped=(), slow=()):
                         f"{fence(fix[0])}\n\nwhich prints:\n\n{fence(fix[1][:800])}")
     bad = sum(1 for _, ok, _, _ in results if not ok)
     n = len(results)
-    top = (f"I ran {n} example program{'s' if n != 1 else ''} this pull request changes, at `{sha[:7]}`. "
-           + (f"{bad} stopped with an error." if bad else ("It runs." if n == 1 else f"All {n} run.")
-              + " Check the output is what the example promises."))
+    if n:
+        top = (f"I ran {n} example program{'s' if n != 1 else ''} this pull request changes, at `{sha[:7]}`. "
+               + (f"{bad} stopped with an error." if bad else ("It runs." if n == 1 else f"All {n} run.")
+                  + " Check the output is what the example promises."))
+    else:
+        top = f"I tried the example programs this pull request changes, at `{sha[:7]}`, but none finished."
     if slow:
-        top += f" Still running after {TIMEOUT} seconds, so not checked: " + ", ".join(f"`{s}`" for s in slow) + "."
+        top += (f" Still running after {TIMEOUT} seconds or printing more than {MAX_OUTPUT // 1000} KB, so not "
+                "checked: " + ", ".join(f"`{s}`" for s in slow) + ". That's a limit of this bot, not a verdict.")
     if skipped:
         top += f" Not checked (one comment runs at most {MAX_EXAMPLES}): " + ", ".join(f"`{s}`" for s in skipped) + "."
     return f"{MARK}\n{HEAD}\n\n{top}\n\n" + "\n\n".join(rows) + FOOT
@@ -222,8 +262,6 @@ def check_pr(clone, url, model, gh_get, pr):
             except (OSError, ValueError):
                 fix = None
         results.append((f["filename"], ok, out, fix))
-    if not results:
-        return None, "every changed example was still running after the time limit"
     return pr_body(sha, results, [f["filename"] for f in progs[MAX_EXAMPLES:]], slow), "ok"
 
 
@@ -254,12 +292,12 @@ def run(clerk, repo):
         return
     url, me, model = clerk.cfg["lmstudio_url"], clerk.cfg["bot_login"], clerk.cfg["lmstudio_model"]
     asks = []
-    for c in clerk.gh.pages(f"/repos/{repo}/issues/comments?since={st['since']}&sort=updated&direction=desc", limit=1):
+    for c in clerk.gh.pages(f"/repos/{repo}/issues/comments?since={st['since']}&sort=updated&direction=desc", limit=10):
         user = c.get("user") or {}
         yes, question = invited(c.get("body"))
         if yes and f"c{c['id']}" not in done and user.get("type") != "Bot" and user.get("login") != me:
             asks.append((f"c{c['id']}", "done", int(c["issue_url"].rsplit("/", 1)[1]), question, user.get("login")))
-    for it in clerk.gh.pages(f"/repos/{repo}/issues?state=open&labels={LABEL}&since={st['since']}", limit=1):
+    for it in clerk.gh.pages(f"/repos/{repo}/issues?state=open&labels={LABEL}&since={st['since']}", limit=10):
         stamp = clerk.gh.get(f"/repos/{repo}/pulls/{it['number']}")["head"]["sha"] if "pull_request" in it else "asked"
         if done.get(f"l{it['number']}") != stamp:
             asks.append((f"l{it['number']}", stamp, it["number"], it.get("body") or "", it["user"]["login"]))

@@ -3,7 +3,7 @@ The same idea as pf_sandbox.py: the bot's real code, the real local model and re
 key, no way to post). Cases live in trawl_sandbox_cases.json; the report goes to trawl_sandbox_report.md.
 
   python trawl_sandbox.py                      every case
-  python trawl_sandbox.py --only use_numbers   one case
+  python trawl_sandbox.py --only use_numbers_missing   one case
   python trawl_sandbox.py --clone path/to/trawl
 
 Needs a copy of connabyss/trawl (default: shelf_repos/trawl next to this file) and LM Studio running.
@@ -45,6 +45,8 @@ def fake_pr(case):
 def try_example(clone, url, model, case):
     want = want_of(clone, case)
     ran_ok, broken_out = t.run_code(clone, case["broken"])
+    if ran_ok is None:  # too slow or too loud to judge: reported apart, never counted as broken
+        return {"name": case["name"], "kind": "slow", "body": f"(not checked: {broken_out})"}
     pr, gh_get = fake_pr(case)
     seen, calls = {}, []
     real_run = t.run_code
@@ -70,8 +72,17 @@ def try_example(clone, url, model, case):
 
 def try_question(clone, url, model, case):
     want = want_of(clone, case)
-    body, why = t.answer_question(clone, url, model, case["question"], "someone")
-    out = body.split("Trawl printed:")[1].split("```")[1].strip() if body else ""
+    last, real_run = {}, t.run_code
+
+    def spy(*a, **k):  # score Trawl's full output, not the comment's shortened copy of it
+        last["got"] = real_run(*a, **k)
+        return last["got"]
+    t.run_code = spy
+    try:
+        body, why = t.answer_question(clone, url, model, case["question"], "someone")
+    finally:
+        t.run_code = real_run
+    out = last["got"][1] if body else ""
     row = {"name": case["name"], "kind": "question", "answered": body is not None, "out": out,
            "body": body or f"(quiet: {why})"}
     row["right"] = (body is None) if want is None else (body is not None and out == want)
@@ -79,8 +90,13 @@ def try_question(clone, url, model, case):
 
 
 def report(rows):
-    return pf_sandbox.report(rows).replace("# PF bot sandbox report", "# Trawl bot sandbox report", 1).replace(
-        t.MARK, "")
+    slow = [r["name"] for r in rows if r["kind"] == "slow"]
+    text = pf_sandbox.report([r for r in rows if r["kind"] != "slow"]).replace(
+        "# PF bot sandbox report", "# Trawl bot sandbox report", 1).replace(t.MARK, "")
+    if slow:
+        head, rest = text.split("\n\n", 1)
+        text = f"{head}\n\nNot checked (past the time or output limit, so not scored): {', '.join(slow)}.\n\n{rest}"
+    return text
 
 
 def main(argv=None):
