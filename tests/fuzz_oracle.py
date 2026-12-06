@@ -64,7 +64,7 @@ def printed(out):
     " - "), cargo "test name ... FAILED", go "--- FAIL: Name/sub" (the parent test) and dotnet "Failed Name [1 ms]"."""
     names = set()
     for line in out.splitlines():
-        if m := re.match(r"(?:FAILED|ERROR) (.+?)(?: - .*)?\s*$", line):
+        if m := re.match(r"(?:FAILED|ERROR) (.+?)\s*(?: - .*)?$", line):  # "id  - msg": the id ends before the spaces
             names.add(m.group(1))
         elif m := re.match(r"test (.+) \.\.\. FAILED$", line):
             names.add(m.group(1))
