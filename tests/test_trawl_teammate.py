@@ -197,7 +197,7 @@ def test_real_trawl_runs_from_the_examples_folder(tmp_path):
     (pkg / "__main__.py").write_text(
         "import sys, pathlib, time\nsrc = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')\n"
         "if 'sleep' in src: time.sleep(5)\n"
-        "if 'loud' in src: sys.stdout.write('x' * 65536 * 4)\n"  # 262 KB, then exits fine
+        "if 'loud' in src: sys.stdout.write('x' * 65536 * 4); sys.exit(0)\n"  # 262 KB, nothing after, exits fine
         "if 'chatty' in src: sys.stdout.write('x' * 65536 * 3)\n"  # 197 KB: under the limit
         "if 'bad' in src: sys.stderr.write('~ ' + sys.argv[2] + ':1: nope\\n'); sys.exit(1)\n"
         "print(pathlib.Path(sys.argv[2]).parent.name)\n", encoding="utf-8")
