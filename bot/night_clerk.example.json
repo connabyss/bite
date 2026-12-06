@@ -3,6 +3,7 @@
   "key_file": "night-clerk.private-key.pem",
   "repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever"],
   "every_minutes": 5,
+  "watch_seconds": 60,
   "jobs": {"explain": true, "digest": true, "label": true, "referee": true, "idea": true, "shelf": true, "teammate": false},
   "dry_run": true,
   "digest_hour": 8,

@@ -10,7 +10,9 @@ It shows up on GitHub as night-clerk-bite[bot] (a GitHub App) and keeps the ledg
 - label: new issues with no label get one or two of the repo's own labels, picked by the local model.
 - referee: when a review bot (CodeRabbit, Copilot, Bite ...) asks for a change on a pull request, one comment that
   weighs what the bots said: fix it or skip it, with a reason and a suggested change as text. With two or more bots
-  it also says whether they agree. Edited in place when the bots say something new. It only suggests: it can't
+  it also says when they disagree. Edited in place when the bots say something new, and within about a minute
+  of a new push (watch_seconds), so a verdict never sits on code that was already fixed. When there's nothing to
+  act on and it hasn't spoken yet, it stays quiet. It only suggests: it can't
   push (its token has Contents: read), so nothing changes unless CH or a helper makes the change.
 - idea: once a week, one small, concrete improvement for each repo, posted on that repo's ledger issue.
 - shelf: once a day, when a repo has fewer than 3 unassigned "good first issue"s, the local model suggests a new
@@ -69,6 +71,9 @@ DEFAULTS = {
                                   "and the 10-adic numbers they settle on",
     },
     "every_minutes": 5,
+    # between full passes, a quick look this often for new commits on pull requests that have a referee verdict,
+    # so a verdict about code that was just fixed is weighed again within about a minute (0 turns it off)
+    "watch_seconds": 60,
     "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True, "shelf": False, "teammate": False},
     "dry_run": True,
     # the starter shelf runs on the first pass at or after this hour, PC time, with up to shelf_tries model
@@ -112,7 +117,7 @@ def new_state(now):
     # First run: only things from now on. Old open pull requests get a note when they get a new commit.
     return {"since": iso(now), "explained": {}, "entries": {}, "labeled": [],
             "ledger_issue": 0, "last_digest": iso(now - 86400), "last_digest_day": "", "drafts": {},
-            "refereed": {}, "last_idea_week": "", "repos": {}}
+            "refereed": {}, "refereed_sha": {}, "last_idea_week": "", "repos": {}}
 
 
 def load_state(path, now):
@@ -393,7 +398,7 @@ def explain_body(sha, parts, who):
         "",
         f"**One thing to learn:** {parts['learn']}",
         "",
-        f"<sub>night-clerk-bite[bot]: a script on CH's PC that writes these in plain words for anyone learning. "
+        f"<sub>night-clerk-bite[bot]: a script on the maintainer's PC that writes these in plain words for anyone learning. "
         f"Written by {who}, so a detail can be off; the diff is the real record. It isn't a review, never merges, "
         "and updates this note when new commits land.</sub>",
     ])
@@ -422,14 +427,14 @@ def digest_body(day, merged, opened, issues, entries):
                for it in merged + opened if str(it["number"]) in entries]
     if lessons:
         lines += ["", "**Lessons from the night**"] + lessons
-    lines += ["", "<sub>Rolled up by night-clerk-bite[bot] on CH's PC from its own notes on each pull request. "
+    lines += ["", "<sub>Rolled up by night-clerk-bite[bot] on the maintainer's PC from its own notes on each pull request. "
                   "Plain code, no model, so it only says what those notes said.</sub>"]
     return "\n".join(lines)
 
 
 LEDGER_BODY = ("Night Clerk keeps the ledger here. Each morning it adds one entry: what merged, what opened, "
                "new issues, and one thing to learn from each pull request, in plain words.\n\n"
-               "<sub>night-clerk-bite[bot] is a script on CH's PC. It never merges or approves anything.</sub>")
+               "<sub>night-clerk-bite[bot] is a script on the maintainer's PC. It never merges or approves anything.</sub>")
 
 
 REF_MARK = "<!-- bot-referee -->"
@@ -461,31 +466,39 @@ def snippet(text, limit=400):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+REF_SHA = re.compile(r"bot referee for `([0-9a-f]{7,40})`")
+
+
 def referee_body(sha, voices, answer, who, unread=0, clipped=False):
     raw = (answer or {}).get("points") if isinstance(answer, dict) else None
     points = [p for p in (raw if isinstance(raw, list) else [])
               if isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))]
     lines = [REF_MARK, f"**Night Clerk** · bot referee for `{sha[:7]}`", ""]
-    if len(voices) >= 2:
-        agree = answer.get("agree") if isinstance(answer, dict) else None
-        if isinstance(agree, bool):  # no answer from the model is not a disagreement
-            lines += [f"**Verdict: bots {'agree' if agree else 'disagree'}**", ""]
+    # only a disagreement is news: "bots agree" on top of a fix list read like a pass
+    if len(voices) >= 2 and isinstance(answer, dict) and answer.get("agree") is False:
+        lines += ["**The bots disagree.** Weigh the points below against each other.", ""]
     if not points:
-        lines.append("The referee found nothing to act on. Read the bots' comments yourself before you merge.")
+        lines += [f"**All clear at `{sha[:7]}`.** The referee found nothing left to act on. Read the bots' comments "
+                  "yourself before you merge.", ""]
+    notes = []
     if unread:
-        lines += [f"_{unread} older bot remark{'s' if unread > 1 else ''} didn't fit in what the local model can read, "
-                  "so this only weighs the newest ones. Read the rest yourself._", ""]
+        notes.append(f"{unread} older bot remark{'s' if unread > 1 else ''} didn't fit, so only the newest were "
+                     "weighed. Read the rest yourself.")
     if clipped:
-        lines += ["_The diff or a long bot remark was cut to fit, so a point near the end may be missing._", ""]
+        notes.append("The diff or a long remark was cut to fit, so a point near the end may be missing.")
+    if notes:
+        lines += ["_" + " ".join(notes) + "_", ""]
     for p in points[:8]:
         lines.append(f"- **{p['call']}** · {clean(p['what'], 300)} ({clean(p.get('bot'), 60) or 'a bot'}). "
                      f"{clean(p.get('why'), 300)}")
         change = snippet(p.get("change")) if p["call"] == "fix it" else ""
         if change:
             lines += ["  " + FENCE, *["  " + ln for ln in change.splitlines()], "  " + FENCE]
-    lines += ["", f"<sub>night-clerk-bite[bot]: a script on CH's PC. Written by {who}, so check each call against "
-                  "the diff. It only suggests: it can't push, merge or resolve anything. Edited in place when the "
-                  "bots say something new.</sub>"]
+    if points:
+        lines.append("")
+    lines += [f"<sub>night-clerk-bite[bot]: a script on the maintainer's PC. Written by {who}, so check each call "
+              "against the diff. It only suggests: it can't push, merge or resolve anything. Updated in place within "
+              "about a minute of a new push, and when the bots say something new.</sub>"]
     return "\n".join(lines)
 
 
@@ -494,7 +507,7 @@ def idea_body(week, answer, who):
                       f"**{clean(answer['title'], 120)}**", "",
                       clean(answer["why"], 400), "",
                       f"Where to look: {clean(answer['where'], 200)}", "",
-                      f"<sub>night-clerk-bite[bot] on CH's PC. Written by {who} from the README, open issues and "
+                      f"<sub>night-clerk-bite[bot] on the maintainer's PC. Written by {who} from the README, open issues and "
                       "recent pull requests. A suggestion, not a task: skip it if it's wrong.</sub>"])
 
 
@@ -527,7 +540,15 @@ class Clerk:
             return None
         return fn(path, data)
 
-    def run(self):
+    def run(self, quick=False):
+        if quick:  # between full passes: only re-weigh verdicts whose pull request got new commits
+            for repo in self.cfg["repos"]:
+                if self.cfg["jobs"].get("referee"):
+                    try:
+                        self.referee_moved(repo)
+                    except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+                        self.log(f"~ quick referee check failed for {repo}: {e}")
+            return
         for repo in self.cfg["repos"]:
             for job in ("explain", "label", "referee", "idea", "shelf", "teammate"):
                 if self.cfg["jobs"].get(job):
@@ -710,15 +731,35 @@ class Clerk:
                             f"Comment:\n{plain(c['body'])}", False))
         return sorted(out, key=lambda x: x[0], reverse=True)
 
+    def referee_moved(self, repo):
+        """The quick check between full passes: only pull requests whose head moved since their verdict. One API
+        call per repo when nothing moved, so it can run every minute."""
+        shas = self.state.setdefault("refereed_sha", {})
+        for pr in self.gh.pages(f"/repos/{repo}/pulls?state=open"):
+            key = f"{repo}#{pr['number']}"
+            if shas.get(key) and not pr["head"]["sha"].startswith(shas[key][:7]):
+                try:
+                    self.referee(repo, pr)
+                except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+                    self.log(f"~ referee failed for {key}: {e}")
+
     def referee(self, repo, pr):
-        key = f"{repo}#{pr['number']}"
+        key, head = f"{repo}#{pr['number']}", pr["head"]["sha"]
+        shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
+        mine = [c for c in talk if c["user"]["login"] == self.cfg["bot_login"] and REF_MARK in (c.get("body") or "")]
+        if key not in shas and mine:  # a verdict from before Night Clerk remembered heads: read it off the comment
+            m = REF_SHA.search(mine[0].get("body") or "")
+            if m:
+                shas[key] = m.group(1)
         said = self.remarks(repo, pr["number"], talk)
         last = self.state["refereed"].get(key)
-        if last is None:  # no verdict yet: a bot must have asked for a change since Night Clerk started watching
+        # new commits since the verdict: its points may be fixed now, so weigh them again against the new diff
+        moved = bool(mine) and bool(shas.get(key)) and not head.startswith(shas[key][:7])
+        if last is None and not moved:  # no verdict yet: a bot must have asked for a change since it started watching
             if not any(asks and t > self.state["since"] for t, _, _, asks in said):
                 return False
-        elif not any(asks for *_, asks in said) or said[0][0] <= last:
+        elif not moved and (not any(asks for *_, asks in said) or said[0][0] <= last):
             return False  # no bot asked for anything, or nothing new since the last verdict
         if not self.brain.local_up():
             self.log(f"{key}: no referee this pass (LM Studio is asleep); trying again next pass")
@@ -735,13 +776,22 @@ class Clerk:
         full = diff_text(files)
         diff = full[: self.cfg["local_max_chars"] // 3]
         clipped = len(full) > len(diff) or any(len(text) > 3000 for _, _, text, _ in said[:len(parts)])
+        pushed = ("\n\nNew commits landed after these remarks, so some may be fixed already. The diff below is the "
+                  "pull request as it is now: drop any point it already handles." if moved else "")
         prompt = (f"Pull request #{pr['number']}: {pr.get('title')}\n\nWhat the bots said (newest first):\n\n"
-                  + "\n\n".join(parts) + f"\n\nThe diff (it may be cut):\n{diff}")
+                  + "\n\n".join(parts) + pushed + f"\n\nThe diff (it may be cut):\n{diff}")
         answer = self.brain.local(REFEREE_SYSTEM.format(about=self.about(repo)), prompt, REFEREE_SCHEMA)
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
-        body = referee_body(pr["head"]["sha"], heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
-        self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
-        self.state["refereed"][key] = said[0][0]
+        body = referee_body(head, heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
+        raw = answer.get("points") if isinstance(answer, dict) else None
+        found = any(isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))
+                    for p in (raw if isinstance(raw, list) else []))
+        if found or mine:  # nothing to act on and nothing said before: stay quiet, one bot comment fewer
+            self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
+            shas[key] = head
+        else:
+            self.log(f"{key}: the referee found nothing to act on, so it posted nothing")
+        self.state["refereed"][key] = said[0][0] if said else (last or iso(self.now))
         return True
 
     # the weekly idea
@@ -836,13 +886,13 @@ class Clerk:
 
 # ---------------------------------------------------------------- main
 
-def run_repos(cfg, brain, state, now, log, token_for=None):
+def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
     """One pass over every repo. A repo that fails (say, the app isn't installed there) is logged and skipped; the
-    repos after it still get their turn."""
+    repos after it still get their turn. quick: only the referee's look for new commits."""
     token_for = token_for or install_token
     for repo in cfg["repos"]:
         try:
-            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).run()
+            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).run(quick)
         except (urllib.error.URLError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
             log(f"~ {repo} stopped this pass: {e}. Trying again next pass.")
 
@@ -882,17 +932,30 @@ def main(argv=None):
                          "See NIGHT_CLERK.md.")
     log(f"Night Clerk clocked in ({'dry run: posts nothing' if cfg['dry_run'] else 'live'}).")
     started = time.time()
+    tokens = {}
+
+    def token_for(cfg, repo):  # app tokens last an hour: reuse one for 50 minutes instead of asking every minute
+        if repo not in tokens or tokens[repo][0] < time.time():
+            tokens[repo] = (time.time() + 3000, install_token(cfg, repo))
+        return tokens[repo][1]
+
+    next_full = 0.0
     while True:
         now = time.time()
+        quick = now < next_full
+        if not quick:
+            next_full = now + cfg["every_minutes"] * 60
         # a first run (no state file yet) starts watching from when it clocked in, every pass: a dry run saves
         # no state, so a fresh start time each pass would skip everything that came in between
         state = load_state(state_path, started)
-        run_repos(cfg, brain, state, now, log)
+        run_repos(cfg, brain, state, now, log, token_for=token_for, quick=quick)
         if not cfg["dry_run"]:
             save_state(state_path, state)  # a dry run remembers nothing, so going live posts everything it showed
         if args.once:
             return 0
-        time.sleep(cfg["every_minutes"] * 60)
+        wait = next_full - time.time()
+        watch = cfg.get("watch_seconds") or 0
+        time.sleep(max(1.0, min(watch, wait) if watch > 0 else wait))
 
 
 if __name__ == "__main__":

@@ -386,7 +386,7 @@ def test_dry_run_loop_keeps_its_first_start_time(tmp_path, monkeypatch):
     clock = iter(range(NOW, NOW + 10_000, 600))
     monkeypatch.setattr(nc.time, "time", lambda: next(clock))
     seen = []
-    monkeypatch.setattr(nc.Clerk, "run", lambda self: seen.append(self.state["since"]))
+    monkeypatch.setattr(nc.Clerk, "run", lambda self, quick=False: seen.append(self.state["since"]))
 
     def sleep(_):
         if len(seen) >= 3:
@@ -499,7 +499,7 @@ def test_referee_weighs_the_bots_and_suggests_never_pushes():
     assert (method, path) == ("POST", "/repos/connabyss/bite/issues/7/comments")
     body = data["body"]
     assert body.startswith(nc.REF_MARK) and "bot referee for `abc1234`" in body
-    assert "**Verdict: bots disagree**" in body  # two bots spoke
+    assert "**The bots disagree.**" in body  # two bots spoke
     assert "- **fix it** · None crashes the parser (coderabbitai)." in body and "if x is None:" in body
     assert "- **skip it** · rename a variable" in body and "ignored" not in body  # no change shown for a skip
     assert "merge it now" not in body  # only the three calls it may make
@@ -526,8 +526,16 @@ def test_referee_never_calls_a_pr_safe_when_the_model_gave_nothing_usable():
         def local(self, system, user, schema):
             return {"agree": True, "points": [{"what": "x", "bot": "y", "call": "merge it now", "why": ""}]}
     gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
-    clerk(gh, Empty(), jobs=REF).run()
-    body = gh.writes[0][2]["body"]
+    c = clerk(gh, Empty(), jobs=REF)
+    c.run()
+    assert gh.writes == []  # nothing to act on and nothing said before: no comment at all, never "safe"
+    assert "connabyss/bite#7" in c.state["refereed"]  # and it doesn't ask the model again every pass
+    mine = {"id": 77, "user": CLERK, "updated_at": OLD, "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for "
+            "`abc1234`\n- **fix it** · old point"}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()], comments={7: [mine]})
+    clerk(gh, Empty(), st=state(refereed={"connabyss/bite#7": OLD}), jobs=REF).run()
+    body = gh.writes[0][2]["body"]  # an earlier verdict is cleared, not left standing
+    assert gh.writes[0][0] == "PATCH" and "old point" not in body and "All clear at `abc1234`" in body
     assert "safe to merge" not in body and "Read the bots' comments yourself" in body
 
 
@@ -578,9 +586,81 @@ def test_a_new_chatty_comment_does_not_wake_an_old_change_request():
 def test_a_badly_shaped_model_answer_still_makes_a_safe_note():
     for answer in ({"points": "fix everything"}, {"points": ["x", None]}, ["not", "a", "dict"]):
         body = nc.referee_body("abc1234", {"a", "b"}, answer, "a model")
-        assert "Read the bots' comments yourself" in body and "**Verdict:" not in body  # no agree answer, no verdict
-    assert "**Verdict:" not in nc.referee_body("abc1234", {"a", "b"}, {"agree": "yes", "points": []}, "m")
-    assert "bots agree" in nc.referee_body("abc1234", {"a", "b"}, {"agree": True, "points": []}, "m")
+        assert "Read the bots' comments yourself" in body and "disagree" not in body  # no agree answer, no verdict
+    assert "disagree" not in nc.referee_body("abc1234", {"a", "b"}, {"agree": "yes", "points": []}, "m")
+    # only a disagreement is news: "bots agree" read like a pass on top of a fix list
+    agree = nc.referee_body("abc1234", {"a", "b"}, {"agree": True, "points": []}, "m")
+    assert "agree" not in agree and "All clear at `abc1234`" in agree
+    assert "The bots disagree." in nc.referee_body("abc1234", {"a", "b"}, {"agree": False, "points": []}, "m")
+
+
+def test_referee_notes_are_one_line_and_never_glued_to_the_verdict():
+    body = nc.referee_body("abc1234", {"a"}, {"points": []}, "m", unread=4, clipped=True)
+    assert "merge.\n\n_4 older bot remarks didn't fit" in body and body.count("\n_") == 1
+    assert "CH's PC" not in body and "the maintainer's PC" in body
+
+
+def ref_comment(sha="abc1234"):
+    return {"id": 77, "user": CLERK, "created_at": OLD, "updated_at": OLD,
+            "body": f"{nc.REF_MARK}\n**Night Clerk** · bot referee for `{sha}`\n\n- **fix it** · None crashes it"}
+
+
+def test_a_new_push_gets_the_verdict_weighed_again_within_a_minute():
+    # the verdict was for abc1234 and no bot spoke since; the contributor pushed def5678 with the fix
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    brain = RefBrain()
+    c = clerk(gh, brain, st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    [(method, path, data)] = gh.writes
+    assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/77")
+    assert "bot referee for `def5678`" in data["body"]
+    assert "New commits landed after these remarks" in brain.calls[0][2]
+    assert c.state["refereed_sha"]["connabyss/bite#7"] == "def5678aaa"
+    c.run(quick=True)  # the same head again: nothing to do, not even a model call
+    assert len(gh.writes) == 1 and len(brain.calls) == 1
+
+
+def test_the_quick_look_leaves_unmoved_and_unrefereed_prs_alone():
+    gh = ReviewGitHub(pulls=[pr(sha="abc1234def"), pr(8, sha="fff0000")], files={7: [f("a.py")], 8: [f("b.py")]},
+                      reviews=[rabbit_review()], comments={7: [ref_comment()]})
+    brain = RefBrain()
+    clerk(gh, brain, st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+          jobs=REF).run(quick=True)
+    assert gh.writes == [] and brain.calls == []  # #8 has no verdict yet: that waits for a full pass
+
+
+def test_a_verdict_from_before_heads_were_remembered_is_read_off_its_comment():
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment("abc1234")]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}), jobs=REF)
+    c.run()
+    assert [m for m, _, _ in gh.writes] == ["PATCH"] and "`def5678`" in gh.writes[0][2]["body"]
+
+
+def test_the_loop_looks_for_new_pushes_every_minute_between_full_passes(tmp_path, monkeypatch):
+    (tmp_path / "night_clerk.json").write_text(json.dumps({"app_id": "1", "dry_run": True}), encoding="utf-8")
+    (tmp_path / nc.DEFAULTS["key_file"]).write_text("not a real key", encoding="utf-8")
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    asked = []
+    monkeypatch.setattr(nc, "install_token", lambda cfg, repo: asked.append(repo) or FakeGitHub())
+    now = [float(NOW)]
+    monkeypatch.setattr(nc.time, "time", lambda: now[0])
+    seen = []
+    monkeypatch.setattr(nc.Clerk, "run", lambda self, quick=False: seen.append(quick))
+
+    def sleep(s):
+        assert s <= 60
+        now[0] += s
+        if len(seen) >= 11:
+            raise StopIteration
+    monkeypatch.setattr(nc.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        nc.main(["--config", str(tmp_path / "night_clerk.json")])
+    # a full pass, four quick looks a minute apart, then the next full pass five minutes after the first
+    assert seen == [False, True, True, True, True, False, True, True, True, True, False]
+    assert len(asked) == 1  # one app token, reused, not one a minute
 
 
 def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():
