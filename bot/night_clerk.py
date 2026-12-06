@@ -11,7 +11,7 @@ It shows up on GitHub as night-clerk-bite[bot] (a GitHub App) and keeps the ledg
 - referee: when a review bot (CodeRabbit, Copilot, Bite ...) asks for a change on a pull request, one comment that
   weighs what the bots said: fix it or skip it, with a reason and a suggested change as text. With two or more bots
   it also says when they disagree. Edited in place when the bots say something new, and within about a minute
-  of a new push (watch_seconds), so a verdict never sits on code that was already fixed. When there's nothing to
+  of a new push in the usual case (watch_seconds, best effort), so a verdict doesn't sit on code that was fixed. When there's nothing to
   act on and it hasn't spoken yet, it stays quiet. It only suggests: it can't
   push (its token has Contents: read), so nothing changes unless CH or a helper makes the change.
 - idea: once a week, one small, concrete improvement for each repo, posted on that repo's ledger issue.
@@ -374,7 +374,10 @@ def diff_parts(files, size, most):
 
 def clean(text, limit=600):
     """Model output and titles go on a public page: no pings, no links, no HTML, no runaway length."""
-    text = re.sub(r"<[^>]*>", "", str(text or ""))
+    # a bare tag the note talks about (say <sub>) is shown as code, or GitHub eats it and leaves a hole in the
+    # sentence; a tag with attributes is dropped whole
+    text = re.sub(r"<[^>]*>", lambda m: f"`{m.group(0)}`" if re.fullmatch(r"</?[A-Za-z][A-Za-z0-9-]{0,15}/?>", m.group(0))
+                  else "", str(text or ""))
     text = re.sub(r"https?://\S+", "(link removed)", text)
     text = re.sub(r"@(?=[A-Za-z0-9])", "@\u200b", text)
     text = " ".join(text.replace("\u2014", " - ").split())
@@ -737,6 +740,8 @@ class Clerk:
         shas = self.state.setdefault("refereed_sha", {})
         for pr in self.gh.pages(f"/repos/{repo}/pulls?state=open"):
             key = f"{repo}#{pr['number']}"
+            if pr.get("draft") or pr["user"]["login"] in self.cfg["skip_authors"]:
+                continue  # the same pull requests the full pass leaves alone
             if shas.get(key) and not pr["head"]["sha"].startswith(shas[key][:7]):
                 try:
                     self.referee(repo, pr)
@@ -773,6 +778,8 @@ class Clerk:
             parts.append(piece)
             heard.add(who)
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
+        if moved and self.gh.get(f"/repos/{repo}/pulls/{pr['number']}")["head"]["sha"] != head:
+            return False  # pushed again while reading: the verdict would name a commit it didn't read; next look
         full = diff_text(files)
         diff = full[: self.cfg["local_max_chars"] // 3]
         clipped = len(full) > len(diff) or any(len(text) > 3000 for _, _, text, _ in said[:len(parts)])
@@ -782,10 +789,14 @@ class Clerk:
                   + "\n\n".join(parts) + pushed + f"\n\nThe diff (it may be cut):\n{diff}")
         answer = self.brain.local(REFEREE_SYSTEM.format(about=self.about(repo)), prompt, REFEREE_SCHEMA)
         who = f"a local model ({self.cfg['lmstudio_model'].split('/')[-1]})"
-        body = referee_body(head, heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
         raw = answer.get("points") if isinstance(answer, dict) else None
-        found = any(isinstance(p, dict) and p.get("call") in REF_CALLS and clean(p.get("what"))
-                    for p in (raw if isinstance(raw, list) else []))
+        if not isinstance(raw, list):  # a garbled answer is not an all clear: never let it wipe a "fix it"
+            self.log(f"{key}: the model's referee answer had no list of points; trying again next pass")
+            return False
+        body = referee_body(head, heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
+        # a first comment only when there's something to do: a list of "skip it"s is nothing to act on
+        found = any(isinstance(p, dict) and p.get("call") in ("fix it", "maintainer decides") and clean(p.get("what"))
+                    for p in raw)
         if found or mine:  # nothing to act on and nothing said before: stay quiet, one bot comment fewer
             self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
             shas[key] = head

@@ -154,6 +154,12 @@ def test_model_text_cannot_ping_link_or_inject_html():
     assert "z" * 700 not in body
 
 
+def test_a_tag_the_note_talks_about_stays_readable():
+    # trawl #105: "checks that the footer starts with <sub>" was posted as "starts with and ends with ."
+    said = nc.clean("the footer starts with <sub> and ends with </sub>, not <img src=x>")
+    assert said == "the footer starts with `<sub>` and ends with `</sub>`, not"
+
+
 def test_long_dashes_are_swapped_for_plain_ones():
     gh = FakeGitHub(pulls=[pr()], files={7: [f("a.py")]})
     clerk(gh, FakeBrain(local={**GOOD, "learn": "Pin it\u2014small rules work."})).run()
@@ -476,6 +482,11 @@ class ReviewGitHub(FakeGitHub):
             return self.inline
         return super().pages(path, limit)
 
+    def get(self, path):  # the referee reads the pull request again to see it wasn't pushed while it read
+        if "/pulls/" in path:
+            return next(p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[1]))
+        return super().get(path)
+
 
 class RefBrain(FakeBrain):
     def local(self, system, user, schema):
@@ -629,6 +640,47 @@ def test_the_quick_look_leaves_unmoved_and_unrefereed_prs_alone():
     clerk(gh, brain, st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
           jobs=REF).run(quick=True)
     assert gh.writes == [] and brain.calls == []  # #8 has no verdict yet: that waits for a full pass
+
+
+def test_the_quick_look_skips_drafts_and_skipped_authors_like_the_full_pass():
+    st = {"connabyss/bite#7": "abc1234def", "connabyss/bite#8": "abc1234def"}
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa", draft=True), pr(8, sha="def5678aaa", login="dependabot[bot]")],
+                      files={7: [f("a.py")], 8: [f("b.py")]}, reviews=[rabbit_review()],
+                      comments={7: [ref_comment()], 8: [ref_comment()]})
+    brain = RefBrain()
+    clerk(gh, brain, st=state(refereed=dict.fromkeys(st, SINCE), refereed_sha=dict(st)), jobs=REF).run(quick=True)
+    assert gh.writes == [] and brain.calls == []
+
+
+def test_a_push_while_the_referee_reads_waits_for_the_next_look():
+    class Moving(ReviewGitHub):
+        def get(self, path):
+            return {**super().get(path), "head": {"sha": "9999999aaa"}}
+    gh = Moving(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                comments={7: [ref_comment()]})
+    c = clerk(gh, RefBrain(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    assert gh.writes == [] and c.state["refereed_sha"]["connabyss/bite#7"] == "abc1234def"
+
+
+def test_skip_only_answers_post_nothing_and_a_garbled_one_never_clears_a_fix():
+    class Skips(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True, "points": [{"what": "rename x", "bot": "b", "call": "skip it", "why": "style",
+                                               "change": ""}]}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    clerk(gh, Skips(), jobs=REF).run()
+    assert gh.writes == []  # nothing to act on: no first comment
+    class Garbled(RefBrain):
+        def local(self, system, user, schema):
+            return {"agree": True}
+    gh = ReviewGitHub(pulls=[pr(sha="def5678aaa")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=SINCE)],
+                      comments={7: [ref_comment()]})
+    c = clerk(gh, Garbled(), st=state(refereed={"connabyss/bite#7": SINCE}, refereed_sha={"connabyss/bite#7": "abc1234def"}),
+              jobs=REF)
+    c.run(quick=True)
+    assert gh.writes == [] and c.state["refereed_sha"]["connabyss/bite#7"] == "abc1234def"  # tried again next look
 
 
 def test_a_verdict_from_before_heads_were_remembered_is_read_off_its_comment():
