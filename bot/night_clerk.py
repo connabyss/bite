@@ -485,9 +485,20 @@ def defang(body, mark):
     return head + re.sub(r"<!--(?= ?(night-clerk|bot-referee))", "<!\u200b--", rest)
 
 
+CARD_LIMIT = 60000  # GitHub refuses a comment over 65,536 characters; all sections share one comment
+
+
 def card_body(sections):
     keep = [sections[m] for m in CARD_ORDER if sections.get(m)]
     keep += [v for m, v in sections.items() if m not in CARD_ORDER and v]  # a section from a job added later
+    # one job's long result must never crowd out another's refresh: cut the longest section until the card fits
+    note = "\n\n_(cut to fit Night Clerk's one comment)_"
+    while sum(len(k) for k in keep) + 40 * len(keep) > CARD_LIMIT:
+        i = max(range(len(keep)), key=lambda j: len(keep[j]))
+        over = sum(len(k) for k in keep) + 40 * len(keep) - CARD_LIMIT
+        keep[i] = keep[i][:max(200, len(keep[i]) - over - len(note))].rstrip() + note
+        if len(keep[i]) <= 200 + len(note):
+            break
     return CARD + "\n" + f"\n\n---\n{CUT}\n".join(keep)
 
 FENCE = "`" * 3

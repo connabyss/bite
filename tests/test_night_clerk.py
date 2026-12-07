@@ -1095,3 +1095,10 @@ def test_a_card_without_a_verdict_still_finds_the_older_verdict_and_retires_it()
     assert paths == [("PATCH", "/repos/connabyss/bite/issues/comments/80"),
                      ("PATCH", "/repos/connabyss/bite/issues/comments/81")]
     assert nc.REF_MARK in gh.writes[0][2]["body"] and gh.writes[1][2]["body"] == nc.MOVED
+
+
+def test_a_long_section_is_cut_so_the_card_stays_under_githubs_limit():
+    teammate = "<!-- night-clerk:trawl-teammate -->"
+    body = nc.card_body({teammate: teammate + "\n" + "x" * 70000, nc.MARK: nc.MARK + "\nshort note"})
+    assert len(body) < 65536 and "short note" in body and "cut to fit" in body
+    assert set(nc.card_sections(body)) == {teammate, nc.MARK}

@@ -126,7 +126,8 @@ def test_readme_links_work_on_pypi():
 
 @pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
 def test_nothing_to_check_posts_no_new_comment_but_updates_an_old_one(tmp_path):
-    r = run_check(tmp_path / "a", "➖ Bite: nothing here to check", comment=True)
+    # the real heading carries Bite's avatar before the emoji
+    r = run_check(tmp_path / "a", '<img src="bite-avatar.png" alt="Bite"> ➖ Bite: nothing here to check', comment=True)
     calls = (tmp_path / "a" / "gh_calls.txt").read_text()
     assert r.returncode == 0 and "nothing here to check, so no comment" in r.stdout
     assert "-X PATCH" not in calls and "-F body" not in calls  # it only looked

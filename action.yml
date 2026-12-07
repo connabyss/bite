@@ -77,7 +77,7 @@ runs:
             echo "::warning::Bite couldn't read the pull request's comments, so it posted none."; return 0; }
           # Nothing to check (docs, settings or tests only) is no news: no new comment, one bot comment fewer on
           # the pull request. The check's own status still shows. An earlier comment is still updated, so it can't go stale.
-          if [ -z "$id" ] && grep -q '^### ➖ Bite: nothing here to check' "$body"; then
+          if [ -z "$id" ] && grep -q '^### .*➖ Bite: nothing here to check' "$body"; then
             echo "Bite: nothing here to check, so no comment."
             return 0
           fi
