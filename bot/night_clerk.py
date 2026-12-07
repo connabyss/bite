@@ -100,6 +100,8 @@ DEFAULTS = {
     "idea_weekday": 0,
     "idea_hour": 10,
     "skip_authors": ["dependabot[bot]"],
+    # the plain-words note on outside contributors' pull requests too (off: it goes in the morning digest only)
+    "explain_outside": False,
 }
 
 
@@ -454,6 +456,32 @@ LEDGER_BODY = ("Night Clerk keeps the ledger here. Each morning it adds one entr
 
 REF_MARK = "<!-- bot-referee -->"
 REF_CALLS = ("fix it", "skip it", "maintainer decides")
+
+# One comment per pull request for every Night Clerk job (CH 12-07: "fire some bots"). Each job's note is a section
+# of the card, in this order: what the examples printed, the referee's calls, then the plain-words note.
+CARD = "<!-- night-clerk -->"
+CUT = "<!-- night-clerk:cut -->"
+CARD_ORDER = ("<!-- night-clerk:pf-teammate -->", "<!-- night-clerk:trawl-teammate -->", REF_MARK, MARK)
+
+
+def card_sections(body):
+    """{mark: section} read back from a card, or from an older one-job comment (its whole body is one section)."""
+    out = {}
+    for piece in str(body or "").replace(CARD, "").split(CUT):
+        piece = piece.strip()
+        if piece.endswith("---"):
+            piece = piece[:-3].rstrip()
+        for mark in CARD_ORDER:
+            if piece.startswith(mark):
+                out[mark] = piece
+    return out
+
+
+def card_body(sections):
+    keep = [sections[m] for m in CARD_ORDER if sections.get(m)]
+    keep += [v for m, v in sections.items() if m not in CARD_ORDER and v]  # a section from a job added later
+    return CARD + "\n" + f"\n\n---\n{CUT}\n".join(keep)
+
 FENCE = "`" * 3
 
 
@@ -643,20 +671,35 @@ class Clerk:
             self.log(f"{repo}#{pr['number']}: the model's answer was missing a part; trying again next pass")
             return False
         self.rs(repo)["entries"][str(pr["number"])] = {"what": parts["what"], "learn": parts["learn"]}
+        if self.outside(repo, pr) and not self.cfg.get("explain_outside"):
+            # a contributor doesn't need their own pull request read back to them: the note goes in the
+            # morning digest on the ledger instead, one comment fewer on their pull request
+            self.log(f"{key}: outside pull request, so the note goes to the ledger only")
+            return True
         body = explain_body(pr["head"]["sha"], parts, who)
         self.state["drafts"][key] = {"sha": pr["head"]["sha"], "body": body}  # kept if the post fails
         self.post_or_edit(repo, pr["number"], body)
         del self.state["drafts"][key]
         return True
 
+    def outside(self, repo, pr):
+        """A pull request from someone other than the repo's owner (an outside contributor)."""
+        return (pr.get("user") or {}).get("login", "").lower() != repo.split("/")[0].lower()
+
     def post_or_edit(self, repo, number, body, mark=MARK, comments=None):
+        """Every Night Clerk job shares ONE comment per pull request or issue (the card): this puts body in as the
+        section for mark, keeps the other sections, and edits the card in place. No card yet: an older comment of
+        this job becomes the card, otherwise a new one is posted."""
         if comments is None:
             comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
-        mine = [c for c in comments if c["user"]["login"] == self.cfg["bot_login"] and mark in (c.get("body") or "")]
+        ours = [c for c in comments if c["user"]["login"] == self.cfg["bot_login"]]
+        mine = [c for c in ours if CARD in (c.get("body") or "")] or \
+               [c for c in ours if mark in (c.get("body") or "")]
+        card = card_body({**(card_sections(mine[0].get("body")) if mine else {}), mark: body})
         if mine:
-            self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine[0]['id']}", {"body": body})
+            self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine[0]['id']}", {"body": card})
         else:
-            self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": body})
+            self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": card})
 
     # labels
     def label_all(self, repo):
@@ -817,6 +860,10 @@ class Clerk:
         body = referee_body(head, heard, answer, who, unread=len(said) - len(parts), clipped=clipped)
         # a first comment only when there's something to do: a list of "skip it"s is nothing to act on
         found = any(p["call"] in ("fix it", "maintainer decides") for p in usable)
+        # one bot asking is already on the page in that bot's own words: repeating it is noise (trawl #107). The
+        # referee earns its place only when two or more bots asked for something and need weighing together.
+        askers = {who for _, who, _, asks in said if asks}
+        found = found and len(askers) >= 2
         if found or mine:  # nothing to act on and nothing said before: stay quiet, one bot comment fewer
             self.post_or_edit(repo, pr["number"], body, REF_MARK, talk)
             shas[key] = head

@@ -73,7 +73,14 @@ runs:
           body=bite_proof/COMMENT.md  # bite writes it on every run that ends normally
           [ -f "$body" ] || return 0
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            --jq '.[] | select(.body | startswith("<!-- bite-check -->")) | .id' | tail -n 1) &&
+            --jq '.[] | select(.body | startswith("<!-- bite-check -->")) | .id' | tail -n 1) || {
+            echo "::warning::Bite couldn't read the pull request's comments, so it posted none."; return 0; }
+          # Nothing to check (docs, settings or tests only) is no news: no new comment, one bot comment fewer on
+          # the pull request. The check's own status still shows. An earlier comment is still updated, so it can't go stale.
+          if [ -z "$id" ] && grep -q '^### ➖ Bite: nothing here to check' "$body"; then
+            echo "Bite: nothing here to check, so no comment."
+            return 0
+          fi
           # A new token can't always edit the last comment (say it was posted by another bot): then post a fresh one, and update that one from then on (the newest).
           if [ -n "$id" ] && gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$body" > /dev/null; then
             :

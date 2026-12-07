@@ -128,7 +128,7 @@ def test_new_pull_request_gets_one_plain_words_note():
     [(method, path, data)] = gh.writes
     assert (method, path) == ("POST", "/repos/connabyss/bite/issues/7/comments")
     body = data["body"]
-    assert body.startswith(nc.MARK) and "ledger entry for `abc1234`" in body
+    assert body.startswith(nc.CARD) and nc.MARK in body and "ledger entry for `abc1234`" in body
     assert "**What changed:** It adds a check for empty lists." in body
     assert "**Why:** People hit the crash" in body and "**One thing to learn:** Check the empty case" in body
     assert "isn't a review" in body and "never merges" in body
@@ -538,13 +538,19 @@ class RefBrain(FakeBrain):
                                                             "where": "recent.py"}
 
 
+def copilot_inline(t=NEW):
+    """A second bot asking for something, so the referee has more than one voice to weigh."""
+    return {"user": {"login": "copilot-pull-request-reviewer[bot]", "type": "Bot"}, "updated_at": t, "path": "a.py",
+            "line": 3, "body": "This can return None."}
+
+
 def rabbit_review(t=NEW, n=2):
     return {"user": RABBIT, "state": "COMMENTED", "submitted_at": t,
             "body": f"**Actionable comments posted: {n}**\n<!-- hidden -->Fix the None case."}
 
 
 def test_referee_weighs_the_bots_and_suggests_never_pushes():
-    gh = ReviewGitHub(pulls=[pr()], files={7: [f("recent.py")]}, reviews=[rabbit_review()],
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("recent.py")]}, reviews=[rabbit_review()], inline=[copilot_inline()],
                       comments={7: [{"id": 3, "user": BITE, "updated_at": NEW, "body": "Bite: no test noticed"}]})
     brain = RefBrain()
     c = clerk(gh, brain, jobs=REF)
@@ -552,7 +558,7 @@ def test_referee_weighs_the_bots_and_suggests_never_pushes():
     [(method, path, data)] = gh.writes
     assert (method, path) == ("POST", "/repos/connabyss/bite/issues/7/comments")
     body = data["body"]
-    assert body.startswith(nc.REF_MARK) and "bot referee for `abc1234`" in body
+    assert body.startswith(nc.CARD) and nc.REF_MARK in body and "bot referee for `abc1234`" in body
     assert "**The bots disagree.**" in body  # two bots spoke
     assert "- **fix it** · None crashes the parser (coderabbitai)." in body and "if x is None:" in body
     assert "- **skip it** · rename a variable" in body and "ignored" not in body  # no change shown for a skip
@@ -567,7 +573,7 @@ def test_referee_stays_quiet_until_a_bot_asks_and_then_until_something_is_new():
     quiet = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(n=0)])
     clerk(quiet, RefBrain(), jobs=REF).run()
     assert quiet.writes == []
-    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()], inline=[copilot_inline()])
     c = clerk(gh, RefBrain(), jobs=REF)
     c.run()
     c.run()
@@ -610,7 +616,8 @@ def test_one_broken_referee_call_does_not_block_the_next_pr():
                 self.calls.append(None)
                 raise ValueError("no JSON in the answer")
             return super().local(system, user, schema)
-    gh = ReviewGitHub(pulls=[pr(), pr(8)], files={7: [f("a.py")], 8: [f("b.py")]}, reviews=[rabbit_review()])
+    gh = ReviewGitHub(pulls=[pr(), pr(8)], files={7: [f("a.py")], 8: [f("b.py")]}, reviews=[rabbit_review()],
+                      inline=[copilot_inline()])
     said = []
     c = clerk(gh, Flaky(), jobs=REF)
     c.log = said.append
@@ -631,7 +638,9 @@ def test_referee_ignores_an_old_hosted_verdict_and_says_what_it_could_not_read()
                    "body": nc.REF_MARK + "\n**Verdict: bots agree**"}
     long = [{"user": RABBIT, "state": "COMMENTED", "submitted_at": nc.iso(NOW - 60 - i),
              "body": "**Actionable comments posted: 1**\n" + "y" * 2900} for i in range(20)]
-    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=long, comments={7: [old_verdict]})
+    # a second bot asked long ago: it counts as a second asker but is cut to fit, so it isn't heard
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=long, comments={7: [old_verdict]},
+                      inline=[copilot_inline(t=nc.iso(NOW - 3000))])
     brain = RefBrain()
     clerk(gh, brain, jobs=REF, local_max_chars=12000).run()
     body = gh.writes[0][2]["body"]
@@ -844,10 +853,11 @@ def test_one_repo_failing_its_digest_does_not_stop_the_next_repo():
 
 
 def test_referee_says_when_the_diff_was_cut():
-    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py", "+x" * 20000)]}, reviews=[rabbit_review()])
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py", "+x" * 20000)]}, reviews=[rabbit_review()],
+                      inline=[copilot_inline()])
     clerk(gh, RefBrain(), jobs=REF).run()
     assert "was cut to fit" in gh.writes[0][2]["body"]
-    small = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    small = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()], inline=[copilot_inline()])
     clerk(small, RefBrain(), jobs=REF).run()
     assert "was cut to fit" not in small.writes[0][2]["body"]
 
@@ -985,3 +995,45 @@ def test_the_shelf_offers_pf_only_while_the_teammate_would_answer(monkeypatch, t
     (tmp_path / "TEAMMATE_OFF").write_text("", encoding="utf-8")
     assert not c.teammate_answers()
     assert not clerk(FakeGitHub(), jobs={}).teammate_answers()
+
+
+# ------------------------------------------------------------ one comment, not a pile (CH 12-07, trawl #107)
+
+def test_referee_stays_quiet_when_only_one_bot_asked():
+    # trawl #107: CodeRabbit alone asked for something, and the referee repeated it as "fix it": noise
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review()])
+    c = clerk(gh, RefBrain(), jobs=REF)
+    c.run()
+    assert gh.writes == [] and "connabyss/bite#7" in c.state["refereed"]
+
+
+def test_every_job_shares_one_card_per_pull_request():
+    gh = FakeGitHub(pulls=[pr()], files={7: [f("a.py")]})
+    c = clerk(gh)
+    c.run()  # the plain-words note opens the card
+    first = gh.writes[0]
+    assert first[0] == "POST"
+    # the next job edits that same comment instead of posting a second one
+    card = {"id": 90, "user": CLERK, "updated_at": NEW, "body": first[2]["body"]}
+    gh.comments = {7: [card]}
+    gh.writes.clear()
+    c.post_or_edit("connabyss/bite", 7, nc.REF_MARK + "\nverdict", nc.REF_MARK)
+    [(method, path, data)] = gh.writes
+    assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/90")
+    body = data["body"]
+    assert body.count(nc.CARD) == 1 and nc.MARK in body and "verdict" in body
+    assert body.index(nc.REF_MARK) < body.index(nc.MARK)  # the calls first, the plain-words note last
+    # and reading it back keeps both sections, so editing one never drops the other
+    assert set(nc.card_sections(body)) == {nc.REF_MARK, nc.MARK}
+
+
+def test_outside_pull_request_note_goes_to_the_ledger_not_the_pull_request():
+    gh = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]})
+    c = clerk(gh)
+    c.run()
+    assert gh.writes == []
+    assert c.state["explained"]["connabyss/bite#7"] == "abc1234def"
+    assert "empty lists" in c.state["entries"]["7"]["what"]  # the morning digest still has it
+    gh2 = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]})
+    clerk(gh2, explain_outside=True).run()
+    assert len(gh2.writes) == 1

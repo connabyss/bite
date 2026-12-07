@@ -55,7 +55,7 @@ TRAWL_WORDS = re.compile(r"\b(trawl|print|count|prime|digits?|sum|loop|stack|wor
 DOCS = ("README.md", "docs/SPEC.md", "docs/STDLIB.md")
 SYSTEM = ("You write programs in Trawl, a small stack language for hunting patterns in the integers. "
           "Reply with only the program, in one code block.")
-HEAD = "**Trawl bot** (a local model, gpt-oss-20b with Trawl's docs, running on CH's PC. Not a person, and it can be wrong.)"
+HEAD = "**Trawl bot** (a local model, gpt-oss-20b with Trawl's docs, running on the maintainer's PC. Not a person, and it can be wrong.)"
 FOOT = ("\n\n<sub>Every program here was run on Trawl (`python -m trawl run`) before posting, and the output shown is "
         "what Trawl printed. This bot only comments: it never approves or merges. A maintainer has the final word.</sub>")
 
