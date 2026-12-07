@@ -1206,6 +1206,7 @@ def test_a_refused_retirement_is_retried_next_pass_even_when_the_note_is_done():
     clerk(gh, st=st).run()  # the note lands in the card; retiring the old note is refused
     assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/comments/40"]
     assert st["explained"]["connabyss/bite#7"] == "abc1234def" and st["retire_pending"]
+    card["body"] = gh.writes[0][2]["body"]  # GitHub now shows the card with the note in it
     clerk(gh, st=st).run()  # nothing new to explain, but the cleanup is retried
     assert gh.writes[-1][1:] == ("/repos/connabyss/bite/issues/comments/41", {"body": nc.MOVED})
     assert st["retire_pending"] == []
@@ -1219,3 +1220,17 @@ def test_an_outside_note_beside_another_jobs_card_is_still_refreshed():
     assert [(m, p) for m, p, _ in gh.writes] == [("PATCH", "/repos/connabyss/bite/issues/comments/30"),
                                                  ("PATCH", "/repos/connabyss/bite/issues/comments/31")]
     assert nc.MARK in gh.writes[0][2]["body"] and gh.writes[1][2]["body"] == nc.MOVED
+
+
+def test_a_pending_retirement_is_retried_only_by_its_own_repo_and_only_while_the_card_holds_it():
+    pending = [["connabyss/trawl", 41, 7, nc.MARK], ["connabyss/bite", 51, 7, nc.MARK]]
+    st = state(retire_pending=[list(e) for e in pending])
+    gh = FakeGitHub(comments={7: []})  # bite's card is gone (deleted by hand)
+    clerk(gh, st=st, repos=["connabyss/bite"], jobs={}).run()
+    # trawl's entry waits for trawl's own client; bite's is dropped, never pointed at a missing card
+    assert gh.writes == [] and st["retire_pending"] == [pending[0]]
+    card = {"id": 60, "user": CLERK, "body": nc.card_body({nc.MARK: nc.MARK + "\nnote"})}
+    gh2 = FakeGitHub(comments={7: [card]})
+    clerk(gh2, st=st, repos=["connabyss/trawl"], jobs={}).run()
+    assert gh2.writes == [("PATCH", "/repos/connabyss/trawl/issues/comments/41", {"body": nc.MOVED})]
+    assert st["retire_pending"] == []

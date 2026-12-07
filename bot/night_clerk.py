@@ -771,21 +771,21 @@ class Clerk:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
         else:
             self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": card})
-        self.retire_legacy(repo, comments, mark, mine)
+        self.retire_legacy(repo, comments, mark, mine, number)
 
-    def retire_legacy(self, repo, comments, mark, card=None):
+    def retire_legacy(self, repo, comments, mark, card=None, number=0):
         """An older one-job comment for a section the card now holds is out of date: point it at the card.
         Best effort: a failed edit is logged and tried again next pass, and never stops the card's own update."""
         for c in comments:
             if c is not card and c["user"]["login"] == self.cfg["bot_login"] \
                     and (c.get("body") or "").lstrip().startswith(mark):
-                self.retire(repo, c["id"])
+                self.retire(repo, c["id"], [number, mark] if number else [])
 
-    def retire(self, repo, comment_id):
+    def retire(self, repo, comment_id, where=()):
         """Point one old comment at the card. A refusal is remembered and retried at the start of every full
         pass (retry_retirements), so cleanup never waits for the job that wrote the card to run again."""
         pending = self.state.setdefault("retire_pending", [])
-        entry = [repo, comment_id]
+        entry = [repo, comment_id, *where]  # where: [issue number, section mark], to check the card before a retry
         try:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{comment_id}", {"body": MOVED})
         except (OSError, ValueError) as e:
@@ -801,8 +801,21 @@ class Clerk:
             pending.remove(entry)
 
     def retry_retirements(self):
-        for repo, comment_id in list(self.state.get("retire_pending", [])):
-            self.retire(repo, comment_id)
+        """Each repo's client has a token for that repo only: retry only its own entries (another repo's 404 here
+        would look like a deleted comment). And only while the card still holds the section the old comment had:
+        never point an old note at a card that no longer carries it."""
+        for entry in list(self.state.get("retire_pending", [])):
+            repo, comment_id = entry[0], entry[1]
+            if repo not in self.cfg["repos"]:
+                continue
+            if len(entry) >= 4:
+                number, mark = entry[2], entry[3]
+                comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
+                card, sections = self.card_of(comments, mark)
+                if not (card and CARD in (card.get("body") or "") and sections.get(mark)):
+                    self.state["retire_pending"].remove(entry)  # the job that owns it will write it afresh
+                    continue
+            self.retire(repo, comment_id, entry[2:])
 
     # labels
     def label_all(self, repo):
@@ -919,7 +932,7 @@ class Clerk:
         card, sections = self.card_of(talk, REF_MARK)
         if sections.get(REF_MARK) and CARD in (card.get("body") or ""):
             # the card holds the verdict: retire any older one still up (a retirement that failed last time)
-            self.retire_legacy(repo, talk, REF_MARK, card)
+            self.retire_legacy(repo, talk, REF_MARK, card, pr["number"])
             talk = [c for c in talk if not (c is not card and c["user"]["login"] == self.cfg["bot_login"]
                                             and (c.get("body") or "").lstrip().startswith(REF_MARK))]
         verdict = sections.get(REF_MARK) or next(

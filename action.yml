@@ -77,9 +77,11 @@ runs:
             echo "::warning::Bite couldn't read the pull request's comments, so it posted none."; return 0; }
           # Nothing to check (docs, settings or tests only) is no news: no new comment, one bot comment fewer on
           # the pull request. The check's own status still shows. An earlier comment is still updated, so it can't go stale.
-          # Only when no code changed at all: code Bite couldn't check keeps its comment, so the reason stays visible.
+          # Only when no code changed at all: code Bite couldn't check keeps its comment, so the reason stays visible,
+          # and so does a pull request with more commits than Bite looked at (older ones may have changed code).
           if [ -z "$id" ] && grep -q '^### .*➖ Bite: nothing here to check' "$body" \
-              && grep -q '^No commit in this pull request changed code: only docs, settings or tests\.$' "$body"; then
+              && grep -q '^No commit in this pull request changed code: only docs, settings or tests\.$' "$body" \
+              && ! grep -q "^Bite looked at the newest .* of this pull request's .* commits\.$" "$body"; then
             echo "Bite: nothing here to check, so no comment."
             return 0
           fi

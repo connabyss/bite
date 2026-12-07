@@ -140,6 +140,10 @@ def test_nothing_to_check_posts_no_new_comment_but_updates_an_old_one(tmp_path):
     # code Bite couldn't check (say TypeScript under Python tests) keeps its comment, so the reason stays visible
     skipped = run_check(tmp_path / "d", heading, comment=True, extra="Bite skipped every commit here. Each one says why.")
     assert skipped.returncode == 0 and "issues/1/comments -F body" in (tmp_path / "d" / "gh_calls.txt").read_text()
+    # Bite looked only at the newest commits: older ones may have changed code, so the comment still says so
+    part = run_check(tmp_path / "e", heading, comment=True,
+                     extra=no_code + "\\n\\nBite looked at the newest 40 of this pull request\\'s 55 commits.")  # escaped for the fake
+    assert part.returncode == 0 and "issues/1/comments -F body" in (tmp_path / "e" / "gh_calls.txt").read_text()
 
 
 @pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
