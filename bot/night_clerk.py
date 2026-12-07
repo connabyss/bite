@@ -461,6 +461,7 @@ REF_CALLS = ("fix it", "skip it", "maintainer decides")
 # of the card, in this order: what the examples printed, the referee's calls, then the plain-words note.
 CARD = "<!-- night-clerk -->"
 CUT = "<!-- night-clerk:cut -->"
+MOVED = "<!-- night-clerk:moved -->\n<sub>Night Clerk moved this note into its one comment on this page.</sub>"
 CARD_ORDER = ("<!-- night-clerk:pf-teammate -->", "<!-- night-clerk:trawl-teammate -->", REF_MARK, MARK)
 
 
@@ -716,6 +717,11 @@ class Clerk:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
         else:
             self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": card})
+        # an older one-job comment for this section is now out of date: point it at the card instead
+        for c in comments:
+            if c is not mine and c["user"]["login"] == self.cfg["bot_login"] \
+                    and (c.get("body") or "").lstrip().startswith(mark):
+                self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{c['id']}", {"body": MOVED})
 
     # labels
     def label_all(self, repo):
@@ -828,7 +834,10 @@ class Clerk:
         key, head = f"{repo}#{pr['number']}", pr["head"]["sha"]
         shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
-        verdict = self.card_of(talk, REF_MARK)[1].get(REF_MARK)  # its section of the card, never other jobs' text
+        # its section of the card, never other jobs' text; a card without one may sit beside an older one-job verdict
+        verdict = self.card_of(talk, REF_MARK)[1].get(REF_MARK) or next(
+            (c["body"] for c in talk if c["user"]["login"] == self.cfg["bot_login"]
+             and (c.get("body") or "").lstrip().startswith(REF_MARK)), None)
         mine = [verdict] if verdict else []
         if mine:  # the public verdict says which commit it weighed: trust it over the state file, which can lag
             m = REF_SHA.search(verdict)  # (a crash after the edit, or a verdict from before heads

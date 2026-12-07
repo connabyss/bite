@@ -1080,3 +1080,18 @@ def test_example_output_cannot_fake_a_card_section():
     body = gh.writes[0][2]["body"]
     assert set(nc.card_sections(body)) == {"<!-- night-clerk:trawl-teammate -->"}
     assert c.card_of([{"id": 1, "user": CLERK, "body": body}], nc.REF_MARK)[1].get(nc.REF_MARK) is None
+
+
+def test_a_card_without_a_verdict_still_finds_the_older_verdict_and_retires_it():
+    # bite #335: the explainer turned its old comment into the card; the old verdict comment sits beside it
+    card = {"id": 80, "user": CLERK, "updated_at": NEW, "body": nc.card_body({nc.MARK: nc.MARK + "\nnote"})}
+    old = {"id": 81, "user": CLERK, "updated_at": OLD,
+           "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for `0000000`\n\n- **fix it** · old point"}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)],
+                      inline=[copilot_inline(t=OLD)], comments={7: [card, old]})
+    st = state(refereed={"connabyss/bite#7": NEW}, refereed_sha={"connabyss/bite#7": "0000000"})
+    clerk(gh, RefBrain(), st=st, jobs=REF).run()  # new head, no new remarks: weighed again anyway
+    paths = [(m, p) for m, p, _ in gh.writes]
+    assert paths == [("PATCH", "/repos/connabyss/bite/issues/comments/80"),
+                     ("PATCH", "/repos/connabyss/bite/issues/comments/81")]
+    assert nc.REF_MARK in gh.writes[0][2]["body"] and gh.writes[1][2]["body"] == nc.MOVED
