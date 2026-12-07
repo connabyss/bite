@@ -20,7 +20,7 @@ def action_script():
     return "\n".join(ln[8:] for ln in lines[start:end])
 
 
-def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing=""):
+def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing="", lookup_fails=False):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
@@ -40,8 +40,9 @@ def run_check(tmp_path, heading, report=False, wrote=False, comment=False, exist
     (fake / "bite").chmod(0o755)
     # a stand-in gh: lists `existing` as the bite-check comment's id and logs every call
     calls = tmp_path / "gh_calls.txt"
+    answer = "exit 1" if lookup_fails else f'echo "{existing}"'
     (fake / "gh").write_text(f'#!/bin/sh\necho "$*" >> "{calls.as_posix()}"\n'
-                             f'case "$*" in *--jq*) echo "{existing}";; esac\n')
+                             f'case "$*" in *--jq*) {answer};; esac\n')
     (fake / "gh").chmod(0o755)
     env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", BASE=base, MAX="20", ARGS="", FAIL="true",
                COMMENT="true" if comment else "false", PR="1", GITHUB_REPOSITORY="o/r", GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
@@ -133,3 +134,11 @@ def test_nothing_to_check_posts_no_new_comment_but_updates_an_old_one(tmp_path):
     assert old.returncode == 0 and "-X PATCH repos/o/r/issues/comments/42" in (tmp_path / "b" / "gh_calls.txt").read_text()
     news = run_check(tmp_path / "c", "✅ Bite-proof. Nice work.", comment=True)
     assert news.returncode == 0 and "issues/1/comments -F body" in (tmp_path / "c" / "gh_calls.txt").read_text()
+
+
+@pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
+def test_a_failed_comment_lookup_warns_and_keeps_the_check_result(tmp_path):
+    r = run_check(tmp_path, "✅ Bite-proof. Nice work.", comment=True, lookup_fails=True)
+    calls = (tmp_path / "gh_calls.txt").read_text()
+    assert r.returncode == 0 and "couldn't read the pull request's comments" in r.stdout
+    assert "-X PATCH" not in calls and "-F body" not in calls

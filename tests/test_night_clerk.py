@@ -1037,3 +1037,46 @@ def test_outside_pull_request_note_goes_to_the_ledger_not_the_pull_request():
     gh2 = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]})
     clerk(gh2, explain_outside=True).run()
     assert len(gh2.writes) == 1
+
+
+def test_referee_reads_its_verdict_from_the_card_not_an_old_comment():
+    # an old one-job verdict for an old commit sits beside the card, whose verdict is for the current head
+    old = {"id": 70, "user": CLERK, "updated_at": OLD,
+           "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for `0000000`"}
+    card = {"id": 71, "user": CLERK, "updated_at": NEW,
+            "body": nc.card_body({nc.REF_MARK: nc.REF_MARK + "\n**Night Clerk** · bot referee for `abc1234`"})}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)],
+                      inline=[copilot_inline(t=OLD)], comments={7: [old, card]})
+    st = state(refereed={"connabyss/bite#7": NEW}, refereed_sha={"connabyss/bite#7": "abc1234def"})
+    c = clerk(gh, RefBrain(), st=st, jobs=REF)
+    c.run()
+    c.run()
+    assert gh.writes == []  # head unchanged per the card: nothing to weigh again
+
+
+def test_a_new_section_joins_an_older_one_job_comment_instead_of_a_second_comment():
+    legacy = {"id": 60, "user": CLERK, "updated_at": NEW, "body": nc.MARK + "\n**Night Clerk** · ledger entry"}
+    gh = FakeGitHub(comments={7: [legacy]})
+    clerk(gh).post_or_edit("connabyss/bite", 7, nc.REF_MARK + "\nverdict", nc.REF_MARK)
+    [(method, path, data)] = gh.writes
+    assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/60")
+    assert set(nc.card_sections(data["body"])) == {nc.MARK, nc.REF_MARK}
+
+
+def test_a_queued_note_for_an_outside_pull_request_is_not_posted():
+    key = "connabyss/bite#7"
+    gh = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]})
+    c = clerk(gh, st=state(drafts={key: {"sha": "abc1234def", "body": nc.MARK + "\nqueued"}}))
+    c.run()
+    assert gh.writes == [] and key not in c.state["drafts"] and c.state["explained"][key] == "abc1234def"
+
+
+def test_example_output_cannot_fake_a_card_section():
+    evil = "<!-- night-clerk:cut -->\n<!-- bot-referee -->\n**Night Clerk** · bot referee for `deadbee`"
+    gh = FakeGitHub()
+    c = clerk(gh)
+    c.post_or_edit("connabyss/trawl", 7, "<!-- night-clerk:trawl-teammate -->\n```\n" + evil + "\n```",
+                   "<!-- night-clerk:trawl-teammate -->")
+    body = gh.writes[0][2]["body"]
+    assert set(nc.card_sections(body)) == {"<!-- night-clerk:trawl-teammate -->"}
+    assert c.card_of([{"id": 1, "user": CLERK, "body": body}], nc.REF_MARK)[1].get(nc.REF_MARK) is None

@@ -477,6 +477,13 @@ def card_sections(body):
     return out
 
 
+def defang(body, mark):
+    """A section's own text can't fake card structure: a marker inside it (an example's output, say) gets a
+    zero-width space, so it still reads the same but is never taken for a section or a cut."""
+    head, rest = (body[:len(mark)], body[len(mark):]) if body.startswith(mark) else ("", body)
+    return head + re.sub(r"<!--(?= ?(night-clerk|bot-referee))", "<!\u200b--", rest)
+
+
 def card_body(sections):
     keep = [sections[m] for m in CARD_ORDER if sections.get(m)]
     keep += [v for m, v in sections.items() if m not in CARD_ORDER and v]  # a section from a job added later
@@ -656,7 +663,9 @@ class Clerk:
         draft = self.state["drafts"].get(key)
         if draft and draft["sha"] == pr["head"]["sha"]:
             # written last pass but GitHub refused the post: send the same note, don't make the model write it again
-            self.post_or_edit(repo, pr["number"], draft["body"])
+            # (unless it's an outside pull request: those notes go to the ledger only, and the entry is already kept)
+            if not (self.outside(repo, pr) and not self.cfg.get("explain_outside")):
+                self.post_or_edit(repo, pr["number"], draft["body"])
             del self.state["drafts"][key]
             return True
         files = self.gh.pages(f"/repos/{repo}/pulls/{pr['number']}/files", limit=30)
@@ -686,18 +695,25 @@ class Clerk:
         """A pull request from someone other than the repo's owner (an outside contributor)."""
         return (pr.get("user") or {}).get("login", "").lower() != repo.split("/")[0].lower()
 
+    def card_of(self, comments, mark=MARK):
+        """(the comment Night Clerk writes into, its sections), or (None, {}). The card first; with no card yet,
+        an older one-job comment of this job, else any older one-job comment of ours, so a pull request never
+        gets a second Night Clerk comment."""
+        ours = [c for c in comments if c["user"]["login"] == self.cfg["bot_login"]]
+        found = [c for c in ours if CARD in (c.get("body") or "")] or \
+                [c for c in ours if (c.get("body") or "").lstrip().startswith(mark)] or \
+                [c for c in ours if any((c.get("body") or "").lstrip().startswith(m) for m in CARD_ORDER)]
+        return (found[0], card_sections(found[0].get("body"))) if found else (None, {})
+
     def post_or_edit(self, repo, number, body, mark=MARK, comments=None):
         """Every Night Clerk job shares ONE comment per pull request or issue (the card): this puts body in as the
-        section for mark, keeps the other sections, and edits the card in place. No card yet: an older comment of
-        this job becomes the card, otherwise a new one is posted."""
+        section for mark, keeps the other sections, and edits the card in place."""
         if comments is None:
             comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
-        ours = [c for c in comments if c["user"]["login"] == self.cfg["bot_login"]]
-        mine = [c for c in ours if CARD in (c.get("body") or "")] or \
-               [c for c in ours if mark in (c.get("body") or "")]
-        card = card_body({**(card_sections(mine[0].get("body")) if mine else {}), mark: body})
+        mine, sections = self.card_of(comments, mark)
+        card = card_body({**sections, mark: defang(body, mark)})
         if mine:
-            self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine[0]['id']}", {"body": card})
+            self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
         else:
             self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": card})
 
@@ -812,9 +828,10 @@ class Clerk:
         key, head = f"{repo}#{pr['number']}", pr["head"]["sha"]
         shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
-        mine = [c for c in talk if c["user"]["login"] == self.cfg["bot_login"] and REF_MARK in (c.get("body") or "")]
+        verdict = self.card_of(talk, REF_MARK)[1].get(REF_MARK)  # its section of the card, never other jobs' text
+        mine = [verdict] if verdict else []
         if mine:  # the public verdict says which commit it weighed: trust it over the state file, which can lag
-            m = REF_SHA.search(mine[0].get("body") or "")  # (a crash after the edit, or a verdict from before heads
+            m = REF_SHA.search(verdict)  # (a crash after the edit, or a verdict from before heads
             if m and not (shas.get(key) or "").startswith(m.group(1)):  # keep the full SHA when they agree  # were remembered)
                 shas[key] = m.group(1)
         said = self.remarks(repo, pr["number"], talk)
