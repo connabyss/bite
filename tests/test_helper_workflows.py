@@ -2,6 +2,7 @@
 for free. The key is left only where a person asks for it: claude.yml (someone with write access types @claude)
 and self-check.yml (Bite writing a missing test for a gap it found, Bite's own paid step, capped by --budget)."""
 
+import re
 from pathlib import Path
 
 FLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
@@ -12,7 +13,11 @@ def test_claude_code_action_is_pinned_to_a_commit_not_the_tag_object():
     workflows = sorted(FLOWS.glob("*.yml"))
     uses = [line.split("@", 1)[1].split()[0] for w in workflows
             for line in w.read_text(encoding="utf-8").splitlines() if "anthropics/claude-code-action@" in line]
-    assert uses and set(uses) == {"4411a9e9b0283becf4b924f7bce360fd7756c78c"}
+    # The exact commit isn't pinned here, or every Dependabot bump would fail this test (12-07: 1.0.294 did, though
+    # Dependabot had pinned the commit, v1.0.294^{} = 8691f69). What must hold: one full commit SHA everywhere, and
+    # never the tag object. Dependabot writes the commit; check a hand edit with git ls-remote (the ^{} line).
+    assert uses and len(set(uses)) == 1, uses
+    assert re.fullmatch(r"[0-9a-f]{40}", uses[0]) and not uses[0].startswith("f9fffe5"), uses[0]
 
 
 def test_the_paid_helper_bots_moved_to_night_clerk():
