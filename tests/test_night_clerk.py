@@ -1234,3 +1234,18 @@ def test_a_pending_retirement_is_retried_only_by_its_own_repo_and_only_while_the
     clerk(gh2, st=st, repos=["connabyss/trawl"], jobs={}).run()
     assert gh2.writes == [("PATCH", "/repos/connabyss/trawl/issues/comments/41", {"body": nc.MOVED})]
     assert st["retire_pending"] == []
+
+
+class LookupFails(FakeGitHub):
+    def pages(self, path, limit=10):
+        if path == "/repos/connabyss/bite/issues/9/comments":
+            raise OSError("502 bad gateway")
+        return super().pages(path, limit)
+
+
+def test_a_failing_cleanup_lookup_never_stops_the_other_jobs():
+    st = state(retire_pending=[["connabyss/bite", 51, 9, nc.MARK]])
+    gh = LookupFails(pulls=[pr()], files={7: [f("recent.py")]})
+    clerk(gh, st=st).run()
+    assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/7/comments"]  # the note still went up
+    assert st["retire_pending"] == [["connabyss/bite", 51, 9, nc.MARK]]  # kept for next pass

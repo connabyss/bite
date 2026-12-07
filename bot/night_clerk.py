@@ -810,7 +810,14 @@ class Clerk:
                 continue
             if len(entry) >= 4:
                 number, mark = entry[2], entry[3]
-                comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
+                try:
+                    comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
+                except (OSError, ValueError) as e:  # one entry's trouble never stops the pass's jobs
+                    if getattr(e, "code", None) == 404:  # the issue is gone: nothing left to retire
+                        self.state["retire_pending"].remove(entry)
+                    else:
+                        self.log(f"~ {repo}: couldn't look up comment {comment_id} for cleanup ({e}); next pass")
+                    continue
                 card, sections = self.card_of(comments, mark)
                 if not (card and CARD in (card.get("body") or "") and sections.get(mark)):
                     self.state["retire_pending"].remove(entry)  # the job that owns it will write it afresh

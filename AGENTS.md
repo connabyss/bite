@@ -164,7 +164,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It applies to you too. These are 
 - After you open the pull request, read every bot comment, not just the first one: CI, the PR checklist check,
   Bite's own check and CodeRabbit (its full review can land minutes after its first pass, and its summary has
   checks too). Fix what's real or reply saying why not. Push your fixes in one commit, not a drip of small ones.
-- Answering a bot? One reply covers every point. Tag `@coderabbitai` only when you want it to answer back.
+- Don't reply to each review round. Fix what's real in your next push and resolve the threads you fixed. Once the
+  pull request is ready, post at most one reply, covering only the points you didn't fix and why. Tag
+  `@coderabbitai` only when you want it to answer back.
 - Pull requests are squash-merged, so your branch's commit history doesn't need to be tidy. A conflict caused by
   changes on `main` is the maintainer's to fix, not yours (see "How we review" in CONTRIBUTING.md).
 
