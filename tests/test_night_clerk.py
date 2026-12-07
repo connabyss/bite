@@ -1126,3 +1126,52 @@ def test_a_failed_retirement_is_retried_on_the_next_pass():
     clerk(gh, RefBrain(), st=st, jobs=REF).run()  # same head, nothing new: only the retirement
     assert [(m, p, d["body"]) for m, p, d in gh.writes] == [
         ("PATCH", "/repos/connabyss/bite/issues/comments/91", nc.MOVED)]
+
+
+def test_cutting_a_section_closes_the_fence_it_opened_four_backticks_or_tildes():
+    a = "<!-- night-clerk:trawl-teammate -->"
+    for fence in ("````", "~~~", "~~~~~"):
+        # a ``` line inside a four-backtick block doesn't close it: an even count of ``` proves nothing
+        big = fence + "\n```\ninner\n```\n" + "y" * 70000 + "\n" + fence
+        section = nc.card_sections(nc.card_body({a: a + "\n" + big, nc.MARK: nc.MARK + "\nnote"}))[a]
+        assert nc.open_fence(section.split("_(cut to fit")[0]) == "", fence
+    assert nc.open_fence("````\n```\n") == "````" and nc.open_fence("~~~\n```\n~~~\n") == ""
+
+
+class FlakyPatch(ReviewGitHub):
+    """GitHub refuses edits to one comment (deleted by hand, say)."""
+    def __init__(self, refuse, **kw):
+        super().__init__(**kw)
+        self.refuse = refuse
+
+    def patch(self, path, data):
+        if path.endswith(f"/comments/{self.refuse}"):
+            raise OSError("422 refused")
+        super().patch(path, data)
+
+    def get(self, path):
+        return {"head": {"sha": "fffffff999"}, "draft": False, "state": "open"}
+
+
+def test_a_failing_retirement_never_stops_the_card_getting_the_new_verdict():
+    card = {"id": 90, "user": CLERK, "updated_at": NEW,
+            "body": nc.card_body({nc.REF_MARK: nc.REF_MARK + "\n**Night Clerk** · bot referee for `abc1234`"})}
+    old = {"id": 91, "user": CLERK, "updated_at": OLD,
+           "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for `0000000`\n\n- **fix it** · old point"}
+    gh = FlakyPatch(91, pulls=[pr(sha="fffffff999")], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)],
+                    inline=[copilot_inline(t=OLD)], comments={7: [card, old]})
+    st = state(refereed={"connabyss/bite#7": NEW}, refereed_sha={"connabyss/bite#7": "abc1234def"})
+    c = clerk(gh, RefBrain(), st=st, jobs=REF)
+    c.run()  # new head: weighed again, and the card is updated though the old comment can't be retired
+    assert [(m, p) for m, p, _ in gh.writes] == [("PATCH", "/repos/connabyss/bite/issues/comments/90")]
+    assert "fffffff" in gh.writes[0][2]["body"] and c.state["refereed_sha"]["connabyss/bite#7"] == "fffffff999"
+
+
+def test_an_outside_pull_request_note_already_on_the_page_is_still_refreshed():
+    old = {"id": 50, "user": CLERK, "updated_at": OLD,
+           "body": nc.MARK + "\n**Night Clerk** · ledger entry for `0000000`\n\nold words"}
+    gh = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]}, comments={7: [old]})
+    clerk(gh).run()
+    [(method, path, data)] = gh.writes
+    assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/50")
+    assert "abc1234" in data["body"] and "old words" not in data["body"]

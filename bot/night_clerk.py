@@ -503,12 +503,31 @@ def card_body(sections):
             break
         i = max(cuttable, key=lambda j: len(keep[j]))
         cut = keep[i][:max(floor, len(keep[i]) - (size() - CARD_LIMIT) - len(note) - 8)].rstrip()
-        if cut.count(FENCE) % 2:  # never leave a code block open: the next section would render as code
-            cut += "\n" + FENCE
+        opened = open_fence(cut)
+        if opened:  # never leave a code block open: the next section would render as code
+            cut += "\n" + opened
         keep[i] = cut + note
     return CARD + "\n" + f"\n\n---\n{CUT}\n".join(keep)
 
 FENCE = "`" * 3
+FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def open_fence(text):
+    """The fence that closes a code block text leaves open, or "" (Markdown: a block closes on a line of the same
+    character, at least as long as the opening run, with nothing after it; a backtick fence's info has no backtick)."""
+    opening = ""
+    for line in text.splitlines():
+        m = FENCE_LINE.match(line)
+        if not m:
+            continue
+        run, rest = m.groups()
+        if not opening:
+            if not (run[0] == "`" and "`" in rest):
+                opening = run
+        elif run[0] == opening[0] and len(run) >= len(opening) and not rest.strip():
+            opening = ""
+    return opening
 
 
 def is_bot(user):
@@ -683,7 +702,7 @@ class Clerk:
         if draft and draft["sha"] == pr["head"]["sha"]:
             # written last pass but GitHub refused the post: send the same note, don't make the model write it again
             # (unless it's an outside pull request: those notes go to the ledger only, and the entry is already kept)
-            if not (self.outside(repo, pr) and not self.cfg.get("explain_outside")):
+            if not self.ledger_only(repo, pr):
                 self.post_or_edit(repo, pr["number"], draft["body"])
             del self.state["drafts"][key]
             return True
@@ -699,7 +718,7 @@ class Clerk:
             self.log(f"{repo}#{pr['number']}: the model's answer was missing a part; trying again next pass")
             return False
         self.rs(repo)["entries"][str(pr["number"])] = {"what": parts["what"], "learn": parts["learn"]}
-        if self.outside(repo, pr) and not self.cfg.get("explain_outside"):
+        if self.ledger_only(repo, pr):
             # a contributor doesn't need their own pull request read back to them: the note goes in the
             # morning digest on the ledger instead, one comment fewer on their pull request
             self.log(f"{key}: outside pull request, so the note goes to the ledger only")
@@ -709,6 +728,15 @@ class Clerk:
         self.post_or_edit(repo, pr["number"], body)
         del self.state["drafts"][key]
         return True
+
+    def ledger_only(self, repo, pr):
+        """An outside pull request's note goes to the ledger only, unless explain_outside is on, or a note is
+        already on the page (posted before this rule): that one keeps its promise and is refreshed on new commits."""
+        if not self.outside(repo, pr) or self.cfg.get("explain_outside"):
+            return False
+        comments = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
+        _, sections = self.card_of(comments, MARK)
+        return not (sections.get(MARK) or "").strip()
 
     def outside(self, repo, pr):
         """A pull request from someone other than the repo's owner (an outside contributor)."""
@@ -738,11 +766,15 @@ class Clerk:
         self.retire_legacy(repo, comments, mark, mine)
 
     def retire_legacy(self, repo, comments, mark, card=None):
-        """An older one-job comment for a section the card now holds is out of date: point it at the card."""
+        """An older one-job comment for a section the card now holds is out of date: point it at the card.
+        Best effort: a failed edit is logged and tried again next pass, and never stops the card's own update."""
         for c in comments:
             if c is not card and c["user"]["login"] == self.cfg["bot_login"] \
                     and (c.get("body") or "").lstrip().startswith(mark):
-                self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{c['id']}", {"body": MOVED})
+                try:
+                    self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{c['id']}", {"body": MOVED})
+                except (OSError, ValueError) as e:
+                    self.log(f"~ {repo}: couldn't retire old comment {c['id']} ({e}); trying again next pass")
 
     # labels
     def label_all(self, repo):
