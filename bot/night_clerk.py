@@ -493,12 +493,19 @@ def card_body(sections):
     keep += [v for m, v in sections.items() if m not in CARD_ORDER and v]  # a section from a job added later
     # one job's long result must never crowd out another's refresh: cut the longest section until the card fits
     note = "\n\n_(cut to fit Night Clerk's one comment)_"
-    while sum(len(k) for k in keep) + 40 * len(keep) > CARD_LIMIT:
-        i = max(range(len(keep)), key=lambda j: len(keep[j]))
-        over = sum(len(k) for k in keep) + 40 * len(keep) - CARD_LIMIT
-        keep[i] = keep[i][:max(200, len(keep[i]) - over - len(note))].rstrip() + note
-        if len(keep[i]) <= 200 + len(note):
+    floor = 200
+
+    def size():
+        return sum(len(k) for k in keep) + 40 * len(keep)
+    while size() > CARD_LIMIT:
+        cuttable = [j for j in range(len(keep)) if len(keep[j]) > floor + len(note) + 8]
+        if not cuttable:  # every section is already at its floor
             break
+        i = max(cuttable, key=lambda j: len(keep[j]))
+        cut = keep[i][:max(floor, len(keep[i]) - (size() - CARD_LIMIT) - len(note) - 8)].rstrip()
+        if cut.count(FENCE) % 2:  # never leave a code block open: the next section would render as code
+            cut += "\n" + FENCE
+        keep[i] = cut + note
     return CARD + "\n" + f"\n\n---\n{CUT}\n".join(keep)
 
 FENCE = "`" * 3
@@ -728,9 +735,12 @@ class Clerk:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
         else:
             self.write(self.gh.post, f"/repos/{repo}/issues/{number}/comments", {"body": card})
-        # an older one-job comment for this section is now out of date: point it at the card instead
+        self.retire_legacy(repo, comments, mark, mine)
+
+    def retire_legacy(self, repo, comments, mark, card=None):
+        """An older one-job comment for a section the card now holds is out of date: point it at the card."""
         for c in comments:
-            if c is not mine and c["user"]["login"] == self.cfg["bot_login"] \
+            if c is not card and c["user"]["login"] == self.cfg["bot_login"] \
                     and (c.get("body") or "").lstrip().startswith(mark):
                 self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{c['id']}", {"body": MOVED})
 
@@ -846,7 +856,13 @@ class Clerk:
         shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         # its section of the card, never other jobs' text; a card without one may sit beside an older one-job verdict
-        verdict = self.card_of(talk, REF_MARK)[1].get(REF_MARK) or next(
+        card, sections = self.card_of(talk, REF_MARK)
+        if sections.get(REF_MARK) and CARD in (card.get("body") or ""):
+            # the card holds the verdict: retire any older one still up (a retirement that failed last time)
+            self.retire_legacy(repo, talk, REF_MARK, card)
+            talk = [c for c in talk if not (c is not card and c["user"]["login"] == self.cfg["bot_login"]
+                                            and (c.get("body") or "").lstrip().startswith(REF_MARK))]
+        verdict = sections.get(REF_MARK) or next(
             (c["body"] for c in talk if c["user"]["login"] == self.cfg["bot_login"]
              and (c.get("body") or "").lstrip().startswith(REF_MARK)), None)
         mine = [verdict] if verdict else []

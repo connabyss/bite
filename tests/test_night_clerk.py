@@ -1048,10 +1048,12 @@ def test_referee_reads_its_verdict_from_the_card_not_an_old_comment():
     gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)],
                       inline=[copilot_inline(t=OLD)], comments={7: [old, card]})
     st = state(refereed={"connabyss/bite#7": NEW}, refereed_sha={"connabyss/bite#7": "abc1234def"})
-    c = clerk(gh, RefBrain(), st=st, jobs=REF)
-    c.run()
-    c.run()
-    assert gh.writes == []  # head unchanged per the card: nothing to weigh again
+    brain = RefBrain()
+    clerk(gh, brain, st=st, jobs=REF).run()
+    # head unchanged per the card: nothing to weigh again, and the old verdict is retired, not trusted
+    assert brain.calls == []
+    assert [(m, p, d["body"]) for m, p, d in gh.writes] == [
+        ("PATCH", "/repos/connabyss/bite/issues/comments/70", nc.MOVED)]
 
 
 def test_a_new_section_joins_an_older_one_job_comment_instead_of_a_second_comment():
@@ -1102,3 +1104,25 @@ def test_a_long_section_is_cut_so_the_card_stays_under_githubs_limit():
     body = nc.card_body({teammate: teammate + "\n" + "x" * 70000, nc.MARK: nc.MARK + "\nshort note"})
     assert len(body) < 65536 and "short note" in body and "cut to fit" in body
     assert set(nc.card_sections(body)) == {teammate, nc.MARK}
+
+
+def test_cutting_a_section_never_leaves_a_code_block_open_and_every_section_can_shrink():
+    a, b = "<!-- night-clerk:trawl-teammate -->", "<!-- night-clerk:pf-teammate -->"
+    big = "```\n" + "y" * 70000 + "\n```"
+    body = nc.card_body({a: a + "\n" + big, b: b + "\n" + "z" * 65500, nc.MARK: nc.MARK + "\nnote"})
+    assert len(body) < 65536 and "note" in body
+    for section in nc.card_sections(body).values():
+        assert section.count("```") % 2 == 0
+
+
+def test_a_failed_retirement_is_retried_on_the_next_pass():
+    card = {"id": 90, "user": CLERK, "updated_at": NEW,
+            "body": nc.card_body({nc.REF_MARK: nc.REF_MARK + "\n**Night Clerk** · bot referee for `abc1234`"})}
+    old = {"id": 91, "user": CLERK, "updated_at": OLD,
+           "body": nc.REF_MARK + "\n**Night Clerk** · bot referee for `0000000`\n\n- **fix it** · old point"}
+    gh = ReviewGitHub(pulls=[pr()], files={7: [f("a.py")]}, reviews=[rabbit_review(t=OLD)],
+                      inline=[copilot_inline(t=OLD)], comments={7: [card, old]})
+    st = state(refereed={"connabyss/bite#7": NEW}, refereed_sha={"connabyss/bite#7": "abc1234def"})
+    clerk(gh, RefBrain(), st=st, jobs=REF).run()  # same head, nothing new: only the retirement
+    assert [(m, p, d["body"]) for m, p, d in gh.writes] == [
+        ("PATCH", "/repos/connabyss/bite/issues/comments/91", nc.MOVED)]

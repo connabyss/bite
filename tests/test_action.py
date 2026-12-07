@@ -20,7 +20,7 @@ def action_script():
     return "\n".join(ln[8:] for ln in lines[start:end])
 
 
-def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing="", lookup_fails=False):
+def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing="", lookup_fails=False, extra=""):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
@@ -33,7 +33,7 @@ def run_check(tmp_path, heading, report=False, wrote=False, comment=False, exist
     (fake / "bite.py").write_text(
         "import pathlib\n"
         "p = pathlib.Path('bite_proof'); p.mkdir(exist_ok=True)\n"
-        f"(p / 'COMMENT.md').write_text('<!-- bite-check -->\\n### {heading}\\n', encoding='utf-8')\n"
+        f"(p / 'COMMENT.md').write_text('<!-- bite-check -->\\n### {heading}\\n\\n{extra}\\n', encoding='utf-8')\n"
         + ("(p / 'FREE_REPORT.md').write_text('gap', encoding='utf-8')\n" if report else "")
         + ("(p / 'missing_tests').mkdir(); (p / 'missing_tests' / 'test_bite_claim.py').write_text('x')\n" if wrote else ""))
     (fake / "bite").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{(fake / "bite.py").as_posix()}"\n')
@@ -127,14 +127,19 @@ def test_readme_links_work_on_pypi():
 @pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
 def test_nothing_to_check_posts_no_new_comment_but_updates_an_old_one(tmp_path):
     # the real heading carries Bite's avatar before the emoji
-    r = run_check(tmp_path / "a", '<img src="bite-avatar.png" alt="Bite"> ➖ Bite: nothing here to check', comment=True)
+    heading = '<img src="bite-avatar.png" alt="Bite"> ➖ Bite: nothing here to check'
+    no_code = "No commit in this pull request changed code: only docs, settings or tests."
+    r = run_check(tmp_path / "a", heading, comment=True, extra=no_code)
     calls = (tmp_path / "a" / "gh_calls.txt").read_text()
     assert r.returncode == 0 and "nothing here to check, so no comment" in r.stdout
     assert "-X PATCH" not in calls and "-F body" not in calls  # it only looked
-    old = run_check(tmp_path / "b", "➖ Bite: nothing here to check", comment=True, existing="42")
+    old = run_check(tmp_path / "b", heading, comment=True, existing="42", extra=no_code)
     assert old.returncode == 0 and "-X PATCH repos/o/r/issues/comments/42" in (tmp_path / "b" / "gh_calls.txt").read_text()
     news = run_check(tmp_path / "c", "✅ Bite-proof. Nice work.", comment=True)
     assert news.returncode == 0 and "issues/1/comments -F body" in (tmp_path / "c" / "gh_calls.txt").read_text()
+    # code Bite couldn't check (say TypeScript under Python tests) keeps its comment, so the reason stays visible
+    skipped = run_check(tmp_path / "d", heading, comment=True, extra="Bite skipped every commit here. Each one says why.")
+    assert skipped.returncode == 0 and "issues/1/comments -F body" in (tmp_path / "d" / "gh_calls.txt").read_text()
 
 
 @pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
