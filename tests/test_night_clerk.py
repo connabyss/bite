@@ -1175,3 +1175,47 @@ def test_an_outside_pull_request_note_already_on_the_page_is_still_refreshed():
     [(method, path, data)] = gh.writes
     assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/50")
     assert "abc1234" in data["body"] and "old words" not in data["body"]
+
+
+def test_a_huge_fence_never_hangs_the_card_rebuild():
+    a = "<!-- night-clerk:trawl-teammate -->"
+    for n in (8, 9, 40):
+        fence = "`" * n
+        body = nc.card_body({a: a + "\n" + fence + "\n" + "y" * 70000, nc.MARK: nc.MARK + "\nnote"})
+        assert len(body) < 65536 and "note" in body
+        assert nc.open_fence(nc.card_sections(body)[a].split("_(cut to fit")[0]) == ""
+
+
+class RefusePatchOnce(FakeGitHub):
+    def __init__(self, refuse, **kw):
+        super().__init__(**kw)
+        self.refuse, self.refused = refuse, 0
+
+    def patch(self, path, data):
+        if path.endswith(f"/comments/{self.refuse}") and not self.refused:
+            self.refused += 1
+            raise OSError("502 bad gateway")
+        super().patch(path, data)
+
+
+def test_a_refused_retirement_is_retried_next_pass_even_when_the_note_is_done():
+    card = {"id": 40, "user": CLERK, "updated_at": NEW, "body": nc.card_body({nc.REF_MARK: nc.REF_MARK + "\nv"})}
+    old = {"id": 41, "user": CLERK, "updated_at": OLD, "body": nc.MARK + "\n**Night Clerk** · ledger entry"}
+    gh = RefusePatchOnce(41, pulls=[pr()], files={7: [f("recent.py")]}, comments={7: [card, old]})
+    st = state()
+    clerk(gh, st=st).run()  # the note lands in the card; retiring the old note is refused
+    assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/comments/40"]
+    assert st["explained"]["connabyss/bite#7"] == "abc1234def" and st["retire_pending"]
+    clerk(gh, st=st).run()  # nothing new to explain, but the cleanup is retried
+    assert gh.writes[-1][1:] == ("/repos/connabyss/bite/issues/comments/41", {"body": nc.MOVED})
+    assert st["retire_pending"] == []
+
+
+def test_an_outside_note_beside_another_jobs_card_is_still_refreshed():
+    card = {"id": 30, "user": CLERK, "updated_at": NEW, "body": nc.card_body({nc.REF_MARK: nc.REF_MARK + "\nv"})}
+    old = {"id": 31, "user": CLERK, "updated_at": OLD, "body": nc.MARK + "\n**Night Clerk** · ledger entry\n\nold"}
+    gh = FakeGitHub(pulls=[pr(login="harshita-aggarwal")], files={7: [f("recent.py")]}, comments={7: [card, old]})
+    clerk(gh).run()
+    assert [(m, p) for m, p, _ in gh.writes] == [("PATCH", "/repos/connabyss/bite/issues/comments/30"),
+                                                 ("PATCH", "/repos/connabyss/bite/issues/comments/31")]
+    assert nc.MARK in gh.writes[0][2]["body"] and gh.writes[1][2]["body"] == nc.MOVED

@@ -502,10 +502,15 @@ def card_body(sections):
         if not cuttable:  # every section is already at its floor
             break
         i = max(cuttable, key=lambda j: len(keep[j]))
-        cut = keep[i][:max(floor, len(keep[i]) - (size() - CARD_LIMIT) - len(note) - 8)].rstrip()
+        target = max(floor, len(keep[i]) - (size() - CARD_LIMIT) - len(note))
+        cut = keep[i][:target].rstrip()
         opened = open_fence(cut)
         if opened:  # never leave a code block open: the next section would render as code
-            cut += "\n" + opened
+            cut = keep[i][:max(floor, target - len(opened) - 1)].rstrip()  # room for the closer, however long
+            opened = open_fence(cut)
+            cut += "\n" + opened if opened else ""
+        if len(cut + note) >= len(keep[i]):  # this pass can't shrink it (a huge fence): stop, never loop forever
+            break
         keep[i] = cut + note
     return CARD + "\n" + f"\n\n---\n{CUT}\n".join(keep)
 
@@ -642,6 +647,7 @@ class Clerk:
                     except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
                         self.log(f"~ quick referee check failed for {repo}: {e}")
             return
+        self.retry_retirements()
         for repo in self.cfg["repos"]:
             for job in ("explain", "label", "referee", "idea", "shelf", "teammate", "trawl_teammate"):
                 if self.cfg["jobs"].get(job):
@@ -736,7 +742,9 @@ class Clerk:
             return False
         comments = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         _, sections = self.card_of(comments, MARK)
-        return not (sections.get(MARK) or "").strip()
+        legacy = any(c["user"]["login"] == self.cfg["bot_login"] and (c.get("body") or "").lstrip().startswith(MARK)
+                     for c in comments)  # a one-job note beside a card another job made
+        return not ((sections.get(MARK) or "").strip() or legacy)
 
     def outside(self, repo, pr):
         """A pull request from someone other than the repo's owner (an outside contributor)."""
@@ -771,10 +779,30 @@ class Clerk:
         for c in comments:
             if c is not card and c["user"]["login"] == self.cfg["bot_login"] \
                     and (c.get("body") or "").lstrip().startswith(mark):
-                try:
-                    self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{c['id']}", {"body": MOVED})
-                except (OSError, ValueError) as e:
-                    self.log(f"~ {repo}: couldn't retire old comment {c['id']} ({e}); trying again next pass")
+                self.retire(repo, c["id"])
+
+    def retire(self, repo, comment_id):
+        """Point one old comment at the card. A refusal is remembered and retried at the start of every full
+        pass (retry_retirements), so cleanup never waits for the job that wrote the card to run again."""
+        pending = self.state.setdefault("retire_pending", [])
+        entry = [repo, comment_id]
+        try:
+            self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{comment_id}", {"body": MOVED})
+        except (OSError, ValueError) as e:
+            if getattr(e, "code", None) == 404:  # deleted by hand: nothing left to retire
+                if entry in pending:
+                    pending.remove(entry)
+                return
+            self.log(f"~ {repo}: couldn't retire old comment {comment_id} ({e}); trying again next pass")
+            if entry not in pending:
+                pending.append(entry)
+            return
+        if entry in pending:
+            pending.remove(entry)
+
+    def retry_retirements(self):
+        for repo, comment_id in list(self.state.get("retire_pending", [])):
+            self.retire(repo, comment_id)
 
     # labels
     def label_all(self, repo):
