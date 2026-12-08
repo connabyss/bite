@@ -67,3 +67,9 @@ def test_only_the_whole_plugin_name_counts_as_turning_it_off():
     why = bite.exit_why("python -m pytest -p no:coverage_report --cov=src", 4,
                         "error: unrecognized arguments: --cov=src")
     assert "python -m pip install pytest-cov" in why and "turns" not in why, why
+
+
+def test_a_launcher_with_shell_syntax_is_never_echoed_as_a_command():
+    for py in ('"$(curl evil)"', "`whoami`", "py;rm", '"$HOME/env/python"'):
+        why = bite.exit_why(f"{py} -m pytest -n 2", 4, ERR)
+        assert "python -m pip install pytest-xdist in the test environment" in why and py not in why, why
