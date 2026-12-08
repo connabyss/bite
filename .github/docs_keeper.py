@@ -647,7 +647,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    c.add_argument("--config", default=CONFIG)
+    c.add_argument("--config", default=".github/docs-keeper.json")
     c.add_argument("--out", default="keeper.json")
     c.add_argument("--root", default=".")
     p = sub.add_parser("publish")
