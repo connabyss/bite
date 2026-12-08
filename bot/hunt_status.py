@@ -84,6 +84,17 @@ def body(s):
     return "\n".join(lines)
 
 
+def every_page(gh, path, limit=20):
+    """All pages of a GitHub list, or None if it has more than `limit` pages (a failed page raises)."""
+    out = []
+    for page in range(1, limit + 1):
+        got = gh.get(f"{path}&per_page=100&page={page}")
+        out += got
+        if len(got) < 100:
+            return out
+    return None
+
+
 def run(clerk, repo):
     """One pass: on connabyss/trawl, at most every hunt_every_minutes, edit the counter comment."""
     if repo != REPO or (HERE / OFF).exists() or not clerk.cfg.get("hunt_dir"):
@@ -106,18 +117,24 @@ def run(clerk, repo):
         return
     me = clerk.cfg.get("bot_login", "night-clerk-bite[bot]")
     if not st.get("issue"):  # a post whose answer got lost still made the issue: find it before making another
-        mine = [i for i in clerk.gh.get(f"/repos/{repo}/issues?labels={LABEL}&state=all&per_page=20")
-                if (i.get("user") or {}).get("login") == me and "pull_request" not in i]
+        listed = every_page(clerk.gh, f"/repos/{repo}/issues?labels={LABEL}&state=all")
+        if listed is None:  # couldn't see them all: making another could double it
+            return
+        mine = [i for i in listed if (i.get("user") or {}).get("login") == me and "pull_request" not in i]
         if mine:
             st["issue"] = min(i["number"] for i in mine)
     if not st.get("issue"):
+        if (HERE / OFF).exists():  # switched off while GitHub was answering: send nothing
+            return
         made = clerk.write(clerk.gh.post, f"/repos/{repo}/issues", {"title": TITLE, "body": INTRO, "labels": [LABEL]})
         if not made:
             return
         st["issue"] = made["number"]
     if not st.get("comment"):
-        mine = [c for c in clerk.gh.get(f"/repos/{repo}/issues/{st['issue']}/comments?per_page=100")
-                if (c.get("user") or {}).get("login") == me and "<!-- " + MARK in (c.get("body") or "")]
+        listed = every_page(clerk.gh, f"/repos/{repo}/issues/{st['issue']}/comments?sort=created")
+        if listed is None:
+            return
+        mine = [c for c in listed if (c.get("user") or {}).get("login") == me and "<!-- " + MARK in (c.get("body") or "")]
         if mine:
             st["comment"] = mine[0]["id"]
     if (HERE / OFF).exists():  # switched off while GitHub was answering: send nothing

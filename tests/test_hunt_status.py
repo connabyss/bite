@@ -139,3 +139,42 @@ def test_a_find_stays_a_find_even_if_the_file_goes_away(tmp_path, monkeypatch):
     c.now += 3600
     h.run(c, "connabyss/trawl")
     assert c.calls == []
+
+
+def test_switched_off_during_the_lookup_makes_no_issue(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "HERE", tmp_path / "bot")
+    (tmp_path / "bot").mkdir()
+    c = Clerk(hunt(tmp_path, {0: 0}))
+
+    def lookup(path):  # the operator drops the off switch while GitHub is answering
+        (tmp_path / "bot" / "HUNT_POST_OFF").write_text("", encoding="utf-8")
+        return []
+
+    c.gh.get = lookup
+    h.run(c, "connabyss/trawl")
+    assert c.calls == []
+
+
+def test_recovery_reads_every_page_before_making_anything(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "HERE", tmp_path / "bot")
+    c = Clerk(hunt(tmp_path, {0: 0}))
+    other = {"user": {"login": "someone"}, "body": ""}
+    pages = {"/repos/connabyss/trawl/issues?labels=a13-hunt&state=all&per_page=100&page=1":
+             [dict(other, number=i) for i in range(100, 200)],
+             "/repos/connabyss/trawl/issues?labels=a13-hunt&state=all&per_page=100&page=2":
+             [{"number": 9, "user": {"login": "night-clerk-bite[bot]"}}],
+             "/repos/connabyss/trawl/issues/9/comments?sort=created&per_page=100&page=1":
+             [dict(other, id=i) for i in range(100)],
+             "/repos/connabyss/trawl/issues/9/comments?sort=created&per_page=100&page=2":
+             [{"id": 777, "user": {"login": "night-clerk-bite[bot]"}, "body": "<!-- hunt-status:{} -->"}]}
+    c.gh.get = lambda path: pages.get(path, [])
+    h.run(c, "connabyss/trawl")
+    assert [(n, p) for n, p, _ in c.calls] == [("patch", "/repos/connabyss/trawl/issues/comments/777")]
+
+
+def test_too_many_pages_makes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "HERE", tmp_path / "bot")
+    c = Clerk(hunt(tmp_path, {0: 0}))
+    c.gh.get = lambda path: [{"number": 1, "user": {"login": "someone"}}] * 100
+    h.run(c, "connabyss/trawl")
+    assert c.calls == []
