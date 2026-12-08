@@ -49,11 +49,13 @@ jobs:
           FILE="${ROBOT#"$REPO"/}"
           BASE="$(basename "$FILE")"
           STEM="${BASE%.*}"
-          echo "$BASE" | grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$' || { echo "odd file name: $BASE"; exit 1; }
+          # [[ =~ ]] matches the whole value (grep would match any one line of it)
+          [[ "$BASE" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || { echo "odd file name: $BASE"; exit 1; }
           # The whole robot name is literal: this repo, .github/workflows/, one plain file name. Nothing else gets
           # into the marker, the jq filter or the issue text.
           [ "$FILE" = ".github/workflows/$BASE" ] || { echo "odd robot: $ROBOT"; exit 1; }
-          if [ -n "$RUN" ] && ! printf '%s' "$RUN" | grep -Eq "^https://github\.com/$REPO/actions/runs/[0-9]+$"; then
+          RUNS="^https://github\.com/${REPO//./\\.}/actions/runs/[0-9]+$"
+          if [ -n "$RUN" ] && ! [[ "$RUN" =~ $RUNS ]]; then
             echo "odd run link: $RUN"; exit 1
           fi
           NAME="$(printf '%s' "$NAME" | tr -cd 'A-Za-z0-9 ./_()-' | cut -c1-60)"
