@@ -43,3 +43,5 @@ def test_node_spec_summary_heading_and_todo_lines_are_not_failures():
            "✖ todo thing (1.51ms) # later\n✖ real failure (0.25ms)\n")
     assert recent.caught_by(out) == "`real failure`"
     assert recent.caught_by("✖ failing tests:\n") == ""
+    # A real failure whose name holds duration-like text still ends in its own duration, so it keeps its full name.
+    assert recent.caught_by("✖ parses (1ms) # comment (3.2ms)\n") == "`parses (1ms) # comment`"

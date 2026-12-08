@@ -1571,10 +1571,11 @@ def unnoticed_part(root: Path, c: dict, folder: Path, fcfg, fast=None) -> list:
 # follow it) is not a failure, so the name stops before " # SKIP" or " # TODO" and only a line that reaches the
 # end of the line without one is matched. node's spec reporter also prints a "✖ failing tests:" heading before it
 # repeats each failure (the heading is skipped, the repeats fold into one name), and marks a todo test with ✖ and a
-# "# reason" after its duration, which is not a failure either.
+# "# reason" after its duration, which is not a failure either. A line that ends in its duration is a failure, even
+# when the name itself holds "(1ms) #".
 FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) \S+::([\w\[\]-]+)|^(?:FAIL|ERROR): (\w+) \(|--- FAIL: (\S+)|"
-                         r"^test (\S+) \.\.\. FAILED|^\s*[✕✖] (?!failing tests:$)((?:(?!\(\d+(?:\.\d+)? ?ms\) #).)+?)"
-                         r"(?: \(\d+(?:\.\d+)? ?ms\))?$|^\s*Failed (\S+) \[|"
+                         r"^test (\S+) \.\.\. FAILED|^\s*[✕✖] (?!failing tests:$)(?:(.+?) \(\d+(?:\.\d+)? ?ms\)|"
+                         r"((?:(?!\(\d+(?:\.\d+)? ?ms\) #).)+))$|^\s*Failed (\S+) \[|"
                          r"^\[ERROR\] (?:[\w$]+\.)*?([\w$]+\.[\w$]+|[\w$]+)(?:\([\w.$]*\))?\s+(?:-- )?Time elapsed:.*<<< (?:FAILURE|ERROR)!|"
                          r"^(?:[\w$]+\.)*([\w$]+ > .+?) FAILED$|"
                          r"^\s*not ok \d+ - ((?:(?! # (?i:SKIP|TODO)).)+)$", re.M)
