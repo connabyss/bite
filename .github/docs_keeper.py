@@ -158,12 +158,21 @@ def check_paths(root, rel, text, fixes, report, ignore=()):
                 token = m.group(1)
                 if any(c in token for c in "{}*<>$~") or token in seen:
                     continue
-                first = token.lstrip("./").split("/")[0] if not token.startswith(".") else token.split("/")[0]
-                if first in (".", "..") or first == ".git" or ignored(token, ignore):
+                if ignored(token, ignore):
                     continue
-                if first not in top and not token.startswith(("./", "../")):
+                if token.startswith(("./", "../")):  # relative to the doc itself; only paths inside this repo count
+                    target = (root / rel.parent / token).resolve()
+                    try:
+                        inside = target.relative_to(root.resolve())
+                    except ValueError:
+                        continue
+                    first = inside.parts[0] if inside.parts else ""
+                    cands = [target]
+                else:
+                    first = token.split("/")[0]
+                    cands = resolve(root, rel, token)
+                if first == ".git" or first not in top:
                     continue  # a path of the reader's own project, or one a run makes, not this repo's
-                cands = resolve(root, rel, token)
                 if any(c.exists() for c in cands):
                     continue
                 twin = next((t for t in (renamed(root, c) for c in cands) if t), None)
@@ -218,7 +227,8 @@ def check_links(root, rel, text, cfg, report, outside):
                 if slug_target(target) not in anchors(root / rel):
                     report.append(item("links", rel, n, f"links to `{target}`, which isn't a heading here"))
                 continue
-            cands = resolve(root, rel, target)
+            clean = target.split("#")[0].split("?")[0]
+            cands = [root / clean.lstrip("/")] if clean.startswith("/") else [root / rel.parent / clean]
             hit = next((c for c in cands if c.exists()), None)
             if hit is None:
                 report.append(item("links", rel, n, f"links to `{target}`, which doesn't exist"))
@@ -452,10 +462,15 @@ def git(*args, cwd="."):
 
 def busy_files(repo: str) -> dict[str, int]:
     """Files that someone else's open pull request is changing, so the keeper leaves them alone this run."""
-    busy = {}
-    for pr in gh(f"repos/{repo}/pulls?state=open&per_page=100"):
-        if pr["head"]["ref"] == BRANCH:
-            continue
+    busy, pulls = {}, []
+    for page in range(1, 11):
+        got = gh(f"repos/{repo}/pulls?state=open&per_page=100&page={page}")
+        pulls += got
+        if len(got) < 100:
+            break
+    for pr in pulls:
+        if pr["head"]["ref"] == BRANCH and (pr["head"].get("repo") or {}).get("full_name") == repo:
+            continue  # the keeper's own pull request
         for page in range(1, 11):
             files = gh(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100&page={page}")
             for f in files:
@@ -490,17 +505,21 @@ def publish_pr(repo, sha, base, owner, fixes, root):
     open_pr = next((p for p in pulls if p["state"] == "open"), None)
     tag = digest(fixes, ("file", "old", "new"))
     if not fixes:
-        if open_pr:
+        if open_pr:  # the keeper closes it itself, so it drops its mark: this isn't a person saying no
             gh(f"repos/{repo}/issues/{open_pr['number']}/comments", data={"body": "Nothing left to fix, closing."})
-            gh(f"repos/{repo}/pulls/{open_pr['number']}", "-X", "PATCH", data={"state": "closed"})
+            gh(f"repos/{repo}/pulls/{open_pr['number']}", "-X", "PATCH",
+               data={"state": "closed", "body": unmark(open_pr.get("body"))})
         return
     for p in pulls:  # a person closed this exact set without merging: don't offer it again
         if p["state"] == "closed" and not p.get("merged_at") and PR_MARK.format(tag) in (p.get("body") or ""):
             print(f"#{p['number']} with these same fixes was closed unmerged; not reopening them.")
             return
     if open_pr and PR_MARK.format(tag) in (open_pr.get("body") or ""):
-        print(f"#{open_pr['number']} already has these fixes.")
-        return
+        state = gh(f"repos/{repo}/pulls/{open_pr['number']}")
+        if state.get("mergeable") is not False:  # same fixes and no conflict: leave the branch alone
+            ensure_checks(repo, state["head"]["sha"])
+            print(f"#{open_pr['number']} already has these fixes.")
+            return
     files = sorted({f["file"] for f in fixes})
     git("config", "user.name", "github-actions[bot]", cwd=root)
     git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com", cwd=root)
@@ -521,23 +540,42 @@ def publish_pr(repo, sha, base, owner, fixes, root):
             gh(f"repos/{repo}/issues/{num}/assignees", data={"assignees": [owner]})
         except RuntimeError as e:
             print(f"::warning::couldn't assign: {e}")
+    start_checks(repo)
+    print(f"Pull request #{num} has the fixes.")
+
+
+def unmark(body: str | None) -> str:
+    """The body without the keeper's marks, for things the keeper closed itself (only a person's close blocks)."""
+    return re.sub(r"<!-- docs-keeper-(pr|report) [0-9a-f]+ -->", "<!-- docs-keeper closed by the keeper -->",
+                  body or "")
+
+
+def start_checks(repo):
     for wf in os.environ.get("KEEPER_CHECKS", "").split():
         try:  # checks don't start by themselves on a pull request a workflow token opens; start them by name
             gh(f"repos/{repo}/actions/workflows/{wf}/dispatches", data={"ref": BRANCH})
         except RuntimeError as e:
             print(f"::warning::couldn't start {wf}: {e}")
-    print(f"Pull request #{num} has the fixes.")
+
+
+def ensure_checks(repo, head_sha):
+    """A dispatch that failed on an earlier run is retried: start the checks if the PR's head has no runs at all."""
+    runs = gh(f"repos/{repo}/actions/runs?head_sha={head_sha}&per_page=1")
+    if not runs.get("total_count"):
+        start_checks(repo)
 
 
 def publish_issue(repo, sha, owner, report):
     issues = gh(f"repos/{repo}/issues?state=all&labels={LABEL}&per_page=20&sort=created&direction=desc")
-    issues = [i for i in issues if "pull_request" not in i]
+    issues = [i for i in issues if "pull_request" not in i and (i.get("user") or {}).get("login") ==
+              "github-actions[bot]" and "<!-- docs-keeper-" in (i.get("body") or "")]  # only the keeper's own
     open_issue = next((i for i in issues if i["state"] == "open"), None)
     tag = digest(report, ("file", "kind", "text"))
     if not report:
         if open_issue:
             gh(f"repos/{repo}/issues/{open_issue['number']}/comments", data={"body": "All clear now, closing."})
-            gh(f"repos/{repo}/issues/{open_issue['number']}", "-X", "PATCH", data={"state": "closed"})
+            gh(f"repos/{repo}/issues/{open_issue['number']}", "-X", "PATCH",
+               data={"state": "closed", "body": unmark(open_issue.get("body"))})
         return
     body = (f"{ISSUE_MARK.format(tag)}\nThe Docs Keeper found these doc lines that don't match the code on "
             f"`{sha[:7]}` and can't fix them safely by itself. Each needs a person (or an agent) to pick the right "

@@ -8,6 +8,8 @@ name: docs keeper
 # Runs after each release (the release workflow starts it by name), every Sunday, and by hand. On a pull request
 # that changes the keeper itself it only checks and prints, so CI shows it still works.
 on:
+  release:
+    types: [published]      # a release published by hand; the release workflows start it by name for their own
   schedule:
     - cron: "23 14 * * 0"   # Sundays, 9:23 AM US Eastern
   workflow_dispatch:

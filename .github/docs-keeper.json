@@ -38,7 +38,7 @@
   "run": {},
   "external_links": false,
   "ignore": [
-    "^#[a-z]+-[A-Za-z0-9-]+$",
+    "^#(a11y|audio|blog|bug|business|code|content|data|design|doc|eventOrganizing|example|financial|fundingFinding|ideas|infra|maintenance|mentoring|platform|plugin|projectManagement|promotion|question|research|review|security|talk|test|tool|translation|tutorial|userTesting|video)-[A-Za-z0-9-]+$",
     ".github/workflows/bite-badge.yml"
   ]
 }

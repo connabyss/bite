@@ -141,12 +141,20 @@ def test_skip_list_and_fences():
 
 
 class FakeGitHub:
-    def __init__(self, pulls=(), files=None, issues=()):
+    def __init__(self, pulls=(), files=None, issues=(), pr_state=None, runs=1):
         self.pulls, self.files, self.issues, self.calls = list(pulls), files or {}, list(issues), []
+        self.pr_state, self.runs = pr_state or {"mergeable": True, "head": {"sha": "b" * 40}}, runs
+
+    def paths(self):
+        return [c[0][0] for c in self.calls]
 
     def __call__(self, *args, data=None):
         path = args[0]
         self.calls.append((args, data))
+        if "/actions/runs?" in path:
+            return {"total_count": self.runs}
+        if path.rstrip("0123456789").endswith("/pulls/") and len(args) == 1:
+            return self.pr_state
         if path.endswith("/files?per_page=100&page=1"):
             return self.files.get(int(path.split("/pulls/")[1].split("/")[0]), [])
         if "/pulls?state=open" in path or "/pulls?state=all" in path:
@@ -200,7 +208,8 @@ def test_a_rejected_fix_set_is_not_offered_again():
 def test_same_report_closed_by_a_person_is_not_reopened():
     report = [{"kind": "paths", "file": "README.md", "line": 1, "text": "t"}]
     tag = dk.digest(report, ("file", "kind", "text"))
-    fake = FakeGitHub(issues=[{"number": 3, "state": "closed", "body": dk.ISSUE_MARK.format(tag)}])
+    fake = FakeGitHub(issues=[{"number": 3, "state": "closed", "user": {"login": "github-actions[bot]"},
+                               "body": dk.ISSUE_MARK.format(tag)}])
     old = dk.gh
     dk.gh = fake
     try:
@@ -208,6 +217,76 @@ def test_same_report_closed_by_a_person_is_not_reopened():
     finally:
         dk.gh = old
     assert len(fake.calls) == 1
+
+
+def test_dot_relative_paths_are_checked_from_the_doc():
+    files = {"examples/a.txt": "", "docs/guide.md": "`../examples/a.txt` `../examples/gone.txt` `./missing/x.py`\n"
+             "`../../outside/x.txt`\n"}
+    result, root = run(files)
+    assert texts(result) == ["paths docs/guide.md:1 names `../examples/gone.txt`, which doesn't exist",
+                             "paths docs/guide.md:1 names `./missing/x.py`, which doesn't exist"]
+    shutil.rmtree(root)
+
+
+def test_links_resolve_from_the_doc_folder_only():
+    files = {"docs/install.md": "", "docs/guide.md": "[a](docs/install.md) [b](install.md) [c](/docs/install.md)\n"}
+    result, root = run(files)
+    assert texts(result) == ["links docs/guide.md:1 links to `docs/install.md`, which doesn't exist"]
+    shutil.rmtree(root)
+
+
+def with_fake(fake, fn):
+    old_gh, old_git = dk.gh, dk.git
+    dk.gh, dk.git = fake, (lambda *a, **k: fake.calls.append((("git",) + a, None)))
+    dk.os.environ["KEEPER_CHECKS"] = "tests.yml"
+    try:
+        return fn()
+    finally:
+        dk.gh, dk.git = old_gh, old_git
+        dk.os.environ.pop("KEEPER_CHECKS", None)
+
+
+FIX = [{"file": "README.md", "line": 1, "col": 2, "old": "1.0.0", "new": "2.0.0", "why": "w"}]
+
+
+def test_closing_its_own_pr_drops_the_mark_so_the_fixes_come_back():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    open_pr = {"number": 7, "state": "open", "body": dk.PR_MARK.format(tag) + "\nbody"}
+    fake = FakeGitHub(pulls=[open_pr])
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", [], Path(".")))
+    closing = [d for a, d in fake.calls if d and d.get("state") == "closed"][0]
+    assert dk.PR_MARK.format(tag) not in closing["body"]
+    later = FakeGitHub(pulls=[{"number": 7, "state": "closed", "merged_at": None, "body": closing["body"]}])
+    with_fake(later, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
+    assert "repos/me/x/pulls" in later.paths()  # a new pull request with the fixes
+    assert "repos/me/x/actions/workflows/tests.yml/dispatches" in later.paths()
+
+
+def test_unchanged_pr_gets_its_missing_checks_started():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], runs=0)
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
+    assert "repos/me/x/actions/workflows/tests.yml/dispatches" in fake.paths()
+    assert not any(c[0][0] == "git" for c in fake.calls)  # the branch was left alone
+
+
+def test_conflicted_pr_is_rebuilt_even_with_the_same_fixes():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}],
+                      pr_state={"mergeable": False, "head": {"sha": "b" * 40}})
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
+    assert ("git", "push", "--force", "origin", dk.BRANCH) in [c[0] for c in fake.calls]
+
+
+def test_report_issue_ignores_issues_the_keeper_did_not_open():
+    report = [{"kind": "paths", "file": "README.md", "line": 1, "text": "t"}]
+    someone = {"number": 3, "state": "open", "user": {"login": "someone"}, "body": "my own issue"}
+    fake = FakeGitHub(issues=[someone])
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", []))
+    assert len(fake.calls) == 1  # nothing to close: it isn't the keeper's
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", report))
+    assert "repos/me/x/issues" in fake.paths()  # a new report, the person's issue untouched
+    assert "repos/me/x/issues/3" not in fake.paths()
 
 
 def test_config_files_in_this_repo_load():
