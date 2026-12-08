@@ -4,10 +4,15 @@ Bite live: checks a coding AI's "fixed" the moment it says it, before the person
     bite live             check the changes made since the last commit now (Claude Code's /bite runs this)
     bite live --since REF check the changes since REF (a commit or branch) instead
     bite live --hook      Claude Code's Stop hook: reads the hook's JSON on stdin, answers in JSON on stdout
+    bite live --no-mutate skip the small breaks in the changed lines (mutate = off in .bite.ini does it always)
 
 The check is Bite's free one: the change is taken back out of a copy of the project and the tests are run. If
 they still pass, no test shows the change does anything. It runs in a copy, so nothing of yours is touched, and
 it needs no API key: when no test noticed, the coding AI already at work writes the missing test.
+
+When a test noticed, Bite then makes a few small breaks in just the lines that changed (`<` to `<=`, `and` to
+`or`, `+` to `-`), one at a time, and runs the tests on each. A break they still pass with is a changed line no
+test pins down, and that counts like no test noticing. See mutate.py; at most 8 breaks or 120 seconds a check.
 
 As a Stop hook it checks each time the AI finishes a turn that changed code (the same changes aren't checked
 twice). When no test noticed, it sends the AI back once to add a test that fails without its change. If the
@@ -24,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bite  # noqa: E402
+import mutate  # noqa: E402
 import recent  # noqa: E402
 import repo  # noqa: E402
 
@@ -74,10 +80,11 @@ def turn_base(root: Path, started: float) -> str:
     return base
 
 
-def check(root: Path, base: str = "HEAD") -> dict:
+def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict:
     """Take the change since base out of a copy and run the tests. status is one of: nothing (no code the tests
     run changed), cant (the tests can't say: see why), guarded, unguarded, tests_blind (the tests that came with
-    the change still pass without it)."""
+    the change still pass without it), or survivors (a test noticed the change, but some small breaks in its lines
+    got past the tests: see mutate.py). breaks=False, or mutate = off in .bite.ini, skips the small breaks."""
     if repo.git(root, "rev-parse", "--verify", "-q", "HEAD") is None:
         return {"status": "cant", "why": "this repository has no commit yet, so there's nothing to compare with"}
     try:
@@ -119,7 +126,16 @@ def check(root: Path, base: str = "HEAD") -> dict:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]
             return {**r, "status": "tests_blind" if test_code else "unguarded", "test_code": test_code}
         caught = recent.caught_by(out["out"])
-        return {**r, "status": "guarded", "caught": caught, "hang": "" if caught else recent.hang_note(out, now)}
+        r = {**r, "status": "guarded", "caught": caught, "hang": "" if caught else recent.hang_note(out, now)}
+        if breaks and cfg.mutate and cfg.mutate_max > 0:
+            if log:
+                log("Bite: a test noticed. Now making small breaks in the lines you changed, one at a time...")
+            m = mutate.run(root, base, code, folder, fcfg, out["out"], cfg.mutate_max, cfg.mutate_seconds,
+                           log=log or (lambda s: None))
+            r["mutants"] = m
+            if m["survived"]:
+                r["status"] = "survivors"
+        return r
     finally:
         shutil.rmtree(folder.parent, ignore_errors=True)
 
@@ -136,13 +152,19 @@ def say(r: dict) -> str:
         return "Bite: no code your tests run has changed, so there's nothing to check."
     if s == "cant":
         return f"Bite couldn't check this change: {r['why']}."
+    more = mutate.summary(r.get("mutants"))
+    more = " " + more if more else ""
+    if s == "survivors":
+        return (f"Bite ⚠️ a test noticed the change to {files(r['code'])} as a whole (with it taken out, a test "
+                f"failed).{more}")
     if s == "guarded" and r.get("hang"):
         return (f"Bite ✅ the tests noticed: with the change to {files(r['code'])} taken out, they hang "
-                f"({r['hang']}).")
+                f"({r['hang']}).{more}")
     if s == "guarded":
         who = f" ({r['caught']})" if r.get("caught") else ""
         return (f"Bite ✅ a test noticed, good news: with the change to {files(r['code'])} taken out, a test "
-                f"failed{who}. That failure is the good result: if this change ever breaks, that test will warn you.")
+                f"failed{who}. That failure is the good result: if this change ever breaks, that test will warn you."
+                f"{more}")
     if s == "tests_blind":
         return (f"Bite ⚠️ the tests that came with this change ({files(r['test_code'])}) don't notice it: with the "
                 f"change to {files(r['code'])} taken out, they still pass. The \"fixed\" isn't proven yet.")
@@ -152,6 +174,16 @@ def say(r: dict) -> str:
 
 def send_back(r: dict) -> str:
     """What the coding AI is told when it's sent back to add the test."""
+    if r["status"] == "survivors":
+        got = "; ".join(mutate.one(x) for x in r["mutants"]["survived"][:5])
+        n = len(r["mutants"]["survived"])
+        got += f"; and {n - 5} more" if n > 5 else ""
+        return (f"Bite checked your fix before the user sees it. A test noticed your change to {files(r['code'], 5)} as a "
+                "whole, but then Bite made small breaks in the lines you changed, one at a time, and the tests "
+                f"({r['cmd']}) still passed with each of these: {got}. Before you say it's fixed, add or tighten a "
+                "test so that each of these breaks makes it fail, and check it does. If a break can't change what the "
+                "code does for any input (the two versions are the same), tell the user that instead, or mark the "
+                "line with a `no mutate` comment.")
     if r["status"] == "tests_blind":
         what = (f"including the tests you added or changed ({files(r['test_code'], 5)}). Those tests pass without your "
                 "change, so they don't test it")
@@ -219,7 +251,7 @@ def hook(data: dict) -> dict:
     session = data.get("session_id", "")
     sent = state.get("sent_back") or {}
     out = {}
-    if r["status"] in ("unguarded", "tests_blind"):
+    if r["status"] in ("unguarded", "tests_blind", "survivors"):
         if not data.get("stop_hook_active") and sent.get(session) != key:
             sent[session] = key  # once per session and change: the next stop gets the warning instead
             out = {"decision": "block", "reason": send_back(r)}
@@ -243,7 +275,7 @@ def main(argv: list) -> int:
     # ignored typo (e.g. --sinse) would otherwise run the check on the
     # wrong base while looking like it succeeded. Usage errors exit 2,
     # like the rest of the CLI (see recent.py).
-    known = {"--hook", "--since"}
+    known = {"--hook", "--since", "--no-mutate"}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -282,9 +314,13 @@ def main(argv: list) -> int:
         return 1
     print("Bite: taking the changes since " + ("the last commit" if base == "HEAD" else base)
           + " out of a copy and running the tests...", flush=True)
-    r = check(root, base)
+    r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
     print(say(r))
     if r["status"] in ("unguarded", "tests_blind"):
         print("To fix it: add a test that fails without the change and passes with it, then run bite live again.")
+        return 1
+    if r["status"] == "survivors":
+        print("To fix it: add or tighten a test so each of those breaks makes it fail, then run bite live again. "
+              "A break that can't change what the code does: mark its line with a `no mutate` comment.")
         return 1
     return 0
