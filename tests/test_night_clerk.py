@@ -1249,3 +1249,52 @@ def test_a_failing_cleanup_lookup_never_stops_the_other_jobs():
     clerk(gh, st=st).run()
     assert [p for _, p, _ in gh.writes] == ["/repos/connabyss/bite/issues/7/comments"]  # the note still went up
     assert st["retire_pending"] == [["connabyss/bite", 51, 9, nc.MARK]]  # kept for next pass
+
+
+# ---------------------------------------------------------------- heartbeat (dead-man switch)
+
+class _Resp:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_heartbeat_is_off_without_an_address():
+    called = []
+    assert nc.heartbeat({"heartbeat_url": ""}, opener=lambda *a, **k: called.append(a)) is False
+    assert called == []
+
+
+def test_heartbeat_posts_who_it_is_how_late_counts_and_the_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    (tmp_path / "beat_key.txt").write_text("s3cret\n", encoding="utf-8")
+    sent = []
+
+    def opener(req, timeout):
+        sent.append((req.full_url, req.get_method(), json.loads(req.data)))
+        return _Resp()
+
+    cfg = {"heartbeat_url": "https://example.test/api/beat", "heartbeat_key_file": "beat_key.txt",
+           "heartbeat_late_minutes": 20}
+    assert nc.heartbeat(cfg, opener=opener) is True
+    assert sent == [("https://example.test/api/beat", "POST", {"bot": "night-clerk", "late_after_min": 20, "key": "s3cret"})]
+
+
+def test_a_failed_heartbeat_never_stops_the_clerk(tmp_path, monkeypatch):
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+
+    def opener(req, timeout):
+        raise urllib.error.URLError("no network")
+
+    assert nc.heartbeat({"heartbeat_url": "https://example.test/api/beat"}, opener=opener) is False
+
+
+def test_the_loop_beats_after_each_full_pass_only():
+    src = (Path(__file__).parent.parent / "bot" / "night_clerk.py").read_text(encoding="utf-8")
+    loop = src.split("    next_full = 0.0\n    while True:\n", 1)[1]
+    assert "        if not quick:\n            heartbeat(cfg)" in loop
+    assert nc.DEFAULTS["heartbeat_url"] == ""  # off unless the PC's own night_clerk.json sets it
