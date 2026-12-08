@@ -162,3 +162,13 @@ def test_switched_off_while_the_model_thinks_sends_nothing(monkeypatch, tmp_path
     c = Clerk(models=("pf-qwen7b",))
     s.run(c, s.REPO)
     assert not c.opened
+
+
+def test_a_pass_that_crosses_midnight_waits_for_the_new_days_hour(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    c = Clerk(hour=23, models=("pf-qwen7b",))
+    times = iter([s.datetime.datetime(2026, 12, 7, 23), s.datetime.datetime(2026, 12, 8, 0, 5)])
+    c.local_time = lambda: next(times)
+    s.run(c, s.REPO)
+    assert not c.opened

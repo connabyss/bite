@@ -163,6 +163,9 @@ def run(clerk, repo):
                 continue
             if (HERE / OFF).exists():  # switched off while GitHub was answering: still send nothing
                 return
+            later = clerk.local_time()  # a slow pass can cross midnight: the next day waits for its own hour
+            if later.strftime("%Y-%m-%d") != day or later.hour < clerk.cfg.get("siege_hour", 4):
+                return
             clerk.write(clerk.gh.post, f"/repos/{repo}/issues", data)
         except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
             clerk.log(f"Siege house: couldn't open {model}'s attack ({e})")
