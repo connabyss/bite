@@ -15,6 +15,7 @@ says nothing about the tests, so it's dropped, not counted as caught.
 
 import difflib
 import io
+import os
 import re
 import time
 import tokenize
@@ -247,6 +248,17 @@ def linked(folder: Path, rel: str) -> bool:
     return False
 
 
+def put(folder: Path, rel: str, data: bytes):
+    """Write a changed file back in the copy. A pipe, socket or other odd file a test left in its place is
+    removed first, never opened (a write to a pipe could wait forever); a folder there is refused like a link."""
+    target = folder / rel
+    if not linked(folder, rel) and os.path.lexists(target) and not target.is_file():
+        if target.is_dir():
+            raise OSError(f"refused to write over a folder: {Path(rel).as_posix()}")
+        target.unlink()
+    bite.safe_write(folder, target, data)
+
+
 def within(fcfg, left: float):
     """fcfg, but a test run and the wait for the test lane stop when the breaks' time is up. test_timeout itself is
     left alone: the lane lock also uses it to judge whether another run's hold has gone stale."""
@@ -278,7 +290,7 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         if data is None:
             (folder / rel).unlink(missing_ok=True)  # safe: linked() just checked every folder above it
         else:
-            bite.safe_write(folder, folder / rel, data)
+            put(folder, rel, data)
     found = breaks(root, base, code, sources)
     r = {"tried": 0, "caught": 0, "survived": [], "left": 0, "broken": 0, "total": len(found)}
     if not found or most <= 0:
@@ -322,18 +334,17 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
                 r["incomplete"] = True  # a busy lane ate some of the time: worth trying again (see live.hook)
             break
         attempts += 1
-        target = folder / rel
         text = sources[rel].decode("utf-8", recent.BYTES)
         broken = apply(text, (row, col, was, now)).encode("utf-8", recent.BYTES)
-        bite.safe_write(folder, target, broken)
+        put(folder, rel, broken)
         log(f"break {r['tried'] + 1}: {rel}:{row} {was.strip()} -> {now.strip() or 'nothing'}")
         try:
             out = timed(fast) if fast is not None else {"ok": True, "out": ""}
             if isinstance(out, dict) and (out["ok"] or bite.load_failure(out["out"])):
-                bite.safe_write(folder, target, broken)  # again, in case the first run rewrote the file
+                put(folder, rel, broken)  # again, in case the first run rewrote the file
                 out = timed(fcfg)
         finally:
-            bite.safe_write(folder, target, sources[rel])
+            put(folder, rel, sources[rel])
         if not isinstance(out, dict):  # out of time mid-run, or the lane was busy: not counted
             r["left"] = len(found) - i
             if out == "busy" or busy[0]:

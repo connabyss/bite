@@ -1,9 +1,12 @@
 """Small breaks in the changed lines (mutate.py): after a test noticed a change, bite live breaks just the lines
 that changed, one at a time, and names any break the tests still pass with. No key, no network: a tiny repo."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 KIT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT))
@@ -449,3 +452,34 @@ def test_no_breaks_when_a_changed_path_became_a_link(tmp_path):
         test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 60
     m = mutate.run(root, "HEAD", ["a.py", "new.py"], folder, Cfg(), "", sources={"a.py": b"x = 2 > 1\n"})
     assert m["skipped"] and m["tried"] == 0 and m["caught"] == 0
+
+
+def test_the_snapshot_is_taken_before_the_first_test_run(tmp_path, monkeypatch):
+    root = make(tmp_path)
+    real, calls, got = live.bite.run_tests, [], {}
+
+    def first_run_rewrites(cfg, folder):  # a test that rewrites the code it tests, on the very first run
+        calls.append(folder)
+        if len(calls) == 1:
+            (folder / "cart.py").write_text(FIXED + "# rewritten by a test\n", encoding="utf-8")
+        return real(cfg, folder)
+    monkeypatch.setattr(live.bite, "run_tests", first_run_rewrites)
+
+    def fake_run(root, base, code, folder, fcfg, out, most, seconds, log, sources):
+        got.update(sources)
+        return {"tried": 0, "caught": 0, "survived": [], "left": 0, "broken": 0, "total": 0}
+    monkeypatch.setattr(live.mutate, "run", fake_run)
+    live.check(root)
+    assert got["cart.py"].replace(b"\r\n", b"\n") == FIXED.encode("utf-8")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_left_where_the_code_was_is_replaced_not_opened(tmp_path):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    os.mkfifo(folder / "a.py")  # a write that opened this would wait forever for a reader
+    mutate.put(folder, "a.py", b"x = 1\n")
+    assert (folder / "a.py").is_file() and (folder / "a.py").read_bytes() == b"x = 1\n"
+    (folder / "b.py").mkdir()
+    with pytest.raises(OSError):
+        mutate.put(folder, "b.py", b"x = 1\n")
