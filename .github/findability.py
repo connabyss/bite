@@ -29,7 +29,8 @@ def load_config(path=CONFIG):
         raise ValueError("findability.json: the top level must be an object")
     width, height = cfg.get("screen", [1280, 800])
     payoffs = cfg["payoffs"]
-    if not payoffs or not all(("text" in p) != ("image" in p) for p in payoffs):
+    if (not isinstance(payoffs, list) or not payoffs
+            or not all(isinstance(p, dict) and ("text" in p) != ("image" in p) for p in payoffs)):
         raise ValueError("findability.json: each payoff needs exactly one of text or image")
     return cfg["repo"], width, height, payoffs
 

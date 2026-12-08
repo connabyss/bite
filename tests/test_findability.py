@@ -41,7 +41,7 @@ def test_a_hidden_payoff_fails():
 
 
 def test_findability_refuses_a_payoff_that_is_both_or_neither():
-    for bad in ([{"text": "a", "image": "b.svg"}], [{}], []):
+    for bad in ([{"text": "a", "image": "b.svg"}], [{}], [], ["text"], {"text": "a"}):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "f.json"
             cfg.write_text(json.dumps({"repo": "x/y", "payoffs": bad}), encoding="utf-8")
