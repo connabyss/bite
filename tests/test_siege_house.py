@@ -1,0 +1,92 @@
+"""Tests for the Siege house models (bot/siege_house.py). No network, no model, no Node: all faked."""
+
+import datetime
+import sys
+from pathlib import Path
+
+BOT = Path(__file__).parent.parent / "bot"
+sys.path.insert(0, str(BOT))
+import siege_house as s  # noqa: E402
+
+LOOP = "x = 3\nforever: x = x ^ x + 2\nshow x"
+
+
+class Clerk:
+    def __init__(self, hour=5, models=("pf-qwen7b", "openai/gpt-oss-20b")):
+        self.cfg = {"siege_hour": 4, "siege_models": list(models), "lmstudio_url": "http://lm"}
+        self.state, self.logs, self.opened, self.hour = {}, [], [], hour
+        self.brain = type("B", (), {"local_up": lambda self: True})()
+        self.gh = type("G", (), {"post": lambda self, path, data: None})()
+
+    def local_time(self):
+        return datetime.datetime(2026, 12, 8, self.hour)
+
+    def fresh_copy(self, repo):
+        return Path("clone")
+
+    def write(self, fn, path, data):
+        self.opened.append((path, data))
+
+    def log(self, line):
+        self.logs.append(line)
+
+
+def fake(monkeypatch, answers, runs=True):
+    asked = []
+
+    def ask(url, model):
+        asked.append(model)
+        return answers.pop(0) if answers else LOOP
+
+    monkeypatch.setattr(s, "ask", ask)
+    monkeypatch.setattr(s.pf_teammate, "run_pf", lambda clone, src: (runs, "can't see the end" if runs else "error: bad"))
+    return asked
+
+
+def test_each_model_opens_one_siege_issue_shaped_like_the_form(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    c = Clerk()
+    s.run(c, s.REPO)
+    assert [d["title"] for _, d in c.opened] == ["Siege: pf-qwen7b attacks", "Siege: gpt-oss-20b attacks"]
+    path, d = c.opened[1]
+    assert path == "/repos/connabyss/past-forever/issues" and d["labels"] == ["siege"]
+    assert "### Your loop\n\n```text\n" + LOOP + "\n```" in d["body"]
+    assert "### Which AI wrote it?\n\ngpt-oss-20b\n" in d["body"]
+    s.run(c, s.REPO)  # the same day again: nothing new
+    assert len(c.opened) == 2
+
+
+def test_nothing_before_the_hour_off_the_repo_or_with_the_off_switch(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    early = Clerk(hour=3)
+    s.run(early, s.REPO)
+    other = Clerk()
+    s.run(other, "connabyss/trawl")
+    (tmp_path / s.OFF).write_text("")
+    off = Clerk()
+    s.run(off, s.REPO)
+    assert not early.opened and not other.opened and not off.opened
+
+
+def test_a_model_whose_loop_is_not_a_loop_or_does_not_run_sits_the_night_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    asked = fake(monkeypatch, ["show 1/7", "a poem"])
+    c = Clerk(models=("pf-qwen7b",))
+    s.run(c, s.REPO)
+    assert asked == ["pf-qwen7b", "pf-qwen7b"] and not c.opened
+    assert "sits tonight out (its answer wasn't a three-line loop)" in c.logs[-1]
+    fake(monkeypatch, [], runs=False)
+    c2 = Clerk(models=("pf-qwen7b",))
+    s.run(c2, s.REPO)
+    assert not c2.opened and "didn't run" in c2.logs[-1]
+
+
+def test_names_and_loop_shape():
+    assert s.model_name("openai/gpt-oss-20b") == "gpt-oss-20b"
+    assert s.model_name("evil<script>") == "evilscript"
+    assert s.looks_like_loop(LOOP)
+    assert not s.looks_like_loop("x = 1\nshow x")
+    assert not s.looks_like_loop("x = 1\nforever: x = x + 1\nforever: x = x\nshow x")
+    assert not s.looks_like_loop(LOOP + "\n" + "x" * 700)
