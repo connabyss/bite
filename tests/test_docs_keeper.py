@@ -137,6 +137,14 @@ def test_runs_with_an_output_file_and_expected_prints():
     shutil.rmtree(root)
 
 
+def test_a_file_after_a_plain_option_is_still_an_input():
+    py = python_prefix()
+    files = {"docs/prog.py": "print('ok')\n", "docs/README.md": f"```\n{py} -u prog.py\n```\n"}
+    result, root = run(files, run={"prefixes": [f"{py} "]})
+    assert texts(result) == []  # it ran in docs/, where prog.py is, not in the root
+    shutil.rmtree(root)
+
+
 def test_a_failing_run_is_reported():
     py = python_prefix()
     files = {"bad.py": "raise SystemExit('boom')\n", "README.md": f"```\n{py} bad.py\n```\n"}

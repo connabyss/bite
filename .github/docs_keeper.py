@@ -298,6 +298,9 @@ def check_flags(root, rel, text, cfg, report, cache):
 
 # ---------- runs ----------
 
+OUTPUT_FLAGS = ("--receipt", "--save", "--out", "--output", "-o", "--wav")
+
+
 def check_runs(root, rel, text, cfg, report):
     run = cfg["run"]
     prefixes = run.get("prefixes", [])
@@ -334,9 +337,9 @@ def check_runs(root, rel, text, cfg, report):
             continue
         if skip_flags & set(argv) or any("<" in a or "/path/" in a for a in argv):
             continue
-        files = [a for i, a in enumerate(argv[1:], 1)  # a flag's value (--receipt new.receipt) is written, not read
-                 if not a.startswith("-") and not argv[i - 1].startswith("-")
-                 and re.search(r"\.[A-Za-z0-9]{1,8}$", a)]
+        writes = set(run.get("output_flags", OUTPUT_FLAGS))  # --receipt new.receipt: a file the run writes, not reads
+        files = [a for i, a in enumerate(argv[1:], 1)
+                 if not a.startswith("-") and argv[i - 1] not in writes and re.search(r"\.[A-Za-z0-9]{1,8}$", a)]
         cwd = None
         for base in (root, root / rel.parent):
             if all((base / f).exists() for f in files):
