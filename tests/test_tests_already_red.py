@@ -13,7 +13,7 @@ RECENT = str(Path(__file__).resolve().parent.parent / "recent.py")
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 
-def repo(root, runs, fixed_at_the_end=False):
+def repo(root, runs, fixed_at_the_end=False, extra=""):
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     # The test needs a file a build step would make (built.py): Bite's copies don't have it, so every run fails.
@@ -29,7 +29,7 @@ def repo(root, runs, fixed_at_the_end=False):
             (root / name).write_text(text, encoding="utf-8", newline="\n")
         subprocess.run([*GIT, "add", "-A"], cwd=root, check=True)
         subprocess.run([*GIT, "commit", "-q", "-m", msg], cwd=root, check=True)
-    (root / ".bite.ini").write_text(f'[bite]\ntest_command = "{sys.executable}" -m pytest -q -p no:cacheprovider\n')
+    (root / ".bite.ini").write_text(f'[bite]\ntest_command = "{sys.executable}" -m pytest -q -p no:cacheprovider{extra}\n')
     return root
 
 
@@ -44,6 +44,7 @@ def test_bite_stops_when_the_tests_already_fail_today(tmp_path):
     commits, log = bite(repo(tmp_path / "shop", runs))
     assert "Your tests already fail before Bite changes anything, on the newest commit too" in log, log
     assert "instead of checking the other 4" in log and "Bite ran: " in log, log
+    assert "Fix the tests first." in log and "Install what's missing first" not in log, log
     # 2 commits (each run twice, in case a failure was luck) and the newest one; before, all 6 Bite checks by default.
     assert len(runs.read_text()) == 5, (runs.read_text(), log)
     checked = [c for c in commits if c.get("result")]
@@ -55,3 +56,11 @@ def test_bite_goes_on_when_a_later_commit_fixed_the_tests(tmp_path):
     commits, log = bite(repo(tmp_path / "shop", runs, fixed_at_the_end=True))
     assert "already fail before Bite changes anything" not in log, log
     assert len([c for c in commits if c.get("result")]) == 6, commits  # all 6 it checks by default, as before
+
+
+def test_a_missing_pytest_plugin_says_install_it_not_fix_the_tests(tmp_path):
+    # -n needs pytest-xdist; "-p no:xdist" makes it missing even where it's installed, the way a fresh setup would be
+    commits, log = bite(repo(tmp_path / "shop", tmp_path / "runs.txt", extra=" -p no:xdist -n 2"))
+    assert "Your tests already fail before Bite changes anything" in log, log
+    assert "pip install pytest-xdist" in log and "Install what's missing first, then run Bite again." in log, log
+    assert "Fix the tests first." not in log, log
