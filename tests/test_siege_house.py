@@ -109,10 +109,45 @@ def test_an_attack_github_already_has_from_today_is_not_opened_again(monkeypatch
     monkeypatch.setattr(s, "HERE", tmp_path)
     fake(monkeypatch, [])
     c = Clerk(models=("pf-qwen7b",))
-    day = c.local_time().astimezone(s.datetime.timezone.utc).strftime("%Y-%m-%d")
-    c.listed.append({"title": "Siege: pf-qwen7b attacks", "created_at": day + "T01:00:00Z"})
+    made = c.local_time().astimezone(s.datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    c.listed.append({"title": "Siege: pf-qwen7b attacks", "created_at": made, "body": "...\n" + s.mark("pf-qwen7b")})
     s.run(c, s.REPO)
     assert not c.opened and "already attacked today" in c.logs[-1]
+
+
+def test_last_nights_attack_west_of_utc_does_not_count_for_today():
+    west = s.datetime.timezone(s.datetime.timedelta(hours=-8))
+    start, end = s.day_in_utc(s.datetime.datetime(2026, 12, 8, 5, tzinfo=west))
+    # 23:00 on Dec 7 at UTC-8 is Dec 8 07:00 UTC: GitHub dates it today, but it was last night's
+    last_night = [{"created_at": "2026-12-08T07:00:00Z", "body": s.mark("pf-qwen7b")}]
+    gh = type("G", (), {"pages": lambda self, path, limit=10: last_night})()
+    assert not s.already_opened(gh, s.REPO, "me", "pf-qwen7b", start, end)
+    last_night[0]["created_at"] = "2026-12-08T13:00:00Z"  # 05:00 local on Dec 8: today's
+    assert s.already_opened(gh, s.REPO, "me", "pf-qwen7b", start, end)
+
+
+def test_two_models_with_the_same_title_are_told_apart():
+    a, b = "pf-qwen7b", "local/pf-qwen7b"
+    assert s.issue(a, LOOP)["title"] == s.issue(b, LOOP)["title"]
+    start, end = s.day_in_utc(s.datetime.datetime(2026, 12, 8, 5, tzinfo=s.datetime.timezone.utc))
+    listed = [{"created_at": "2026-12-08T05:00:00Z", "body": s.issue(a, LOOP)["body"]}]
+    gh = type("G", (), {"pages": lambda self, path, limit=10: listed})()
+    assert s.already_opened(gh, s.REPO, "me", a, start, end)
+    assert not s.already_opened(gh, s.REPO, "me", b, start, end)
+
+
+def test_switched_off_while_github_answers_sends_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    c = Clerk(models=("pf-qwen7b",))
+
+    def pages(path, limit=10):
+        (tmp_path / s.OFF).write_text("")
+        return []
+
+    c.gh.pages = pages
+    s.run(c, s.REPO)
+    assert not c.opened
 
 
 def test_switched_off_while_the_model_thinks_sends_nothing(monkeypatch, tmp_path):

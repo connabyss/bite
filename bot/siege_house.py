@@ -92,15 +92,32 @@ def issue(model, src):
             "### Which AI wrote it?\n\n" + name + "\n\n"
             "<sub>Opened by Night Clerk, a script on the maintainer's PC. It asked " + name + ", a free local model "
             "running in LM Studio, for a loop it thinks Past Forever gets wrong. The Siege judges it like any other "
-            "attack.</sub>")
+            "attack.</sub>\n" + mark(model))
     return {"title": f"Siege: {name} attacks", "body": body, "labels": ["siege"]}
 
 
-def already_opened(gh, repo, me, title, day):
-    """True if Night Clerk already opened this attack today: the local record can miss one (a lost reply, a pass that
-    stopped before saving), and GitHub's own list is the truth."""
-    for it in gh.pages(f"/repos/{repo}/issues?creator={me}&state=all&since={day}T00:00:00Z", limit=1):
-        if it.get("title") == title and str(it.get("created_at", "")).startswith(day):
+def mark(model):
+    """A hidden line with the full model id: two models can clean down to the same title, never to the same mark."""
+    return "<!-- siege-model: " + re.sub(r"[^A-Za-z0-9._/:@+-]", "_", model) + " -->"
+
+
+def day_in_utc(now):
+    """The start and end of now's local day, in UTC: a 23:00 attack west of UTC is dated tomorrow by GitHub."""
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(datetime.timezone.utc), (start + datetime.timedelta(days=1)).astimezone(datetime.timezone.utc)
+
+
+def already_opened(gh, repo, me, model, start, end):
+    """True if Night Clerk already opened this model's attack between start and end (UTC): the local record can miss
+    one (a lost reply, a pass that stopped before saving), and GitHub's own list is the truth."""
+    since = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    for it in gh.pages(f"/repos/{repo}/issues?creator={me}&state=all&since={since}", limit=1):
+        try:
+            made = datetime.datetime.strptime(str(it.get("created_at", "")), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            continue
+        made = made.replace(tzinfo=datetime.timezone.utc)
+        if start <= made < end and mark(model) in str(it.get("body") or ""):
             return True
     return False
 
@@ -139,11 +156,13 @@ def run(clerk, repo):
             return
         data = issue(model, src)
         try:
-            if already_opened(clerk.gh, repo, clerk.cfg.get("bot_login", "night-clerk-bite[bot]"), data["title"],
-                              now.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d")):
+            if already_opened(clerk.gh, repo, clerk.cfg.get("bot_login", "night-clerk-bite[bot]"), model,
+                              *day_in_utc(now)):
                 st["done"].append(model)
                 clerk.log(f"Siege house: {model} already attacked today")
                 continue
+            if (HERE / OFF).exists():  # switched off while GitHub was answering: still send nothing
+                return
             clerk.write(clerk.gh.post, f"/repos/{repo}/issues", data)
         except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
             clerk.log(f"Siege house: couldn't open {model}'s attack ({e})")
