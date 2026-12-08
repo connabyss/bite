@@ -289,6 +289,27 @@ def test_report_issue_ignores_issues_the_keeper_did_not_open():
     assert "repos/me/x/issues/3" not in fake.paths()
 
 
+def test_busy_files_pages_open_prs_and_only_skips_the_keepers_own():
+    own = {"number": 1, "head": {"ref": dk.BRANCH, "repo": {"full_name": "me/x"}}}
+    fork = {"number": 2, "head": {"ref": dk.BRANCH, "repo": {"full_name": "them/x"}}}
+    page1 = [own, fork] + [{"number": 100 + i, "head": {"ref": f"b{i}", "repo": None}} for i in range(98)]
+    page2 = [{"number": 9, "head": {"ref": "late", "repo": {"full_name": "me/x"}}}]
+    files = {1: [{"filename": "OWN.md"}], 2: [{"filename": "FORK.md"}], 9: [{"filename": "LATE.md"}]}
+
+    def fake(path, data=None):
+        if "pulls?state=open" in path:
+            return page1 if path.endswith("page=1") else page2 if path.endswith("page=2") else []
+        return files.get(int(path.split("/pulls/")[1].split("/")[0]), []) if path.endswith("page=1") else []
+
+    old = dk.gh
+    dk.gh = fake
+    try:
+        busy = dk.busy_files("me/x")
+    finally:
+        dk.gh = old
+    assert busy == {"FORK.md": 2, "LATE.md": 9}
+
+
 def test_config_files_in_this_repo_load():
     cfg = HERE.parent / ".github" / "docs-keeper.json"
     data = json.loads(cfg.read_text(encoding="utf-8"))
