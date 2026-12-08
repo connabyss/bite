@@ -1,0 +1,73 @@
+name: Findability
+# Does a stranger see the payoff on the README's first screen? .github/findability.py opens the README the way
+# GitHub renders it and checks each payoff in .github/findability.json fits on the first 1280x800 screen.
+# Weekly on github.com (one issue, labeled findability, edited in place and closed when it passes again), and on
+# every pull request that changes the README (the check goes red).
+on:
+  schedule:
+    - cron: '41 14 * * 1'   # Mondays, 9:41 AM Eastern
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - README.md
+      - .github/findability.*
+      - .github/requirements/findability.txt
+      - .github/workflows/findability.yml
+
+permissions:
+  contents: read
+
+jobs:
+  first-screen:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Playwright (hash-pinned)
+        run: |
+          python -m pip install --quiet --require-hashes -r .github/requirements/findability.txt
+          python -m playwright install --with-deps chromium
+      - name: Check the README's first screen
+        id: check
+        env:
+          REF: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -o pipefail
+          python .github/findability.py ${REF:+--ref "$REF"} | tee findability.log
+      - name: Save what the first screen showed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: findability
+          path: findability.png
+          if-no-files-found: ignore
+      - name: Open, update or close the findability issue
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTCOME: ${{ steps.check.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create findability --color 0c2c1f --description "The README's payoff fell off its first screen" --force >/dev/null
+          num=$(gh issue list --label findability --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = success ]; then
+            [ -z "$num" ] || gh issue close "$num" --comment "The payoff is back on the README's first screen: $RUN_URL"
+            exit 0
+          fi
+          { echo "A stranger landing on the README no longer sees the payoff on the first screen (1280x800)."
+            echo
+            echo '```'; cat findability.log 2>/dev/null; echo '```'
+            echo
+            echo "Screenshot: the **findability** artifact on $RUN_URL. Fix: move the payoff up, or update"
+            echo "\`.github/findability.json\` if the payoff itself changed. This issue closes itself once the check passes."
+          } > body.md
+          if [ -n "$num" ]; then gh issue edit "$num" --body-file body.md
+          else gh issue create --title "README: the payoff fell off the first screen" --label findability --body-file body.md; fi
