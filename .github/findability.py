@@ -1,12 +1,16 @@
 """Findability check: does a stranger see the payoff on the README's first screen?
 
 Opens the README the way GitHub renders it, in a desktop browser window, and checks that each payoff in
-.github/findability.json (a piece of text or a picture) sits wholly inside the first screen of the README.
-It saves what it saw to findability.png either way. Plain Python + Playwright, no AI.
+.github/findability.json (a piece of text or a picture) sits wholly inside the first screen of the README:
+not below it, not off to a side, and for a picture, actually loaded. It saves what it saw to findability.png.
+Plain Python + Playwright, no AI.
 
     python .github/findability.py                     # the README on github.com, default branch
     python .github/findability.py --ref <sha>         # the README at a commit (pull requests)
-    python .github/findability.py --file page.html    # a saved page, for the tests
+    python .github/findability.py --file page.html    # a saved page
+
+Exit code: 0 every payoff is there, 1 a payoff is missing or off the first screen (measured),
+2 it couldn't measure at all (the page didn't load, or GitHub changed its layout).
 """
 import argparse
 import json
@@ -16,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "findability.json"
+SHOWN, MISSING, COULD_NOT_MEASURE = 0, 1, 2
 
 
 def load_config(path=CONFIG):
@@ -25,6 +30,24 @@ def load_config(path=CONFIG):
     if not payoffs or not all(("text" in p) != ("image" in p) for p in payoffs):
         raise ValueError("findability.json: each payoff needs exactly one of text or image")
     return cfg["repo"], width, height, payoffs
+
+
+def placement(what, box, top, width, height, loaded=True):
+    """One line saying why a payoff isn't wholly on the README's first screen, or None if it is.
+
+    box is the payoff's page box (x, y, width, height, as the browser gives it), top is where the README
+    starts on the same scale, and loaded says whether a picture actually loaded (a broken picture keeps its box).
+    """
+    if not loaded:
+        return f"~ the picture {what!r} is in the README but didn't load"
+    if box is None or box["width"] == 0 or box["height"] == 0:
+        return f"~ the payoff {what!r} is in the README but not shown"
+    if box["x"] < 0 or box["x"] + box["width"] > width + 1:
+        return f"~ the payoff {what!r} runs off the side of the {width}px screen"
+    below = round(box["y"] + box["height"] - top - height)
+    if below > 0:
+        return f"~ the payoff {what!r} ends {below}px below the README's first screen ({height}px)"
+    return None
 
 
 def locate(readme, payoff):
@@ -37,12 +60,11 @@ def locate(readme, payoff):
     return hit.first if hit.count() else None
 
 
-def check(page, height, payoffs):
-    """Lines saying what is and isn't on the README's first screen. Empty means every payoff is there."""
+def check(page, width, height, payoffs):
+    """(exit code, lines saying what is and isn't on the README's first screen)."""
     readme = page.locator("article.markdown-body").first
     if not readme.count():
-        return ["~ no README on the page (GitHub may have changed its layout)"]
-    readme.scroll_into_view_if_needed()
+        return COULD_NOT_MEASURE, ["~ couldn't measure: no README on the page (GitHub may have changed its layout)"]
     page.evaluate("(el) => el.scrollIntoView({block: 'start'})", readme.element_handle())
     page.wait_for_timeout(500)
     top = readme.bounding_box()["y"]
@@ -53,13 +75,16 @@ def check(page, height, payoffs):
         if el is None:
             problems.append(f"~ the payoff {what!r} isn't in the README at all")
             continue
-        box = el.bounding_box()
-        if box is None or box["height"] == 0:
-            problems.append(f"~ the payoff {what!r} is in the README but not shown")
-        elif box["y"] + box["height"] - top > height:
-            below = round(box["y"] + box["height"] - top - height)
-            problems.append(f"~ the payoff {what!r} ends {below}px below the README's first screen ({height}px)")
-    return problems
+        loaded = True
+        if "image" in payoff:
+            el.scroll_into_view_if_needed()
+            loaded = el.evaluate("(img) => img.decode().then(() => img.naturalWidth > 0, () => false)")
+            page.evaluate("(el) => el.scrollIntoView({block: 'start'})", readme.element_handle())
+            top = readme.bounding_box()["y"]
+        problem = placement(what, el.bounding_box(), top, width, height, loaded)
+        if problem:
+            problems.append(problem)
+    return (MISSING if problems else SHOWN), problems
 
 
 def main(argv=None):
@@ -76,21 +101,25 @@ def main(argv=None):
         url = f"https://github.com/{repo}/blob/{args.ref}/README.md"
     else:
         url = f"https://github.com/{repo}"
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error, sync_playwright
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("FINDABILITY_CHROME") or None)
-        page = browser.new_page(viewport={"width": width, "height": height})
-        page.goto(url, wait_until="load", timeout=60_000)
-        problems = check(page, height, payoffs)
-        page.screenshot(path=args.shot)
-        browser.close()
-    if problems:
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("FINDABILITY_CHROME") or None)
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.goto(url, wait_until="load", timeout=60_000)
+            code, problems = check(page, width, height, payoffs)
+            page.screenshot(path=args.shot)
+            browser.close()
+    except Error as e:
+        code, problems = COULD_NOT_MEASURE, [f"~ couldn't measure: the browser failed on {url}: {str(e).splitlines()[0]}"]
+    if code == SHOWN:
+        print(f"ok: every payoff is on the README's first screen at {width}x{height} ({url})")
+    else:
         print("\n".join(problems))
-        print(f"What the first screen shows: {args.shot}")
-        return 1
-    print(f"ok: every payoff is on the README's first screen at {width}x{height} ({url})")
-    return 0
+        if code == MISSING:
+            print(f"What the first screen shows: {args.shot}")
+    return code
 
 
 if __name__ == "__main__":
