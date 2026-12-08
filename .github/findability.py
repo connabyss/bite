@@ -10,7 +10,7 @@ Plain Python + Playwright, no AI.
     python .github/findability.py --file page.html    # a saved page
 
 Exit code: 0 every payoff is there, 1 a payoff is missing or off the first screen (measured),
-2 it couldn't measure at all (the page didn't load, or GitHub changed its layout).
+2 it couldn't measure at all (a broken config, the page didn't load, or GitHub changed its layout).
 """
 import argparse
 import json
@@ -76,7 +76,8 @@ def check(page, width, height, payoffs):
             problems.append(f"~ the payoff {what!r} isn't in the README at all")
             continue
         loaded = True
-        if "image" in payoff:
+        shown = el.bounding_box()
+        if "image" in payoff and shown and shown["width"] and shown["height"]:  # a hidden one can't be scrolled to
             el.scroll_into_view_if_needed()
             loaded = el.evaluate("(img) => img.decode().then(() => img.naturalWidth > 0, () => false)")
             page.evaluate("(el) => el.scrollIntoView({block: 'start'})", readme.element_handle())
@@ -94,7 +95,11 @@ def main(argv=None):
     ap.add_argument("--config", default=str(CONFIG))
     ap.add_argument("--shot", default="findability.png")
     args = ap.parse_args(argv)
-    repo, width, height, payoffs = load_config(args.config)
+    try:
+        repo, width, height, payoffs = load_config(args.config)
+    except (OSError, ValueError, KeyError, TypeError) as e:  # nothing was measured, so it isn't a missing payoff
+        print(f"~ couldn't measure: {args.config} isn't a usable config: {e}")
+        return COULD_NOT_MEASURE
     if args.file:
         url = Path(args.file).resolve().as_uri()
     elif args.ref:

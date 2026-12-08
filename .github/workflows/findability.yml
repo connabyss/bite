@@ -19,6 +19,12 @@ on:
 permissions:
   contents: read
 
+# runs on the live README go one at a time, in order, measuring and reporting together, so an older result
+# never overwrites a newer one; each pull request has its own lane
+concurrency:
+  group: findability-${{ github.event_name == 'pull_request' && github.ref || 'live' }}
+  cancel-in-progress: false
+
 jobs:
   first-screen:
     runs-on: ubuntu-latest
@@ -58,14 +64,10 @@ jobs:
   report:
     # only the weekly run and hand runs from the default branch speak for the live README
     needs: first-screen
-    if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    if: always() && github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       issues: write
-    # one report at a time, in order, so an older result never overwrites a newer one
-    concurrency:
-      group: findability-report
-      cancel-in-progress: false
     steps:
       - name: Open, update or close the findability issue
         env:

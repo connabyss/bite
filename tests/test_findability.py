@@ -229,6 +229,21 @@ def test_main_exits_2_when_the_browser_fails():
     assert "ERR_NAME_NOT_RESOLVED" in out and "more" not in out
 
 
+def test_a_hidden_picture_is_reported_not_shown_without_scrolling_to_it():
+    hidden = FakeEl(None, src="hidden.svg")
+    hidden.scroll_into_view_if_needed = lambda: (_ for _ in ()).throw(AssertionError("scrolled to a hidden picture"))
+    code, problems = findability.check(_page(hidden), 1280, 800, [{"image": "hidden.svg"}])
+    assert code == findability.MISSING and "is in the README but not shown" in problems[0]
+
+
+def test_main_exits_2_on_a_broken_config_without_opening_a_browser():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d) / "f.json"
+        cfg.write_text(json.dumps({"repo": "x/y", "payoffs": []}), encoding="utf-8")
+        code, out = _main(_page(), ["--config", str(cfg)], fail="the browser should not start")
+    assert code == 2 and out.startswith("~ couldn't measure:") and "isn't a usable config" in out
+
+
 if __name__ == "__main__":
     tests = [f for name, f in sorted(globals().items()) if name.startswith("test_")]
     for t in tests:
