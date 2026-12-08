@@ -146,6 +146,9 @@ def test_a_no_mutate_comment_keeps_a_line_out(tmp_path):
     (root / "a.py").write_text("x = 2 > 1  # pragma: no mutate\ny = 3 > 1\n", encoding="utf-8")
     found = mutate.breaks(root, "HEAD", ["a.py"])
     assert found and all(b[1] == 2 for b in found)
+    # a name that happens to say no_mutate isn't the comment
+    (root / "a.py").write_text("x = no_mutate_on > 1\n", encoding="utf-8")
+    assert mutate.breaks(root, "HEAD", ["a.py"])
 
 
 def test_a_break_that_stops_the_code_loading_is_not_counted_as_caught(tmp_path, monkeypatch):
@@ -175,6 +178,10 @@ def test_block_comments_are_left_alone_even_across_lines():
             "   if a == 1 then true */ y = a == 2;\n")
     got = {(n, was) for n, _, was, _ in mutate.other_breaks(text, {1, 2, 3}, ".js")}
     assert got == {(1, " > "), (1, "0"), (3, "=="), (3, "2")}
+    # a quote inside a comment doesn't start a string, and // inside a string doesn't start a comment
+    text = '/* " */ const label = "ok";\nif (x == 1) work();\nconst u = "http://a"; y = 3;\n'
+    got = {(n, was) for n, _, was, _ in mutate.other_breaks(text, {1, 2, 3}, ".js")}
+    assert got == {(2, "=="), (2, "1"), (3, "3")}
 
 
 def test_a_deleted_file_stays_deleted_while_the_lines_are_broken(tmp_path, monkeypatch):
@@ -225,3 +232,44 @@ def test_the_hook_checks_again_when_the_mutate_settings_change(tmp_path):
     ini.write_text(ini.read_text(encoding="utf-8").replace("mutate = off\n", ""), encoding="utf-8")
     again = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
     assert again.get("decision") == "block" and "cart.py:2" in again["reason"]
+
+
+def test_a_run_still_going_when_time_is_up_is_stopped_and_not_counted(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    clock = [0.0]
+    monkeypatch.setattr(mutate.time, "monotonic", lambda: clock[0])
+    seen = []
+
+    def runner(cfg, f):  # the run takes all the time there is, and stops there as if hung
+        seen.append((mutate.bite.run_limit(cfg), getattr(cfg, "lane_wait", 0), cfg.test_timeout))
+        clock[0] += 10
+        return {"ok": False, "out": "timed out", "hung": True}
+    monkeypatch.setattr(mutate.bite, "run_tests", runner)
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 600
+    m = mutate.run(root, "HEAD", ["a.py"], folder, Cfg(), "", seconds=10, sources={"a.py": b"x = 2 > 1\n"})
+    assert seen == [(10, 10, 600)]  # cut to the time left; the lane lock's own timeout is left alone
+    assert m["tried"] == 0 and m["caught"] == 0 and m["left"] >= 1
+    assert (folder / "a.py").read_bytes() == b"x = 2 > 1\n"
+
+
+def test_the_breaks_use_the_code_the_first_check_tested(tmp_path, monkeypatch):
+    root = make(tmp_path)
+    real = live.recent.take_out
+
+    def take_out_while_editing(*a, **kw):  # the person saves another edit while the check runs
+        (root / "cart.py").write_text(FIXED.replace("discount > 0", "discount < 0"), encoding="utf-8")
+        return real(*a, **kw)
+    monkeypatch.setattr(live.recent, "take_out", take_out_while_editing)
+    r = live.check(root)
+    assert r["status"] == "survivors"
+    assert ("cart.py", 2, "0", "1") in {(s["file"], s["line"], s["was"], s["now"]) for s in r["mutants"]["survived"]}
+    assert all(s["was"] != "<" for s in r["mutants"]["survived"])

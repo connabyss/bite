@@ -142,7 +142,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
             return {**r, "status": "tests_blind" if test_code else "unguarded", "test_code": test_code}
         caught = recent.caught_by(out["out"])
         r = {**r, "status": "guarded", "caught": caught, "hang": "" if caught else recent.hang_note(out, now)}
-        if breaks and cfg.mutate and cfg.mutate_max > 0:
+        if breaks and cfg.mutate and cfg.mutate_max > 0 and not out["out"].startswith("not run:"):
             if log:
                 log("Bite: a test noticed. Now making small breaks in the lines you changed, one at a time...")
             m = mutate.run(root, base, code, folder, fcfg, out["out"], cfg.mutate_max, cfg.mutate_seconds,
@@ -262,7 +262,9 @@ def hook(data: dict) -> dict:
     names = changed(root, base)
     key = fingerprint(root, base, names, policy(root))
     last = state.get("last") or {}
-    r = last if last.get("key") == key else check(root, base)  # same changes as last time: same answer
+    # same changes as last time: same answer, unless a busy test lane cut the small breaks short last time
+    same = last.get("key") == key and not (last.get("mutants") or {}).get("incomplete")
+    r = last if same else check(root, base)
     session = data.get("session_id", "")
     sent = state.get("sent_back") or {}
     out = {}

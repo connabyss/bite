@@ -688,7 +688,7 @@ class HeavyLock:
 def locked_run(cfg: Config, cmd: str, cwd: Path, lane: str = ""):
     """run_cmd under the lane lock (if configured), with the watchdog timeout."""
     lock = HeavyLock(cfg.lock_dir, lane or cfg.lane, cfg.test_timeout)
-    why = lock.acquire(cfg.test_timeout)
+    why = lock.acquire(getattr(cfg, "lane_wait", 0) or cfg.test_timeout)  # lane_wait: a shorter wait (mutate.py)
     if why:
         return None, f"not run: {why}"
     try:

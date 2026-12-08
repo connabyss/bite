@@ -43,8 +43,8 @@ RANK = {"==": 0, "!=": 0, "<": 0, "<=": 0, ">": 0, ">=": 0, "===": 0, "!==": 0, 
 C_OPS = [("===", "!=="), ("!==", "==="), ("==", "!="), ("!=", "=="), ("<=", "<"), (">=", ">"), ("&&", "||"),
          ("||", "&&"), (" < ", " <= "), (" > ", " >= "), (" + ", " - "), (" - ", " + ")]
 C_WORDS = {"true": "false", "false": "true"}
-C_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`')
-SKIP_LINE = re.compile(r"no[ _-]?mutate", re.I)  # `# pragma: no mutate` (mutmut's spelling) or `// bite: no mutate`
+# `# pragma: no mutate` (mutmut's spelling) or `// bite: no mutate`, in a comment (not a name like no_mutate_x)
+SKIP_LINE = re.compile(r"(?:#|//|/\*).*\bno[ -]?mutate\b", re.I)
 NUMBER = re.compile(r"(?<![\w.])\d+(?![\w.])")
 
 
@@ -100,33 +100,45 @@ def python_breaks(text: str, lines: set) -> list:
 
 
 def masked(rows: list, hash_comments: bool) -> list:
-    """Each line with string contents and comments blanked out (same length), so nothing in them is broken. Block
-    comments (/* ... */) are followed across lines, so the scan starts at the top of the file."""
-    out, inside = [], False
+    """Each line with string contents and comments blanked out (same length), so nothing in them is broken. One
+    scan from the top of the file, so a quote inside a comment, a comment marker inside a string and a block
+    comment (/* ... */) across lines are all read the way the language reads them."""
+    out, block, quote = [], False, ""
     for raw in rows:
-        line = C_STRING.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], raw)
-        if hash_comments:
-            out.append(line[:line.index("#")] if "#" in line else line)
-            continue
-        res, i = [], 0
-        while i < len(line):
-            if inside:
-                j = line.find("*/", i)
-                if j < 0:
-                    res.append(" " * (len(line) - i))
-                    break
-                res.append(" " * (j + 2 - i))
-                i, inside = j + 2, False
-                continue
-            a, c = line.find("/*", i), line.find("//", i)
-            if c >= 0 and (a < 0 or c < a):
-                res.append(line[i:c] + " " * (len(line) - c))
+        res, i, n = [], 0, len(raw)
+        if quote != "`":
+            quote = ""  # ' and " strings end with their line; a ` template can go on
+        while i < n:
+            ch = raw[i]
+            if block:
+                if raw.startswith("*/", i):
+                    res.append("  ")
+                    i, block = i + 2, False
+                else:
+                    res.append(" " if ch not in "\r\n" else ch)
+                    i += 1
+            elif quote:
+                if ch == "\\" and i + 1 < n and raw[i + 1] not in "\r\n":
+                    res.append("  ")
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+                    res.append(ch)
+                else:
+                    res.append(" " if ch not in "\r\n" else ch)
+                i += 1
+            elif hash_comments and ch == "#" or not hash_comments and raw.startswith("//", i):
+                res.append(" " * (len(raw[i:].rstrip("\r\n"))) + raw[len(raw.rstrip("\r\n")):])
                 break
-            if a < 0:
-                res.append(line[i:])
-                break
-            res.append(line[i:a] + "  ")
-            i, inside = a + 2, True
+            elif not hash_comments and raw.startswith("/*", i):
+                res.append("  ")
+                i, block = i + 2, True
+            else:
+                if ch in "\"'`":
+                    quote = ch
+                res.append(ch)
+                i += 1
         out.append("".join(res))
     return out
 
@@ -201,10 +213,13 @@ def snapshot(folder: Path, code: list) -> dict:
 
 
 def within(fcfg, left: float):
-    """fcfg, but a test run (and the wait for the test lane) stops when the breaks' time is up."""
+    """fcfg, but a test run and the wait for the test lane stop when the breaks' time is up. test_timeout itself is
+    left alone: the lane lock also uses it to judge whether another run's hold has gone stale."""
     import copy
     c = copy.copy(fcfg)
-    c.test_timeout = max(1, int(left))
+    left = max(1, int(left))
+    c.hang_cap = min(bite.run_limit(fcfg), left)
+    c.lane_wait = left
     return c
 
 
@@ -232,17 +247,17 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         return r
 
     def timed(cfg):
-        """Run the tests within the time left. None when the time ran out (or the lane refused) before they
-        finished: that break says nothing either way."""
+        """Run the tests within the time left. None when the time ran out before they finished, "busy" when the
+        test lane refused them: either way that break says nothing."""
         left = seconds - (time.monotonic() - start)
         if left <= 0:
             return None
         cut = left < bite.run_limit(cfg)
-        out = bite.run_tests(within(cfg, left) if cut else cfg, folder)
+        out = bite.run_tests(within(cfg, left), folder)
         if not out["ok"] and out["out"].startswith("not run:"):
-            return None  # the test lane was busy: nothing ran
-        if out.get("hung") and cut:
-            return None  # stopped by the breaks' own clock, not a hang the break caused
+            return "busy"  # the test lane was busy: nothing ran
+        if out.get("hung") and cut or time.monotonic() - start > seconds + 1:
+            return None  # stopped by (or finished after) the breaks' own clock, not a hang the break caused
         return out
 
     def quick(out: str):
@@ -251,7 +266,7 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         if sub is None:
             return None
         check = timed(sub)
-        return sub if check and check["ok"] and not recent.ran_nothing(bite.tests_cmd(sub), check["out"]) else None
+        return sub if isinstance(check, dict) and check["ok"] and not recent.ran_nothing(bite.tests_cmd(sub), check["out"]) else None
 
     fast = quick(noticed_out)
     looked = fast is not None  # with the whole change out the code may not have loaded at all (a new file): then
@@ -269,12 +284,14 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         log(f"break {r['tried'] + 1}: {rel}:{row} {was.strip()} -> {now.strip() or 'nothing'}")
         try:
             out = timed(fast) if fast is not None else {"ok": True, "out": ""}
-            if out is not None and (out["ok"] or bite.load_failure(out["out"])):
+            if isinstance(out, dict) and (out["ok"] or bite.load_failure(out["out"])):
                 out = timed(fcfg)
         finally:
             bite.safe_write(folder, target, sources[rel])
-        if out is None:  # out of time mid-run: not counted
+        if not isinstance(out, dict):  # out of time mid-run, or the lane was busy: not counted
             r["left"] = len(found) - i
+            if out == "busy":
+                r["incomplete"] = True  # worth trying again: see live.hook
             break
         if not out["ok"] and not out.get("hung") and bite.load_failure(out["out"]):
             r["broken"] += 1  # the code didn't load at all: that says nothing about the tests
