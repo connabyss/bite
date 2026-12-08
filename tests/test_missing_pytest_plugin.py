@@ -11,7 +11,7 @@ ERR = ("ERROR: usage: python -m pytest [options] [file_or_dir] [file_or_dir] [..
 
 def test_unknown_dash_n_names_pytest_xdist():
     why = bite.exit_why("python -m pytest -q -n auto", 4, ERR)
-    assert "pytest-xdist" in why and "python -m pip install pytest-xdist" in why and "(exit 4)" in why
+    assert "pytest-xdist" in why and "python -m pip install pytest-xdist" in why and "exit 4)" in why
 
 
 def test_install_line_uses_the_python_that_runs_the_tests():
@@ -31,17 +31,28 @@ def test_unknown_option_without_a_known_plugin_keeps_the_old_words():
     assert why == "pytest was given options it doesn't know (exit 4)"
 
 
-def test_run_tests_says_install_when_xdist_is_missing(tmp_path):
+def test_run_tests_says_install_when_a_plugin_is_missing(tmp_path):
     (tmp_path / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     py = Path(sys.executable).as_posix()
-    # a plugin flag no install of pytest knows, mapped like -n is: proves run_tests passes the output through
-    (tmp_path / "b.ini").write_text(f'[bite]\ntest_command = "{py}" -m pytest -q -p no:cacheprovider -p no:xdist -n 2\n',
+    # --reruns needs pytest-rerunfailures, which the test setup lacks: proves run_tests passes the output through
+    (tmp_path / "b.ini").write_text(f'[bite]\ntest_command = "{py}" -m pytest -q -p no:cacheprovider --reruns 1\n',
                                     encoding="utf-8")
     got = bite.run_tests(bite.Config(tmp_path / "b.ini"), tmp_path)
-    assert not got["ok"] and "pip install pytest-xdist" in got["why"], got["why"]
+    assert not got["ok"] and "pip install pytest-rerunfailures" in got["why"], got["why"]
 
 
 def test_install_line_survives_the_160_character_cut_with_a_long_python_path():
     py = '"/opt/hostedtoolcache/Python/3.10.22/x64/bin/python"'
     why = bite.exit_why(f"{py} -m pytest -q -n 2", 4, ERR)
-    assert len(why) <= 160 and why.endswith("-m pip install pytest-xdist (exit 4)"), why
+    assert '"/opt/hostedtoolcache/Python/3.10.22/x64/bin/python" -m pip install pytest-xdist' in why[:160], why
+
+
+def test_a_very_long_python_path_still_leaves_a_whole_install_line():
+    py = '"/home/someone/.local/share/virtualenvs/a-very-long-project-name-Xy12AbCd/lib/../bin/python3.13"'
+    why = bite.exit_why(f"{py} -m pytest -q --reruns 2", 4, "error: unrecognized arguments: --reruns 2")
+    assert "python -m pip install pytest-rerunfailures in the test environment" in why[:160], why
+
+
+def test_a_plugin_turned_off_with_dash_p_no_says_so_instead_of_install_it():
+    why = bite.exit_why("python -m pytest -q -p no:xdist -n 2", 4, ERR)
+    assert "turns pytest-xdist off (-p no:xdist)" in why and "pip install" not in why, why

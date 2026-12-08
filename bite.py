@@ -779,12 +779,18 @@ def exit_why(cmd: str, rc: int, out: str = "") -> str:
         hit = missing_plugin(out)
         if hit:
             flag, plugin = hit.split(" ")
+            # "-p no:xdist" turns an installed plugin off: installing it again wouldn't help.
+            off = re.search(r"-p\s*no:(\S*" + re.escape(plugin.removeprefix("pytest-")) + r"\S*)", cmd)
+            if off:
+                return f"test_command turns {plugin} off (-p no:{off.group(1)}) but uses {flag}: drop one (exit 4)"
             # Install into the Python that runs the tests: "<that python> -m pytest" names it; a bare "pytest" doesn't.
             m = re.match(r'\s*("[^"]+"|\'[^\']+\'|\S+)\s+-m\s+pytest\b', cmd)
-            py = m.group(1) if m else "python"
-            where = "" if m else " in the test environment"
-            # Short on purpose: the reason is cut at 160 characters further on, and the install line must survive.
-            return f"{plugin} isn't installed (pytest doesn't know {flag}): {py} -m pip install {plugin}{where} (exit 4)"
+            line = f"{m.group(1)} -m pip install {plugin}" if m else f"python -m pip install {plugin} in the test environment"
+            # The install line goes first: the reason is cut at 160 characters further on, and it must survive.
+            head = f"{plugin} isn't installed: "
+            if len(head + line) > 150:
+                line = f"python -m pip install {plugin} in the test environment"
+            return f"{head}{line} (pytest doesn't know {flag}, exit 4)"
     return f"{PYTEST_EXITS[rc]} (exit {rc})" if "pytest" in cmd and rc in PYTEST_EXITS else f"exit {rc}"
 
 

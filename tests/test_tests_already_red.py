@@ -3,11 +3,14 @@ skipped a build step), and only said "tests failed here" 40 times. Now, when the
 with nothing taken out and the tests fail on the newest commit too, Bite stops and says so once. When the newest
 commit's tests pass (a later commit fixed them), it goes on checking as before. No key, no network."""
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 RECENT = str(Path(__file__).resolve().parent.parent / "recent.py")
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -59,8 +62,10 @@ def test_bite_goes_on_when_a_later_commit_fixed_the_tests(tmp_path):
 
 
 def test_a_missing_pytest_plugin_says_install_it_not_fix_the_tests(tmp_path):
-    # -n needs pytest-xdist; "-p no:xdist" makes it missing even where it's installed, the way a fresh setup would be
-    commits, log = bite(repo(tmp_path / "shop", tmp_path / "runs.txt", extra=" -p no:xdist -n 2"))
+    # --reruns needs pytest-rerunfailures, which Bite's own test setup doesn't install
+    if importlib.util.find_spec("pytest_rerunfailures"):
+        pytest.skip("pytest-rerunfailures is installed here, so nothing is missing")
+    commits, log = bite(repo(tmp_path / "shop", tmp_path / "runs.txt", extra=" --reruns 1"))
     assert "Your tests already fail before Bite changes anything" in log, log
-    assert "pip install pytest-xdist" in log and "Install what's missing first, then run Bite again." in log, log
+    assert "pip install pytest-rerunfailures" in log and "Install what's missing first, then run Bite again." in log, log
     assert "Fix the tests first." not in log, log
