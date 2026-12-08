@@ -386,6 +386,7 @@ def test_unknown_mergeability_is_asked_again_before_keeping_the_pr():
     finally:
         dk.time.sleep = old_sleep
     assert not any(c[0][0] == "git" for c in fake.calls)  # it waited for GitHub's answer and kept the clean PR
+    assert fake.paths().count("repos/me/x/pulls/7") == 2  # it asked again after the null
 
 
 def test_pr_whose_head_has_other_fixes_is_rebuilt():
