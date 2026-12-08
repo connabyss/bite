@@ -5,8 +5,9 @@ receipt for every chunk it finishes. Every hunt_every_minutes, this reads those 
 edits one comment on one issue in connabyss/trawl ("Hunting a(13): live log", label a13-hunt) with the count. The
 Machine Room page (connabyss.github.io/room/) reads that comment, and it only trusts comments by Night Clerk.
 
-It never says what a chunk found. If any chunk printed an answer, or ANSWER.txt exists, it stops posting and logs
-why: a find is checked by hand (trawl verify, then the C program) and goes public only with CH's OK.
+It never says what a chunk found. If any chunk printed an answer, or ANSWER.txt exists, it stops posting for good and
+logs why: a find is checked by hand (trawl verify, then the C program) and goes public only with CH's OK. Posting
+starts again only when a person deletes "found" from the "hunt" part of night_clerk_state.json.
 Off switch: a file named HUNT_POST_OFF next to this one, or jobs.hunt false. No model, no key.
 
   python hunt_status.py <hunt folder>     print what it would post (reads no GitHub)
@@ -88,6 +89,8 @@ def run(clerk, repo):
     if repo != REPO or (HERE / OFF).exists() or not clerk.cfg.get("hunt_dir"):
         return
     st = clerk.state.setdefault("hunt", {})
+    if st.get("found"):  # sticky: only a person clears it
+        return
     every = clerk.cfg.get("hunt_every_minutes", 30) * 60
     if clerk.now - st.get("posted", 0) < every:
         return
@@ -101,12 +104,24 @@ def run(clerk, repo):
     except (OSError, ValueError, KeyError) as e:
         clerk.log(f"~ a(13) hunt: couldn't read {clerk.cfg['hunt_dir']}: {e}")
         return
-    st["found"] = False
+    me = clerk.cfg.get("bot_login", "night-clerk-bite[bot]")
+    if not st.get("issue"):  # a post whose answer got lost still made the issue: find it before making another
+        mine = [i for i in clerk.gh.get(f"/repos/{repo}/issues?labels={LABEL}&state=all&per_page=20")
+                if (i.get("user") or {}).get("login") == me and "pull_request" not in i]
+        if mine:
+            st["issue"] = min(i["number"] for i in mine)
     if not st.get("issue"):
         made = clerk.write(clerk.gh.post, f"/repos/{repo}/issues", {"title": TITLE, "body": INTRO, "labels": [LABEL]})
         if not made:
             return
         st["issue"] = made["number"]
+    if not st.get("comment"):
+        mine = [c for c in clerk.gh.get(f"/repos/{repo}/issues/{st['issue']}/comments?per_page=100")
+                if (c.get("user") or {}).get("login") == me and "<!-- " + MARK in (c.get("body") or "")]
+        if mine:
+            st["comment"] = mine[0]["id"]
+    if (HERE / OFF).exists():  # switched off while GitHub was answering: send nothing
+        return
     text = body(s)
     if st.get("comment"):
         clerk.write(clerk.gh.patch, f"/repos/{repo}/issues/comments/{st['comment']}", {"body": text})

@@ -50,7 +50,12 @@ jobs:
           BASE="$(basename "$FILE")"
           STEM="${BASE%.*}"
           echo "$BASE" | grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$' || { echo "odd file name: $BASE"; exit 1; }
-          case "$RUN" in ""|"https://github.com/$REPO/actions/runs/"*) ;; *) echo "odd run link: $RUN"; exit 1;; esac
+          # The whole robot name is literal: this repo, .github/workflows/, one plain file name. Nothing else gets
+          # into the marker, the jq filter or the issue text.
+          [ "$FILE" = ".github/workflows/$BASE" ] || { echo "odd robot: $ROBOT"; exit 1; }
+          if [ -n "$RUN" ] && ! printf '%s' "$RUN" | grep -Eq "^https://github\.com/$REPO/actions/runs/[0-9]+$"; then
+            echo "odd run link: $RUN"; exit 1
+          fi
           NAME="$(printf '%s' "$NAME" | tr -cd 'A-Za-z0-9 ./_()-' | cut -c1-60)"
           WHAT="$(printf '%s' "$WHAT" | tr -cd "A-Za-z0-9 ,./_()'-" | cut -c1-120)"
           MARK="machine-room:$ROBOT"

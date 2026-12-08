@@ -61,6 +61,12 @@ def test_the_comment_carries_the_status_for_the_machine_room(tmp_path):
 
 
 class FakeGH:
+    def __init__(self):
+        self.listed = {}
+
+    def get(self, path):
+        return next((v for k, v in self.listed.items() if path.startswith(k)), [])
+
     def post(self, path, data):
         return None
 
@@ -108,5 +114,28 @@ def test_other_repos_and_the_off_switch(tmp_path, monkeypatch):
     c = Clerk(hunt(tmp_path / "hunt", {0: 0}))
     h.run(c, "connabyss/bite")
     (tmp_path / "HUNT_POST_OFF").write_text("", encoding="utf-8")
+    h.run(c, "connabyss/trawl")
+    assert c.calls == []
+
+
+def test_a_lost_answer_does_not_make_a_second_issue_or_comment(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "HERE", tmp_path / "bot")
+    c = Clerk(hunt(tmp_path, {0: 0}))
+    c.gh.listed = {"/repos/connabyss/trawl/issues?": [{"number": 5, "user": {"login": "someone"}},
+                                                     {"number": 9, "user": {"login": "night-clerk-bite[bot]"}}],
+                   "/repos/connabyss/trawl/issues/9/comments": [
+                       {"id": 70, "user": {"login": "someone"}, "body": "<!-- hunt-status:{} -->"},
+                       {"id": 77, "user": {"login": "night-clerk-bite[bot]"}, "body": "x <!-- hunt-status:{} -->"}]}
+    h.run(c, "connabyss/trawl")
+    assert [(n, p) for n, p, _ in c.calls] == [("patch", "/repos/connabyss/trawl/issues/comments/77")]
+
+
+def test_a_find_stays_a_find_even_if_the_file_goes_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "HERE", tmp_path / "bot")
+    f = hunt(tmp_path, {0: 0}, extra=["ANSWER.txt"])
+    c = Clerk(f)
+    h.run(c, "connabyss/trawl")
+    (f / "ANSWER.txt").unlink()
+    c.now += 3600
     h.run(c, "connabyss/trawl")
     assert c.calls == []
