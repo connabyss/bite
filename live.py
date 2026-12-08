@@ -108,6 +108,9 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
     names = changed(root, base)
+    key = fingerprint(root, base, names, policy(root)) + ("" if breaks else "-")
+    # The commit base names right now: the take-out and the small breaks both use it, even if a branch moves.
+    base = (repo.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or base).strip() or base
     tests = [n for n in names if bite.is_test_file(n, cfg)]
     runs = repo.runs_language(cfg.test_cmd)[1]
     code = [n for n in names if n not in tests and Path(n).suffix.lower() in repo.CODE_SUFFIXES
@@ -115,8 +118,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     if covers:
         import fnmatch
         code = [n for n in code if any(fnmatch.fnmatch(n, g) for g in covers)]
-    r = {"code": code, "tests": tests, "key": fingerprint(root, base, names, policy(root)) + ("" if breaks else "-"),
-         "cmd": bite.tests_cmd(cfg)}
+    r = {"code": code, "tests": tests, "key": key, "cmd": bite.tests_cmd(cfg)}
     if not code:
         return {**r, "status": "nothing"}
     missing = recent.preflight(cfg)
@@ -129,6 +131,8 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         r["cmd"] = cfg.free_cmd
     try:
         now = bite.run_tests(fcfg, folder)
+        if not now["ok"] and now["out"].startswith("not run:"):
+            return {**r, "status": "cant", "why": f"the tests couldn't start ({now['why']})", "retry": True}
         if not now["ok"]:
             return {**r, "status": "cant", "why": f"the tests fail with the change in ({now['why']})"}
         if recent.ran_nothing(bite.tests_cmd(fcfg), now["out"]):
@@ -137,12 +141,14 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         tested = mutate.snapshot(folder, code)  # the code as the tests just ran it, for the small breaks
         recent.take_out(root, {"code": code, "before": base}, folder)
         out = bite.run_tests(fcfg, folder)
+        if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
+            return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
         if out["ok"]:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]
             return {**r, "status": "tests_blind" if test_code else "unguarded", "test_code": test_code}
         caught = recent.caught_by(out["out"])
         r = {**r, "status": "guarded", "caught": caught, "hang": "" if caught else recent.hang_note(out, now)}
-        if breaks and cfg.mutate and cfg.mutate_max > 0 and not out["out"].startswith("not run:"):
+        if breaks and cfg.mutate and cfg.mutate_max > 0:
             if log:
                 log("Bite: a test noticed. Now making small breaks in the lines you changed, one at a time...")
             m = mutate.run(root, base, code, folder, fcfg, out["out"], cfg.mutate_max, cfg.mutate_seconds,
@@ -263,7 +269,8 @@ def hook(data: dict) -> dict:
     key = fingerprint(root, base, names, policy(root))
     last = state.get("last") or {}
     # same changes as last time: same answer, unless a busy test lane cut the small breaks short last time
-    same = last.get("key") == key and not (last.get("mutants") or {}).get("incomplete")
+    same = (last.get("key") == key and not last.get("retry")
+            and not (last.get("mutants") or {}).get("incomplete"))
     r = last if same else check(root, base)
     session = data.get("session_id", "")
     sent = state.get("sent_back") or {}

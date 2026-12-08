@@ -99,7 +99,10 @@ def python_breaks(text: str, lines: set) -> list:
     return good
 
 
-def masked(rows: list, hash_comments: bool) -> list:
+RUST_CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")  # 'a', '\n', '\u{1F600}': not a lifetime like 'static
+
+
+def masked(rows: list, hash_comments: bool, rust: bool = False) -> list:
     """Each line with string contents and comments blanked out (same length), so nothing in them is broken. One
     scan from the top of the file, so a quote inside a comment, a comment marker inside a string and a block
     comment (/* ... */) across lines are all read the way the language reads them."""
@@ -135,7 +138,7 @@ def masked(rows: list, hash_comments: bool) -> list:
                 res.append("  ")
                 i, block = i + 2, True
             else:
-                if ch in "\"'`":
+                if ch in "\"'`" and not (rust and (ch == "`" or ch == "'" and not RUST_CHAR.match(raw, i))):
                     quote = ch
                 res.append(ch)
                 i += 1
@@ -146,7 +149,7 @@ def masked(rows: list, hash_comments: bool) -> list:
 def other_breaks(text: str, lines: set, suffix: str) -> list:
     rows = text.splitlines(keepends=True)
     out = []
-    clean = masked(rows, suffix in bite.HASH_COMMENTS)
+    clean = masked(rows, suffix in bite.HASH_COMMENTS, rust=suffix == ".rs")
     skip = recent.rust_test_spans(rows) if suffix == ".rs" else []
     for n in sorted(lines):
         if n > len(rows) or any(s <= n - 1 <= e for s, e in skip):
@@ -266,8 +269,11 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         if sub is None:
             return None
         check = timed(sub)
+        if check == "busy":
+            busy[0] = True
         return sub if isinstance(check, dict) and check["ok"] and not recent.ran_nothing(bite.tests_cmd(sub), check["out"]) else None
 
+    busy = [False]
     fast = quick(noticed_out)
     looked = fast is not None  # with the whole change out the code may not have loaded at all (a new file): then
     # the first break the whole suite catches names the tests to try first instead
@@ -276,6 +282,8 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         # A break that doesn't load isn't counted, but it still costs a run: at most twice most runs in all.
         if r["tried"] >= most or attempts >= 2 * most or time.monotonic() - start >= seconds:
             r["left"] = len(found) - i
+            if busy[0]:
+                r["incomplete"] = True  # a busy lane ate some of the time: worth trying again (see live.hook)
             break
         attempts += 1
         target = folder / rel
@@ -290,7 +298,7 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
             bite.safe_write(folder, target, sources[rel])
         if not isinstance(out, dict):  # out of time mid-run, or the lane was busy: not counted
             r["left"] = len(found) - i
-            if out == "busy":
+            if out == "busy" or busy[0]:
                 r["incomplete"] = True  # worth trying again: see live.hook
             break
         if not out["ok"] and not out.get("hung") and bite.load_failure(out["out"]):

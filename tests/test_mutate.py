@@ -273,3 +273,48 @@ def test_the_breaks_use_the_code_the_first_check_tested(tmp_path, monkeypatch):
     assert r["status"] == "survivors"
     assert ("cart.py", 2, "0", "1") in {(s["file"], s["line"], s["was"], s["now"]) for s in r["mutants"]["survived"]}
     assert all(s["was"] != "<" for s in r["mutants"]["survived"])
+
+
+def test_rust_lifetimes_are_not_strings_but_char_literals_are():
+    line = "fn positive(s: &'static str) -> bool { s.len() > 0 && c == '>' }\n"
+    got = {was for _, _, was, _ in mutate.other_breaks(line, {1}, ".rs")}
+    assert got == {" > ", "0", "&&", "=="}  # the '>' char literal is left alone
+
+
+def test_the_lane_wait_is_cut_but_the_lock_keeps_its_own_timeout(tmp_path, monkeypatch):
+    made = []
+
+    class Lock:
+        def __init__(self, folder, lane, max_hold, who="bite"):
+            made.append(("hold", max_hold))
+
+        def acquire(self, wait):
+            made.append(("wait", wait))
+            return ""
+
+        def release(self):
+            pass
+    monkeypatch.setattr(mutate.bite, "HeavyLock", Lock)
+    monkeypatch.setattr(mutate.bite, "run_cmd", lambda cmd, cwd, limit: (made.append(("limit", limit)) or 0, ""))
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout, lock_dir, lane = "pytest", "", "", 600, None, "cpu"
+    mutate.bite.locked_run(mutate.within(Cfg(), 20), "pytest", tmp_path)
+    assert made == [("hold", 600), ("wait", 20), ("limit", 20)]
+
+
+def test_a_take_out_run_the_lane_refused_is_no_answer_and_is_tried_again(tmp_path, monkeypatch):
+    root = make(tmp_path)
+    real = live.bite.run_tests
+    calls = []
+
+    def lane_busy_second_time(cfg, folder):
+        calls.append(1)
+        if len(calls) == 2:
+            return {"ok": False, "why": "the cpu lane is busy", "out": "not run: the cpu lane is busy", "hung": False}
+        return real(cfg, folder)
+    monkeypatch.setattr(live.bite, "run_tests", lane_busy_second_time)
+    first = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
+    assert "couldn't start" in first["systemMessage"]
+    again = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
+    assert again.get("decision") == "block"  # checked again (not the saved "couldn't"), and the breaks ran
