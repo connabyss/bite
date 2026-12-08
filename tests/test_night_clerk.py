@@ -1293,8 +1293,29 @@ def test_a_failed_heartbeat_never_stops_the_clerk(tmp_path, monkeypatch):
     assert nc.heartbeat({"heartbeat_url": "https://example.test/api/beat"}, opener=opener) is False
 
 
-def test_the_loop_beats_after_each_full_pass_only():
+def test_the_loop_beats_after_each_live_full_pass_only():
     src = (Path(__file__).parent.parent / "bot" / "night_clerk.py").read_text(encoding="utf-8")
     loop = src.split("    next_full = 0.0\n    while True:\n", 1)[1]
-    assert "        if not quick:\n            heartbeat(cfg)" in loop
+    assert '        if not quick and not cfg["dry_run"]:\n            heartbeat(cfg)' in loop
     assert nc.DEFAULTS["heartbeat_url"] == ""  # off unless the PC's own night_clerk.json sets it
+
+
+def test_heartbeat_never_sends_the_key_over_plain_http():
+    called = []
+    assert nc.heartbeat({"heartbeat_url": "http://example.test/api/beat"}, opener=lambda *a, **k: called.append(a)) is False
+    assert called == []
+
+
+def test_the_loop_sends_no_beat_on_a_dry_run_or_a_quick_look(monkeypatch, tmp_path):
+    beats = []
+    monkeypatch.setattr(nc, "heartbeat", lambda cfg: beats.append(cfg["dry_run"]))
+    monkeypatch.setattr(nc, "run_repos", lambda *a, **k: None)
+    monkeypatch.setattr(nc, "save_state", lambda *a, **k: None)
+    monkeypatch.setattr(nc, "HERE", tmp_path)
+    (tmp_path / "k.pem").write_text("x", encoding="utf-8")
+    for dry in (True, False):
+        cfg = tmp_path / f"c{dry}.json"
+        cfg.write_text(json.dumps({"app_id": "1", "key_file": "k.pem", "dry_run": dry,
+                                   "heartbeat_url": "https://example.test/api/beat"}), encoding="utf-8")
+        assert nc.main(["--once", "--config", str(cfg)]) == 0
+    assert beats == [False]  # only the live full pass beat

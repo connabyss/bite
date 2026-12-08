@@ -1129,8 +1129,8 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
 def heartbeat(cfg, opener=None):
     """Best effort "still here" to heartbeat_url after a full pass. Never raises: a missed beat is the alarm."""
     url = cfg.get("heartbeat_url")
-    if not url:
-        return False
+    if not url or not url.lower().startswith("https://"):
+        return False  # off, or not HTTPS: the key would cross the network in plain text
     try:
         key_file = HERE / cfg.get("heartbeat_key_file", "beat_key.txt")
         key = key_file.read_text(encoding="utf-8").strip() if key_file.exists() else ""
@@ -1200,8 +1200,8 @@ def main(argv=None):
         run_repos(cfg, brain, state, now, log, token_for=token_for, quick=quick)
         if not cfg["dry_run"]:
             save_state(state_path, state)  # a dry run remembers nothing, so going live posts everything it showed
-        if not quick:
-            heartbeat(cfg)
+        if not quick and not cfg["dry_run"]:
+            heartbeat(cfg)  # a dry run is a rehearsal: it must not keep the alarm quiet
         if args.once:
             return 0
         wait = next_full - time.time()

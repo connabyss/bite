@@ -51,11 +51,11 @@ Try it first, posting nothing: `python night_clerk.py --sample 287` (one note) o
 ## Heartbeat (is the PC still up?)
 
 Night Clerk runs on one PC, so a power cut or a crash silences it and nothing on that PC can say so. Set
-`heartbeat_url` in night_clerk.json to an address off the PC that expects a "still here" after every full pass
+`heartbeat_url` in night_clerk.json to an https:// address off the PC (plain http is refused, since the beat carries a key) that expects a "still here" after every full pass
 (every `every_minutes`). That service raises the alarm when no beat arrives for `heartbeat_late_minutes` (20 by
 default). Each beat is a POST of `{"bot": "night-clerk", "late_after_min": 20, "key": "..."}`, with the key read
 from `beat_key.txt` next to the bot. A failed beat is ignored: missing beats are the alarm. Keep the address and
-the key out of this repo. Empty `heartbeat_url` (the default) turns it off.
+the key out of this repo. Empty `heartbeat_url` (the default) turns it off, and a dry run never beats.
 
 ## If the key leaks
 
