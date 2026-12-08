@@ -141,9 +141,10 @@ def test_skip_list_and_fences():
 
 
 class FakeGitHub:
-    def __init__(self, pulls=(), files=None, issues=(), pr_state=None, runs=1):
+    def __init__(self, pulls=(), files=None, issues=(), pr_state=None, runs=1, head_msg="", issue_state=None):
         self.pulls, self.files, self.issues, self.calls = list(pulls), files or {}, list(issues), []
         self.pr_state, self.runs = pr_state or {"mergeable": True, "head": {"sha": "b" * 40}}, runs
+        self.head_msg, self.issue_state = head_msg, issue_state
 
     def paths(self):
         return [c[0][0] for c in self.calls]
@@ -151,8 +152,14 @@ class FakeGitHub:
     def __call__(self, *args, data=None):
         path = args[0]
         self.calls.append((args, data))
-        if "/runs?head_sha=" in path:
+        if "/actions/workflows/" in path and "/runs?head_sha=" in path:
             return {"total_count": self.runs}
+        if "/actions/runs?" in path:
+            return {"total_count": 5}  # other workflows ran on the head: that must not count
+        if "/commits/" in path:
+            return {"commit": {"message": self.head_msg}}
+        if path.rstrip("0123456789").endswith("/issues/") and len(args) == 1:
+            return self.issue_state or (self.issues[0] if self.issues else {})
         if path.rstrip("0123456789").endswith("/pulls/") and len(args) == 1:
             return self.pr_state
         if path.endswith("/issues") and data:
@@ -287,10 +294,26 @@ def test_closing_its_own_issue_drops_the_mark_so_the_report_comes_back():
 
 def test_unchanged_pr_gets_its_missing_checks_started():
     tag = dk.digest(FIX, ("file", "old", "new"))
-    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], runs=0)
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], runs=0,
+                      head_msg=f"docs: fix\n\nDocs-Keeper-Fixes: {tag}")
     with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
     assert "repos/me/x/actions/workflows/tests.yml/dispatches" in fake.paths()
     assert not any(c[0][0] == "git" for c in fake.calls)  # the branch was left alone
+
+
+def test_pr_whose_head_has_other_fixes_is_rebuilt():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}],
+                      head_msg="docs: fix\n\nDocs-Keeper-Fixes: 000000000000")  # an update that stopped half-way
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
+    assert ("git", "push", "--force", "origin", dk.BRANCH) in [c[0] for c in fake.calls]
+
+
+def test_an_issue_a_person_closed_meanwhile_keeps_its_mark():
+    mine = {"number": 3, "state": "open", "user": {"login": "github-actions[bot]"}, "body": dk.ISSUE_MARK.format("ab")}
+    fake = FakeGitHub(issues=[mine], issue_state=dict(mine, state="closed"))
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", []))
+    assert not any(d for a, d in fake.calls if d)
 
 
 def test_conflicted_pr_is_rebuilt_even_with_the_same_fixes():

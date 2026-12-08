@@ -519,7 +519,9 @@ def publish_pr(repo, sha, base, owner, fixes, root):
             return
     if open_pr and PR_MARK.format(tag) in (open_pr.get("body") or ""):
         state = gh(f"repos/{repo}/pulls/{open_pr['number']}")
-        if state.get("mergeable") is not False:  # same fixes and no conflict: leave the branch alone
+        head = gh(f"repos/{repo}/commits/{state['head']['sha']}")
+        carries = f"Docs-Keeper-Fixes: {tag}" in ((head.get("commit") or {}).get("message") or "")
+        if carries and state.get("mergeable") is not False:  # the head has these fixes and no conflict: keep it
             ensure_checks(repo, state["head"]["sha"])
             print(f"#{open_pr['number']} already has these fixes.")
             return
@@ -528,7 +530,8 @@ def publish_pr(repo, sha, base, owner, fixes, root):
     git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com", cwd=root)
     git("checkout", "-B", BRANCH, cwd=root)
     git("add", "--", *files, cwd=root)
-    git("commit", "-m", f"docs: fix {len(fixes)} stale line{'s' * (len(fixes) != 1)} (Docs Keeper)", cwd=root)
+    git("commit", "-m", f"docs: fix {len(fixes)} stale line{'s' * (len(fixes) != 1)} (Docs Keeper)",
+        "-m", f"Docs-Keeper-Fixes: {tag}", cwd=root)  # ties the branch head to the fix set it carries
     git("push", "--force", "origin", BRANCH, cwd=root)  # the keeper's own branch; it is rebuilt from main each run
     title = f"docs: fix {len(fixes)} stale doc line{'s' * (len(fixes) != 1)} (Docs Keeper)"
     body = (f"{PR_MARK.format(tag)}\nThe Docs Keeper re-checked the docs against the code on `{sha[:7]}` and fixed "
@@ -580,9 +583,12 @@ def publish_issue(repo, sha, owner, report):
     tag = digest(report, ("file", "kind", "text"))
     if not report:
         if open_issue:
+            now = gh(f"repos/{repo}/issues/{open_issue['number']}")
+            if now.get("state") != "open":
+                return  # a person closed it meanwhile: keep their close (and its mark) as it is
             gh(f"repos/{repo}/issues/{open_issue['number']}/comments", data={"body": "All clear now, closing."})
             gh(f"repos/{repo}/issues/{open_issue['number']}", "-X", "PATCH",
-               data={"state": "closed", "body": unmark(open_issue.get("body"))})
+               data={"state": "closed", "body": unmark(now.get("body"))})
         return
     body = (f"{ISSUE_MARK.format(tag)}\nThe Docs Keeper found these doc lines that don't match the code on "
             f"`{sha[:7]}` and can't fix them safely by itself. Each needs a person (or an agent) to pick the right "
