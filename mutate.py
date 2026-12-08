@@ -99,30 +99,47 @@ def python_breaks(text: str, lines: set) -> list:
     return good
 
 
-def blank(line: str, slash_comments: bool) -> str:
-    """The line with string contents and a trailing comment blanked out (same length), so nothing in them is
-    broken."""
-    line = C_STRING.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], line)
-    if slash_comments and "//" in line:
-        k = line.index("//")
-        line = line[:k] + " " * (len(line) - k)
-    return line
+def masked(rows: list, hash_comments: bool) -> list:
+    """Each line with string contents and comments blanked out (same length), so nothing in them is broken. Block
+    comments (/* ... */) are followed across lines, so the scan starts at the top of the file."""
+    out, inside = [], False
+    for raw in rows:
+        line = C_STRING.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], raw)
+        if hash_comments:
+            out.append(line[:line.index("#")] if "#" in line else line)
+            continue
+        res, i = [], 0
+        while i < len(line):
+            if inside:
+                j = line.find("*/", i)
+                if j < 0:
+                    res.append(" " * (len(line) - i))
+                    break
+                res.append(" " * (j + 2 - i))
+                i, inside = j + 2, False
+                continue
+            a, c = line.find("/*", i), line.find("//", i)
+            if c >= 0 and (a < 0 or c < a):
+                res.append(line[i:c] + " " * (len(line) - c))
+                break
+            if a < 0:
+                res.append(line[i:])
+                break
+            res.append(line[i:a] + "  ")
+            i, inside = a + 2, True
+        out.append("".join(res))
+    return out
 
 
 def other_breaks(text: str, lines: set, suffix: str) -> list:
     rows = text.splitlines(keepends=True)
     out = []
-    hash_comments = suffix in bite.HASH_COMMENTS
+    clean = masked(rows, suffix in bite.HASH_COMMENTS)
     skip = recent.rust_test_spans(rows) if suffix == ".rs" else []
     for n in sorted(lines):
         if n > len(rows) or any(s <= n - 1 <= e for s, e in skip):
             continue
-        raw = rows[n - 1]
-        if raw.lstrip().startswith(("#",) if hash_comments else ("/*", "*", "//")):
-            continue  # a comment line
-        line = blank(raw, not hash_comments)
-        if hash_comments and "#" in line:
-            line = line[:line.index("#")]
+        line = clean[n - 1]
         taken = set()
         for was, now in C_OPS:
             for m in re.finditer(re.escape(was), line):
@@ -146,16 +163,17 @@ def apply(text: str, b: tuple) -> str:
     return "".join(rows)
 
 
-def breaks(root: Path, base: str, code: list) -> list:
+def breaks(root: Path, base: str, code: list, sources=None) -> list:
     """Every small break Bite could make on the changed lines, as (file, line, column, was, now), spread so each
     changed line gets one before any line gets a second, and the likeliest bugs (comparisons, conditions) go
-    first on each line."""
+    first on each line. sources: each file's bytes as the first check tested them (None for a file the change
+    deleted); without it the files are read from root."""
     per_line = {}
     for rel in code:
-        p = root / rel
-        if not p.is_file():
+        data = (sources or {}).get(rel) if sources is not None else (
+            (root / rel).read_bytes() if (root / rel).is_file() else None)
+        if data is None:
             continue  # a file the change deleted: nothing to break
-        data = p.read_bytes()
         if b"\0" in data[:8000]:
             continue
         text = data.decode("utf-8", recent.BYTES)
@@ -176,50 +194,88 @@ def breaks(root: Path, base: str, code: list) -> list:
     return out
 
 
+def snapshot(folder: Path, code: list) -> dict:
+    """The changed files' bytes in the copy, as the first check tests them (None for a deleted file). Taken before
+    the change comes out, so an edit saved meanwhile can't swap in code the tests never ran against."""
+    return {rel: (folder / rel).read_bytes() if (folder / rel).is_file() else None for rel in code}
+
+
+def within(fcfg, left: float):
+    """fcfg, but a test run (and the wait for the test lane) stops when the breaks' time is up."""
+    import copy
+    c = copy.copy(fcfg)
+    c.test_timeout = max(1, int(left))
+    return c
+
+
 def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str, most: int = MAX,
-        seconds: float = SECONDS, log=lambda s: None) -> dict:
+        seconds: float = SECONDS, log=lambda s: None, sources=None) -> dict:
     """Make up to most breaks in the copy (folder, the change still taken out from the first check), one at a time,
     and run the tests on each. noticed_out: the output of the run that noticed the change, whose failing tests
-    are tried first on each break (seconds instead of a whole suite). Returns tried, caught, survived (a list of
+    are tried first on each break (seconds instead of a whole suite). sources: snapshot(folder, code) from before
+    the change came out (read from root when missing). Returns tried, caught, survived (a list of
     {file, line, was, now, text}), left (breaks there was no time or room for) and broken (dropped because the
-    code no longer loaded). The copy ends with the change back in."""
-    for rel in code:  # the change back in
-        if (root / rel).is_file():
-            bite.safe_write(folder, folder / rel, (root / rel).read_bytes())
-    found = breaks(root, base, code)
+    code no longer loaded). The whole thing, test runs included, stops within seconds. The copy ends with the
+    change back in."""
+    start = time.monotonic()
+    if sources is None:
+        sources = {rel: (root / rel).read_bytes() if (root / rel).is_file() else None for rel in code}
+    for rel, data in sources.items():  # the change back in, exactly as the first check tested it
+        if data is None:
+            (folder / rel).unlink(missing_ok=True)
+        else:
+            bite.safe_write(folder, folder / rel, data)
+    found = breaks(root, base, code, sources)
     r = {"tried": 0, "caught": 0, "survived": [], "left": 0, "broken": 0, "total": len(found)}
     if not found or most <= 0:
         r["left"] = len(found)
         return r
+
+    def timed(cfg):
+        """Run the tests within the time left. None when the time ran out (or the lane refused) before they
+        finished: that break says nothing either way."""
+        left = seconds - (time.monotonic() - start)
+        if left <= 0:
+            return None
+        cut = left < bite.run_limit(cfg)
+        out = bite.run_tests(within(cfg, left) if cut else cfg, folder)
+        if not out["ok"] and out["out"].startswith("not run:"):
+            return None  # the test lane was busy: nothing ran
+        if out.get("hung") and cut:
+            return None  # stopped by the breaks' own clock, not a hang the break caused
+        return out
+
     def quick(out: str):
         """Only the tests that failed in out, if they pass on their own with the change in (else None)."""
         sub = recent.failed_only(fcfg, folder, out)
         if sub is None:
             return None
-        check = bite.run_tests(sub, folder)
-        return sub if check["ok"] and not recent.ran_nothing(bite.tests_cmd(sub), check["out"]) else None
+        check = timed(sub)
+        return sub if check and check["ok"] and not recent.ran_nothing(bite.tests_cmd(sub), check["out"]) else None
 
     fast = quick(noticed_out)
     looked = fast is not None  # with the whole change out the code may not have loaded at all (a new file): then
     # the first break the whole suite catches names the tests to try first instead
-    start = time.monotonic()
-    originals = {}
+    attempts = 0
     for i, (rel, row, col, was, now) in enumerate(found):
-        if r["tried"] >= most or time.monotonic() - start > seconds:
+        # A break that doesn't load isn't counted, but it still costs a run: at most twice most runs in all.
+        if r["tried"] >= most or attempts >= 2 * most or time.monotonic() - start >= seconds:
             r["left"] = len(found) - i
             break
+        attempts += 1
         target = folder / rel
-        if rel not in originals:
-            originals[rel] = target.read_bytes()
-        text = originals[rel].decode("utf-8", recent.BYTES)
+        text = sources[rel].decode("utf-8", recent.BYTES)
         bite.safe_write(folder, target, apply(text, (row, col, was, now)).encode("utf-8", recent.BYTES))
         log(f"break {r['tried'] + 1}: {rel}:{row} {was.strip()} -> {now.strip() or 'nothing'}")
         try:
-            out = bite.run_tests(fast, folder) if fast is not None else {"ok": True}
-            if out["ok"] or bite.load_failure(out["out"]):
-                out = bite.run_tests(fcfg, folder)
+            out = timed(fast) if fast is not None else {"ok": True, "out": ""}
+            if out is not None and (out["ok"] or bite.load_failure(out["out"])):
+                out = timed(fcfg)
         finally:
-            bite.safe_write(folder, target, originals[rel])
+            bite.safe_write(folder, target, sources[rel])
+        if out is None:  # out of time mid-run: not counted
+            r["left"] = len(found) - i
+            break
         if not out["ok"] and not out.get("hung") and bite.load_failure(out["out"]):
             r["broken"] += 1  # the code didn't load at all: that says nothing about the tests
             continue

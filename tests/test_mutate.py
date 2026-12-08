@@ -32,13 +32,13 @@ def make(tmp_path, ini=""):
     root = tmp_path / "shop"
     root.mkdir()
     git(root, "init", "-q")
-    (root / "cart.py").write_text(CODE)
-    (root / "test_cart.py").write_text("from cart import total\n\n\ndef test_plain():\n    assert total([10, 20]) == 30\n")
-    (root / ".bite.ini").write_text(f"[bite]\ntest_command = {PY} -m pytest -q -p no:cacheprovider\n{ini}")
+    (root / "cart.py").write_text(CODE, encoding="utf-8")
+    (root / "test_cart.py").write_text("from cart import total\n\n\ndef test_plain():\n    assert total([10, 20]) == 30\n", encoding="utf-8")
+    (root / ".bite.ini").write_text(f"[bite]\ntest_command = {PY} -m pytest -q -p no:cacheprovider\n{ini}", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
-    (root / "cart.py").write_text(FIXED)
-    (root / "test_cart.py").write_text(TEST)
+    (root / "cart.py").write_text(FIXED, encoding="utf-8")
+    (root / "test_cart.py").write_text(TEST, encoding="utf-8")
     return root
 
 
@@ -52,7 +52,7 @@ def test_a_break_the_tests_miss_is_named_by_file_and_line(tmp_path):
     said = live.say(r)
     assert "⚠️" in said and "cart.py:2 `0` to `1`" in said and "got past the tests" in said
     # the user's own files are never touched
-    assert (root / "cart.py").read_text() == FIXED
+    assert (root / "cart.py").read_text(encoding="utf-8") == FIXED
 
 
 def test_the_hook_sends_the_ai_back_once_with_the_breaks_then_warns(tmp_path):
@@ -66,12 +66,12 @@ def test_the_hook_sends_the_ai_back_once_with_the_breaks_then_warns(tmp_path):
 
 def test_a_test_that_pins_the_line_turns_it_green(tmp_path):
     root = make(tmp_path)
-    (root / "test_cart.py").write_text(TIGHT)
+    (root / "test_cart.py").write_text(TIGHT, encoding="utf-8")
     r = live.check(root)
     # Only `> 0` to `>= 0` is left, and it can't change any answer (a 0% discount is the same either way)
     assert [(s["line"], s["was"], s["now"]) for s in r["mutants"]["survived"]] == [(2, ">", ">=")]
     # so a person marks that line, the way mutmut users do
-    (root / "cart.py").write_text(FIXED.replace("if discount > 0:", "if discount > 0:  # pragma: no mutate"))
+    (root / "cart.py").write_text(FIXED.replace("if discount > 0:", "if discount > 0:  # pragma: no mutate"), encoding="utf-8")
     r = live.check(root)
     assert r["status"] == "guarded", r.get("mutants")
     assert "caught every one" in live.say(r)
@@ -140,10 +140,10 @@ def test_a_no_mutate_comment_keeps_a_line_out(tmp_path):
     root = tmp_path / "r"
     root.mkdir()
     git(root, "init", "-q")
-    (root / "a.py").write_text("x = 1\n")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
-    (root / "a.py").write_text("x = 2 > 1  # pragma: no mutate\ny = 3 > 1\n")
+    (root / "a.py").write_text("x = 2 > 1  # pragma: no mutate\ny = 3 > 1\n", encoding="utf-8")
     found = mutate.breaks(root, "HEAD", ["a.py"])
     assert found and all(b[1] == 2 for b in found)
 
@@ -152,18 +152,76 @@ def test_a_break_that_stops_the_code_loading_is_not_counted_as_caught(tmp_path, 
     root = tmp_path / "r"
     root.mkdir()
     git(root, "init", "-q")
-    (root / "a.js").write_text("let x = 1;\n")
+    (root / "a.js").write_text("let x = 1;\n", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
-    (root / "a.js").write_text("let x = 2;\n")
+    (root / "a.js").write_text("let x = 2;\n", encoding="utf-8")
     folder = tmp_path / "copy"
     folder.mkdir()
-    (folder / "a.js").write_text("let x = 1;\n")
+    (folder / "a.js").write_text("let x = 1;\n", encoding="utf-8")
     monkeypatch.setattr(mutate.bite, "run_tests",
                         lambda cfg, f: {"ok": False, "out": "SyntaxError: missing ) after argument list", "hung": False})
 
     class Cfg:
-        test_cmd, box_test_cmd, contain = "npm test", "", ""
+        test_cmd, box_test_cmd, contain, test_timeout = "npm test", "", "", 60
     m = mutate.run(root, "HEAD", ["a.js"], folder, Cfg(), "")
     assert m["tried"] == 0 and m["caught"] == 0 and m["broken"] == 1
-    assert (folder / "a.js").read_text() == "let x = 2;\n"  # the change is back in, unbroken
+    assert (folder / "a.js").read_text(encoding="utf-8") == "let x = 2;\n"  # the change is back in, unbroken
+
+
+def test_block_comments_are_left_alone_even_across_lines():
+    text = ("return x > 0; /* true means allowed */\n"
+            "/* a long note:\n"
+            "   if a == 1 then true */ y = a == 2;\n")
+    got = {(n, was) for n, _, was, _ in mutate.other_breaks(text, {1, 2, 3}, ".js")}
+    assert got == {(1, " > "), (1, "0"), (3, "=="), (3, "2")}
+
+
+def test_a_deleted_file_stays_deleted_while_the_lines_are_broken(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "old.py").write_text("y = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "a.py").write_text("x = 1\n", encoding="utf-8")  # the change taken out: a.py back, old.py back
+    (folder / "old.py").write_text("y = 1\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(mutate.bite, "run_tests", lambda cfg, f: seen.append((f / "old.py").exists()) or
+                        {"ok": True, "out": "1 passed in 0.1s"})
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 60
+    m = mutate.run(root, "HEAD", ["a.py", "old.py"], folder, Cfg(), "", sources={"a.py": b"x = 2\n", "old.py": None})
+    assert m["tried"] >= 1 and seen and not any(seen)
+    assert (folder / "a.py").read_text(encoding="utf-8") == "x = 2\n" and not (folder / "old.py").exists()
+
+
+def test_a_busy_test_lane_is_not_counted_as_caught(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    monkeypatch.setattr(mutate.bite, "run_tests", lambda cfg, f: {"ok": False, "out": "not run: lane busy", "hung": False})
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 60
+    m = mutate.run(root, "HEAD", ["a.py"], folder, Cfg(), "", sources={"a.py": b"x = 2 > 1\n"})
+    assert m["tried"] == 0 and m["caught"] == 0 and m["left"] >= 1
+
+
+def test_the_hook_checks_again_when_the_mutate_settings_change(tmp_path):
+    root = make(tmp_path, ini="mutate = off\n")
+    first = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
+    assert "decision" not in first and "✅" in first["systemMessage"]
+    ini = root / ".bite.ini"
+    ini.write_text(ini.read_text(encoding="utf-8").replace("mutate = off\n", ""), encoding="utf-8")
+    again = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
+    assert again.get("decision") == "block" and "cart.py:2" in again["reason"]

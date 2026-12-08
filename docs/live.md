@@ -46,11 +46,13 @@ Bite ⚠️ a test noticed the change to cart.py as a whole (with it taken out, 
 breaks in the lines you changed got past the tests: cart.py:2 `0` to `1`. No test pins those lines down yet.
 ```
 
-The tests that noticed the whole change run first on each break, so most breaks take a second or two. Settings in
+The tests that noticed the whole change run first on each break, so most breaks take a second or two. The
+time limit covers the test runs too: a run still going when time is up is stopped and not counted. Settings in
 `.bite.ini`: `mutate_max = 8` (breaks per check), `mutate_seconds = 120` (time per check), `mutate = off` (none).
 `bite live --no-mutate` skips them once. A break that can't change what the code does (the two versions are the
 same for every input) can be kept out with a `no mutate` comment on its line (`# pragma: no mutate`, the spelling
-mutmut uses, works too). A break that stops the code from loading (Python that won't parse, a compile error)
+mutmut uses, works too). The comment keeps every break on that line out, not just one, so put it only on a
+line where none of them matter. A break that stops the code from loading (Python that won't parse, a compile error)
 isn't counted. It works on Python (from its real tokens) and, more carefully, on JavaScript, TypeScript, Go, Rust,
 Java, C# and Kotlin lines, with strings and comments left alone.
 

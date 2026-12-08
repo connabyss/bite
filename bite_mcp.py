@@ -31,8 +31,10 @@ TOOL = {
         "Call this after you change code to fix a bug, before you tell the user it's fixed. Bite takes your "
         "change back out of a copy of the project and runs the project's tests: once with the change in, once "
         "without. Free, needs no key, never touches the user's files. Takes about twice as long as the tests do. "
-        "When a test notices, Bite then makes a few small breaks in just the lines you changed and runs the tests on "
-        "each: if some get past the tests, add or tighten a test until each break makes it fail. The answer is one of: a test noticed (done); no test noticed (add a test that fails without your change "
+        "When a test notices, Bite then makes up to 8 small breaks in just the lines you changed (2 minutes at "
+        "most) and runs the tests on each: if some get past the tests, add or tighten a test until each break "
+        "makes it fail. The answer is one of: a test noticed (done); no test noticed (add a test that fails "
+        "without your change "
         "and passes with it, then call this again); couldn't check, with the reason, such as the tests already "
         "failing with your change in (not a pass: tell the user); or nothing to check (no code the tests run "
         "changed). To ask about an earlier fix in plain words, without knowing its commit, use ask_bite instead."),

@@ -43,10 +43,23 @@ def changed(root: Path, base: str) -> list:
     return list(dict.fromkeys(n for n in names if n and not (root / n).is_symlink() and not (root / n).is_dir()))
 
 
-def fingerprint(root: Path, base: str, names: list) -> str:
-    """Same changes, same answer: a hash of what each changed file holds now, so a turn that changed nothing
-    new isn't checked again."""
-    h = hashlib.sha256(base.encode())
+def policy(root: Path) -> str:
+    """What the check does, as far as the answer goes: a new Bite version's check, or other mutate settings, give
+    a new answer for the same changes."""
+    try:
+        cfg = repo.load_cfg(root)
+    except (repo.ConfigError, SystemExit, OSError):
+        return CHECK_VERSION
+    return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}"
+
+
+CHECK_VERSION = "2"  # 2: small breaks in the changed lines (mutate.py)
+
+
+def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
+    """Same changes, same answer: a hash of what each changed file holds now (and how: see policy), so a turn that
+    changed nothing new isn't checked again."""
+    h = hashlib.sha256(base.encode() + b"\0" + how.encode())
     for n in sorted(names):
         p = root / n
         h.update(n.encode() + b"\0" + (p.read_bytes() if p.is_file() else b"<gone>") + b"\0")
@@ -102,7 +115,8 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     if covers:
         import fnmatch
         code = [n for n in code if any(fnmatch.fnmatch(n, g) for g in covers)]
-    r = {"code": code, "tests": tests, "key": fingerprint(root, base, names), "cmd": bite.tests_cmd(cfg)}
+    r = {"code": code, "tests": tests, "key": fingerprint(root, base, names, policy(root)) + ("" if breaks else "-"),
+         "cmd": bite.tests_cmd(cfg)}
     if not code:
         return {**r, "status": "nothing"}
     missing = recent.preflight(cfg)
@@ -120,6 +134,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         if recent.ran_nothing(bite.tests_cmd(fcfg), now["out"]):
             return {**r, "status": "cant", "why": "no tests ran"}
         bite.cap_hang(fcfg, now)
+        tested = mutate.snapshot(folder, code)  # the code as the tests just ran it, for the small breaks
         recent.take_out(root, {"code": code, "before": base}, folder)
         out = bite.run_tests(fcfg, folder)
         if out["ok"]:
@@ -131,7 +146,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
             if log:
                 log("Bite: a test noticed. Now making small breaks in the lines you changed, one at a time...")
             m = mutate.run(root, base, code, folder, fcfg, out["out"], cfg.mutate_max, cfg.mutate_seconds,
-                           log=log or (lambda s: None))
+                           log=log or (lambda s: None), sources=tested)
             r["mutants"] = m
             if m["survived"]:
                 r["status"] = "survivors"
@@ -245,7 +260,7 @@ def hook(data: dict) -> dict:
     except (OSError, ValueError):
         state = {}
     names = changed(root, base)
-    key = fingerprint(root, base, names)
+    key = fingerprint(root, base, names, policy(root))
     last = state.get("last") or {}
     r = last if last.get("key") == key else check(root, base)  # same changes as last time: same answer
     session = data.get("session_id", "")
