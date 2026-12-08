@@ -138,7 +138,8 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         if recent.ran_nothing(bite.tests_cmd(fcfg), now["out"]):
             return {**r, "status": "cant", "why": "no tests ran"}
         bite.cap_hang(fcfg, now)
-        tested = mutate.snapshot(folder, code)  # the code as the tests just ran it, for the small breaks
+        # the code as the tests just ran it, for the small breaks (only read when they'll run)
+        tested = mutate.snapshot(folder, code) if breaks and cfg.mutate and cfg.mutate_max > 0 else {}
         recent.take_out(root, {"code": code, "before": base}, folder)
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet

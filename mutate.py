@@ -109,11 +109,19 @@ def masked(rows: list, hash_comments: bool, rust: bool = False) -> list:
     """Each line with string contents and comments blanked out (same length), so nothing in them is broken. One
     scan from the top of the file, so a quote inside a comment, a comment marker inside a string and a block
     comment (/* ... */) across lines are all read the way the language reads them."""
-    out, block, quote = [], False, ""
+    out, block, quote, rclose = [], False, "", ""
+    blanked = lambda t: "".join(c if c in "\r\n" else " " for c in t)  # noqa: E731
     for raw in rows:
         res, i, n = [], 0, len(raw)
-        if quote != "`":
-            quote = ""  # ' and " strings end with their line; a ` template can go on
+        if quote != "`" and not (rust and quote == '"'):
+            quote = ""  # ' and " strings end with their line; a ` template (or a Rust string) can go on
+        if rclose:  # inside a Rust raw string that began on an earlier line
+            end = raw.find(rclose)
+            if end < 0:
+                out.append(blanked(raw))
+                continue
+            res.append(blanked(raw[:end]) + rclose)
+            i, rclose = end + len(rclose), ""
         while i < n:
             ch = raw[i]
             if block:
@@ -140,11 +148,12 @@ def masked(rows: list, hash_comments: bool, rust: bool = False) -> list:
             elif rust and (m := RUST_RAW.match(raw, i)) and not (i and (raw[i - 1].isalnum() or raw[i - 1] == "_")):
                 close = '"' + m.group(1)  # a raw string ends only at " plus the same number of #
                 end = raw.find(close, m.end())
-                body_end = n if end < 0 else end
-                stop = n if end < 0 else end + len(close)
-                body = "".join(c if c in "\r\n" else " " for c in raw[m.end():body_end])
-                res.append(raw[i:m.end()] + body + raw[body_end:stop])
-                i = stop
+                if end < 0:  # it goes on to a later line
+                    res.append(raw[i:m.end()] + blanked(raw[m.end():]))
+                    rclose = close
+                    break
+                res.append(raw[i:m.end()] + blanked(raw[m.end():end]) + close)
+                i = end + len(close)
             elif not hash_comments and raw.startswith("/*", i):
                 res.append("  ")
                 i, block = i + 2, True
@@ -222,8 +231,17 @@ def breaks(root: Path, base: str, code: list, sources=None) -> list:
 
 def snapshot(folder: Path, code: list) -> dict:
     """The changed files' bytes in the copy, as the first check tests them (None for a deleted file). Taken before
-    the change comes out, so an edit saved meanwhile can't swap in code the tests never ran against."""
-    return {rel: (folder / rel).read_bytes() if (folder / rel).is_file() else None for rel in code}
+    the change comes out, so an edit saved meanwhile can't swap in code the tests never ran against. A path the
+    tests turned into a link (or that sits under one) is left out: it's never read, broken or written back."""
+    out = {}
+    for rel in code:
+        p, cur, linked = folder / rel, folder, False
+        for part in Path(rel).parts:
+            cur = cur / part
+            linked = linked or cur.is_symlink()
+        if not linked:
+            out[rel] = p.read_bytes() if p.is_file() else None
+    return out
 
 
 def within(fcfg, left: float):
@@ -249,6 +267,7 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
     start = time.monotonic()
     if sources is None:
         sources = {rel: (root / rel).read_bytes() if (root / rel).is_file() else None for rel in code}
+    code = [rel for rel in code if rel in sources]  # a linked path (see snapshot) is left out
     for rel, data in sources.items():  # the change back in, exactly as the first check tested it
         if data is None:
             (folder / rel).unlink(missing_ok=True)

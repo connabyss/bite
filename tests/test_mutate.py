@@ -108,6 +108,7 @@ def test_mutate_seconds_is_read_from_bite_ini(tmp_path):
     root = make(tmp_path, ini="mutate_seconds = 0\n")  # no time at all: no break is tried
     r = live.check(root)
     assert r["status"] == "guarded" and r["mutants"]["tried"] == 0 and r["mutants"]["left"] >= 1
+    assert "no time left to make the small breaks" in live.say(r)  # not a quiet pass
 
 
 # ---- the breaks themselves, without running tests ----------------------------------
@@ -370,3 +371,53 @@ def test_the_base_is_pinned_before_the_check_starts(tmp_path, monkeypatch):
     r = live.check(root, "base")
     # against the moved branch, cart.py wouldn't have changed at all: no take-out, no breaks
     assert r["status"] == "survivors", r
+
+
+def test_a_rust_raw_string_over_several_lines_stays_masked():
+    text = 'const LABEL: &str = r#"start\nstatus > 0\n"#; let y = x > 1;\n'.replace("\\n", "\n")
+    got = {(n, was) for n, _, was, _ in mutate.other_breaks(text, {1, 2, 3}, ".rs")}
+    assert got == {(3, " > "), (3, "1")}
+
+
+def test_each_break_is_written_again_before_the_whole_suite_runs(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    class Quick:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest -k x", "", "", 60
+    monkeypatch.setattr(mutate.recent, "failed_only", lambda cfg, f, out: Quick())
+    seen = []
+
+    def runner(cfg, f):
+        if isinstance(cfg, Quick):  # the quick tests regenerate the file (a build step, say) and pass
+            (f / "a.py").write_bytes(b"x = 2 > 1\n")
+            return {"ok": True, "out": "1 passed in 0.1s"}
+        seen.append((f / "a.py").read_bytes())
+        return {"ok": False, "out": "1 failed in 0.1s", "hung": False}
+    monkeypatch.setattr(mutate.bite, "run_tests", runner)
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 60
+    mutate.run(root, "HEAD", ["a.py"], folder, Cfg(), "", most=1, sources={"a.py": b"x = 2 > 1\n"})
+    assert seen and seen[0] != b"x = 2 > 1\n"  # the whole suite ran on the break, not the regenerated file
+    assert (folder / "a.py").read_bytes() == b"x = 2 > 1\n"
+
+
+def test_a_path_the_tests_turned_into_a_link_is_never_read_or_broken(tmp_path):
+    import os
+    import pytest
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    secret = tmp_path / "outside.txt"
+    secret.write_text("host secret\n", encoding="utf-8")
+    (folder / "plain.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        os.symlink(secret, folder / "new.py")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system can't make links")
+    assert mutate.snapshot(folder, ["plain.py", "new.py"]) == {"plain.py": b"x = 1\n"}
