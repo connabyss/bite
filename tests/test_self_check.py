@@ -235,3 +235,11 @@ def test_when_the_code_has_moved_on_it_asks_at_the_gaps_own_commit(tmp_path):
         assert self_check.notices(S, "test_bite_claim.py", "def test_nothing():\n    pass\n")[0] is False
     finally:
         os.chdir(cwd)
+
+
+def test_opened_as_the_bots_app_it_starts_no_checks_by_name(tmp_path):
+    # The app's pull request starts its checks like anyone's; runs started by name wouldn't count anyway.
+    r, calls = run(tmp_path, BOTS_APP="true")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert posted(calls, "/pulls")["head"] == "bite/self-check-70"
+    assert not [p for m, p, b in calls if p.endswith("/dispatches")]

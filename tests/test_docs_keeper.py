@@ -489,3 +489,12 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"docs keeper: {len(tests)} tests passed")
+
+
+def test_the_report_issue_the_bots_app_opened_is_still_its_own(monkeypatch):
+    monkeypatch.setenv("KEEPER_BOT_LOGIN", "connabyss-bots[bot]")
+    mine = {"number": 3, "state": "open", "user": {"login": "connabyss-bots[bot]"},
+            "body": dk.ISSUE_MARK.format("ab") + "\nlist"}
+    fake = FakeGitHub(issues=[mine])
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", []))
+    assert any(d and d.get("state") == "closed" for a, d in fake.calls)  # nothing left to report: it closes its own

@@ -609,10 +609,16 @@ def ensure_checks(repo, head_sha):
                 print(f"::warning::couldn't start {wf}: {e}")
 
 
+def keeper_logins() -> set[str]:
+    """Who the keeper posts as: the workflow's own token, or the bots' app when it's set up (KEEPER_BOT_LOGIN)."""
+    return {"github-actions[bot]"} | ({os.environ["KEEPER_BOT_LOGIN"]} if os.environ.get("KEEPER_BOT_LOGIN") else set())
+
+
 def publish_issue(repo, sha, owner, report):
     issues = gh(f"repos/{repo}/issues?state=all&labels={LABEL}&per_page=20&sort=created&direction=desc")
-    issues = [i for i in issues if "pull_request" not in i and (i.get("user") or {}).get("login") ==
-              "github-actions[bot]" and "<!-- docs-keeper-" in (i.get("body") or "")]  # only the keeper's own
+    bots = keeper_logins()
+    issues = [i for i in issues if "pull_request" not in i and (i.get("user") or {}).get("login") in bots
+              and "<!-- docs-keeper-" in (i.get("body") or "")]  # only the keeper's own
     open_issue = next((i for i in issues if i["state"] == "open"), None)
     tag = digest(report, ("file", "kind", "text"))
     if not report:
