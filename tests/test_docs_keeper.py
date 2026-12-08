@@ -137,6 +137,25 @@ def test_runs_with_an_output_file_and_expected_prints():
     shutil.rmtree(root)
 
 
+def test_expected_prints_match_whole_numbers():
+    py = python_prefix()
+    files = {"prog.py": "print('count 530')\n", "README.md": f"```\n{py} prog.py\n```\n"}
+    result, root = run(files, run={"prefixes": [f"{py} "], "expect": [{"cmd": f"{py} prog.py", "prints": ["count 53"]}]})
+    assert texts(result) == [f"runs README.md:2 `{py} prog.py` no longer prints count 53"]
+    shutil.rmtree(root)
+
+
+def test_a_file_a_run_writes_is_not_taken_for_a_rename():
+    py = python_prefix()
+    prog = "open('examples/x.forever', 'w').write('made by the run')\n"
+    files = {"prog.py": prog, "examples/keep.txt": "", "README.md": f"```\n{py} prog.py\n```\n",
+             "docs/guide.md": "`examples/x.txt`\n"}
+    result, root = run(files, run={"prefixes": [f"{py} "]})
+    assert result["fixes"] == []
+    assert texts(result) == ["paths docs/guide.md:1 names `examples/x.txt`, which doesn't exist"]
+    shutil.rmtree(root)
+
+
 def test_a_file_after_a_plain_option_is_still_an_input():
     py = python_prefix()
     files = {"docs/prog.py": "print('ok')\n", "docs/README.md": f"```\n{py} -u prog.py\n```\n"}

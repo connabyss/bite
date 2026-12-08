@@ -366,7 +366,7 @@ def check_runs(root, rel, text, cfg, report):
         flat = " ".join(out.split())
         missing += [p for p in phrases if p in comment and p not in flat]
         missing += [p for e in run.get("expect", []) if " ".join(e["cmd"].split()) == " ".join(cmd.split())
-                    for p in e["prints"] if " ".join(p.split()) not in flat]
+                    for p in e["prints"] if not re.search(rf"(?<!\w){re.escape(' '.join(p.split()))}(?!\w)", flat)]
         if missing:
             report.append(item("runs", rel, n, f"`{cmd}` no longer prints {', '.join(missing)}"))
         if expected:
@@ -398,7 +398,8 @@ def check(root: Path, cfg: dict) -> dict:
         check_paths(root, rel, text, fixes, report, cfg.get("ignore", []))
         check_links(root, rel, text, cfg, report, outside)
         check_flags(root, rel, text, cfg, report, cache)
-        check_runs(root, rel, text, cfg, report)
+    for rel in doc_files(root, cfg):  # runs go last: a file a run writes must not pass for a renamed one
+        check_runs(root, rel, (root / rel).read_text(encoding="utf-8", errors="replace"), cfg, report)
     if outside:
         check_outside(outside, report)
     uniq = {(f["file"], f["line"], f["col"]): f for f in fixes}
