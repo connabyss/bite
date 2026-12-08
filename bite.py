@@ -782,9 +782,9 @@ def exit_why(cmd: str, rc: int, out: str = "") -> str:
             # Install into the Python that runs the tests: "<that python> -m pytest" names it; a bare "pytest" doesn't.
             m = re.match(r'\s*("[^"]+"|\'[^\']+\'|\S+)\s+-m\s+pytest\b', cmd)
             py = m.group(1) if m else "python"
-            where = "" if m else ", in the environment that runs your tests"
-            return (f"pytest doesn't know {flag}: it comes from {plugin}, which isn't installed for these tests. "
-                    f"Install it: {py} -m pip install {plugin}{where} (exit 4)")
+            where = "" if m else " in the test environment"
+            # Short on purpose: the reason is cut at 160 characters further on, and the install line must survive.
+            return f"{plugin} isn't installed (pytest doesn't know {flag}): {py} -m pip install {plugin}{where} (exit 4)"
     return f"{PYTEST_EXITS[rc]} (exit {rc})" if "pytest" in cmd and rc in PYTEST_EXITS else f"exit {rc}"
 
 
