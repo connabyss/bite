@@ -506,9 +506,12 @@ def publish_pr(repo, sha, base, owner, fixes, root):
     tag = digest(fixes, ("file", "old", "new"))
     if not fixes:
         if open_pr:  # the keeper closes it itself, so it drops its mark: this isn't a person saying no
+            now = gh(f"repos/{repo}/pulls/{open_pr['number']}")
+            if now.get("state") != "open":
+                return  # a person closed it meanwhile: keep their "no" (and its mark) as it is
             gh(f"repos/{repo}/issues/{open_pr['number']}/comments", data={"body": "Nothing left to fix, closing."})
             gh(f"repos/{repo}/pulls/{open_pr['number']}", "-X", "PATCH",
-               data={"state": "closed", "body": unmark(open_pr.get("body"))})
+               data={"state": "closed", "body": unmark(now.get("body"))})
         return
     for p in pulls:  # a person closed this exact set without merging: don't offer it again
         if p["state"] == "closed" and not p.get("merged_at") and PR_MARK.format(tag) in (p.get("body") or ""):
@@ -559,10 +562,14 @@ def start_checks(repo):
 
 
 def ensure_checks(repo, head_sha):
-    """A dispatch that failed on an earlier run is retried: start the checks if the PR's head has no runs at all."""
-    runs = gh(f"repos/{repo}/actions/runs?head_sha={head_sha}&per_page=1")
-    if not runs.get("total_count"):
-        start_checks(repo)
+    """A dispatch that failed on an earlier run is retried: start each test workflow with no run on the PR's head."""
+    for wf in os.environ.get("KEEPER_CHECKS", "").split():
+        runs = gh(f"repos/{repo}/actions/workflows/{wf}/runs?head_sha={head_sha}&per_page=1")
+        if not runs.get("total_count"):
+            try:
+                gh(f"repos/{repo}/actions/workflows/{wf}/dispatches", data={"ref": BRANCH})
+            except RuntimeError as e:
+                print(f"::warning::couldn't start {wf}: {e}")
 
 
 def publish_issue(repo, sha, owner, report):

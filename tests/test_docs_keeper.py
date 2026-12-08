@@ -151,10 +151,12 @@ class FakeGitHub:
     def __call__(self, *args, data=None):
         path = args[0]
         self.calls.append((args, data))
-        if "/actions/runs?" in path:
+        if "/runs?head_sha=" in path:
             return {"total_count": self.runs}
         if path.rstrip("0123456789").endswith("/pulls/") and len(args) == 1:
             return self.pr_state
+        if path.endswith("/issues") and data:
+            return {"number": 98}
         if path.endswith("/files?per_page=100&page=1"):
             return self.files.get(int(path.split("/pulls/")[1].split("/")[0]), [])
         if "/pulls?state=open" in path or "/pulls?state=all" in path:
@@ -252,7 +254,7 @@ FIX = [{"file": "README.md", "line": 1, "col": 2, "old": "1.0.0", "new": "2.0.0"
 def test_closing_its_own_pr_drops_the_mark_so_the_fixes_come_back():
     tag = dk.digest(FIX, ("file", "old", "new"))
     open_pr = {"number": 7, "state": "open", "body": dk.PR_MARK.format(tag) + "\nbody"}
-    fake = FakeGitHub(pulls=[open_pr])
+    fake = FakeGitHub(pulls=[open_pr], pr_state=dict(open_pr))
     with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", [], Path(".")))
     closing = [d for a, d in fake.calls if d and d.get("state") == "closed"][0]
     assert dk.PR_MARK.format(tag) not in closing["body"]
@@ -260,6 +262,27 @@ def test_closing_its_own_pr_drops_the_mark_so_the_fixes_come_back():
     with_fake(later, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
     assert "repos/me/x/pulls" in later.paths()  # a new pull request with the fixes
     assert "repos/me/x/actions/workflows/tests.yml/dispatches" in later.paths()
+
+
+def test_a_pr_a_person_closed_meanwhile_keeps_its_mark():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    seen_open = {"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}
+    fake = FakeGitHub(pulls=[seen_open], pr_state={"number": 7, "state": "closed", "body": dk.PR_MARK.format(tag)})
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", [], Path(".")))
+    assert not any(d for a, d in fake.calls if d)  # no comment, no edit
+
+
+def test_closing_its_own_issue_drops_the_mark_so_the_report_comes_back():
+    report = [{"kind": "paths", "file": "README.md", "line": 1, "text": "t"}]
+    tag = dk.digest(report, ("file", "kind", "text"))
+    mine = {"number": 3, "state": "open", "user": {"login": "github-actions[bot]"},
+            "body": dk.ISSUE_MARK.format(tag) + "\nlist"}
+    fake = FakeGitHub(issues=[mine])
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", []))
+    closing = [d for a, d in fake.calls if d and d.get("state") == "closed"][0]
+    later = FakeGitHub(issues=[dict(mine, state="closed", body=closing["body"])])
+    with_fake(later, lambda: dk.publish_issue("me/x", "a" * 40, "me", report))
+    assert "repos/me/x/issues" in later.paths()  # the same report is opened again
 
 
 def test_unchanged_pr_gets_its_missing_checks_started():
