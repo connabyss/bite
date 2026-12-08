@@ -102,6 +102,9 @@ def python_breaks(text: str, lines: set) -> list:
 RUST_CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")  # 'a', '\n', '\u{1F600}': not a lifetime like 'static
 
 
+RUST_RAW = re.compile(r'b?r(#*)"')  # r"...", r#"..."#, br##"..."##
+
+
 def masked(rows: list, hash_comments: bool, rust: bool = False) -> list:
     """Each line with string contents and comments blanked out (same length), so nothing in them is broken. One
     scan from the top of the file, so a quote inside a comment, a comment marker inside a string and a block
@@ -134,6 +137,14 @@ def masked(rows: list, hash_comments: bool, rust: bool = False) -> list:
             elif hash_comments and ch == "#" or not hash_comments and raw.startswith("//", i):
                 res.append(" " * (len(raw[i:].rstrip("\r\n"))) + raw[len(raw.rstrip("\r\n")):])
                 break
+            elif rust and (m := RUST_RAW.match(raw, i)) and not (i and (raw[i - 1].isalnum() or raw[i - 1] == "_")):
+                close = '"' + m.group(1)  # a raw string ends only at " plus the same number of #
+                end = raw.find(close, m.end())
+                body_end = n if end < 0 else end
+                stop = n if end < 0 else end + len(close)
+                body = "".join(c if c in "\r\n" else " " for c in raw[m.end():body_end])
+                res.append(raw[i:m.end()] + body + raw[body_end:stop])
+                i = stop
             elif not hash_comments and raw.startswith("/*", i):
                 res.append("  ")
                 i, block = i + 2, True
@@ -288,11 +299,13 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         attempts += 1
         target = folder / rel
         text = sources[rel].decode("utf-8", recent.BYTES)
-        bite.safe_write(folder, target, apply(text, (row, col, was, now)).encode("utf-8", recent.BYTES))
+        broken = apply(text, (row, col, was, now)).encode("utf-8", recent.BYTES)
+        bite.safe_write(folder, target, broken)
         log(f"break {r['tried'] + 1}: {rel}:{row} {was.strip()} -> {now.strip() or 'nothing'}")
         try:
             out = timed(fast) if fast is not None else {"ok": True, "out": ""}
             if isinstance(out, dict) and (out["ok"] or bite.load_failure(out["out"])):
+                bite.safe_write(folder, target, broken)  # again, in case the first run rewrote the file
                 out = timed(fcfg)
         finally:
             bite.safe_write(folder, target, sources[rel])
@@ -326,6 +339,9 @@ def one(s: dict) -> str:
 
 def summary(m: dict, n: int = 3) -> str:
     """One plain sentence about the breaks, or "" when there were none to make."""
+    if m and not m.get("tried") and m.get("left"):
+        return ("It had no time left to make the small breaks in the lines you changed, so those weren't checked "
+                "(raise mutate_seconds in .bite.ini).")
     if not m or not m.get("tried"):
         return ""
     t, s = m["tried"], m["survived"]

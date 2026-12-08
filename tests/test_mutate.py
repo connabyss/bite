@@ -318,3 +318,55 @@ def test_a_take_out_run_the_lane_refused_is_no_answer_and_is_tried_again(tmp_pat
     assert "couldn't start" in first["systemMessage"]
     again = live.hook({"session_id": "s1", "cwd": str(root), "stop_hook_active": False, "transcript_path": ""})
     assert again.get("decision") == "block"  # checked again (not the saved "couldn't"), and the breaks ran
+
+
+def test_rust_raw_strings_stay_masked_to_their_own_end():
+    line = 'fn value(_: &\'static str) -> usize { let _l = r#"status " > 0 "#; x > 1 }\n'
+    got = {(was, col) for _, col, was, _ in mutate.other_breaks(line, {1}, ".rs")}
+    assert {was for was, _ in got} == {" > ", "1"} and all(col > line.index('"#;') for _, col in got)
+
+
+def test_a_busy_lane_while_picking_the_quick_tests_leaves_the_breaks_open_to_retry(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    clock = [0.0]
+    monkeypatch.setattr(mutate.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mutate.recent, "failed_only", lambda cfg, f, out: cfg)  # some quick tests to check first
+
+    def busy(cfg, f):  # the lane refuses, and the wait used up the time
+        clock[0] += 60
+        return {"ok": False, "out": "not run: the cpu lane is busy", "hung": False}
+    monkeypatch.setattr(mutate.bite, "run_tests", busy)
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 600
+    m = mutate.run(root, "HEAD", ["a.py"], folder, Cfg(), "", seconds=30, sources={"a.py": b"x = 2 > 1\n"})
+    assert m["tried"] == 0 and m["left"] >= 1 and m.get("incomplete") is True
+
+
+def test_the_base_is_pinned_before_the_check_starts(tmp_path, monkeypatch):
+    root = make(tmp_path)
+    git(root, "branch", "base")
+    real = live.bite.run_tests
+    moved = []
+
+    def move_the_branch_on_first_run(cfg, folder):  # someone commits on the branch while the tests run
+        if not moved:
+            moved.append(1)
+            git(root, "stash", "-q", "-u")
+            (root / "cart.py").write_text(FIXED, encoding="utf-8")
+            git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "moved")
+            git(root, "branch", "-f", "base", "HEAD")
+            git(root, "reset", "-q", "--hard", "HEAD~1")
+            git(root, "stash", "pop", "-q")
+        return real(cfg, folder)
+    monkeypatch.setattr(live.bite, "run_tests", move_the_branch_on_first_run)
+    r = live.check(root, "base")
+    # against the moved branch, cart.py wouldn't have changed at all: no take-out, no breaks
+    assert r["status"] == "survivors", r
