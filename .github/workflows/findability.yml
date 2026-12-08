@@ -45,7 +45,8 @@ jobs:
       - name: Check the README's first screen
         id: check
         env:
-          REF: ${{ github.event.pull_request.head.sha }}
+          # the README at the exact commit whose config this run uses, so the two always match
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           code=0
           python .github/findability.py ${REF:+--ref "$REF"} > findability.log 2>&1 || code=$?

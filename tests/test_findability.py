@@ -50,6 +50,15 @@ def test_findability_refuses_a_payoff_that_is_both_or_neither():
             except ValueError:
                 continue
             raise AssertionError(f"accepted {bad}")
+    for root in ([], None, "x"):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "f.json"
+            cfg.write_text(json.dumps(root), encoding="utf-8")
+            try:
+                findability.load_config(cfg)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted a config that is just {root!r}")
 
 
 def test_every_payoff_is_in_the_readme_before_any_badge():

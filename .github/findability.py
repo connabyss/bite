@@ -25,6 +25,8 @@ SHOWN, MISSING, COULD_NOT_MEASURE = 0, 1, 2
 
 def load_config(path=CONFIG):
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        raise ValueError("findability.json: the top level must be an object")
     width, height = cfg.get("screen", [1280, 800])
     payoffs = cfg["payoffs"]
     if not payoffs or not all(("text" in p) != ("image" in p) for p in payoffs):
