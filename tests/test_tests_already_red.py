@@ -29,7 +29,7 @@ def repo(root, runs, fixed_at_the_end=False, extra=""):
             (root / name).write_text(text, encoding="utf-8", newline="\n")
         subprocess.run([*GIT, "add", "-A"], cwd=root, check=True)
         subprocess.run([*GIT, "commit", "-q", "-m", msg], cwd=root, check=True)
-    (root / ".bite.ini").write_text(f'[bite]\ntest_command = "{sys.executable}" -m pytest -q -p no:cacheprovider{extra}\n')
+    (root / ".bite.ini").write_text(f'[bite]\ntest_command = "{sys.executable}" -m pytest -q -p no:cacheprovider{extra}\n', encoding="utf-8")
     return root
 
 
