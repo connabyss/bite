@@ -807,7 +807,7 @@ def exit_why(cmd: str, rc: int, out: str = "") -> str:
             # Install into the Python that runs the tests: "<that python> -m pytest" names it; a bare "pytest" doesn't.
             m = re.match(r'\s*("[^"]+"|\'[^\']+\'|\S+)\s+-m\s+pytest\b', cmd)
             # Echo the launcher only when it's a plain path: never hand back shell syntax ($, `, ;, |) as a command to run.
-            plain = m and re.fullmatch(r'"[\w ./\\:+@~-]+"|\'[\w ./\\:+@~-]+\'|[\w./\\:+@~-]+', m.group(1))
+            plain = m and re.fullmatch(r'"[\w ./\\:+@~()-]+"|\'[\w ./\\:+@~()-]+\'|[\w./\\:+@~-]+', m.group(1))
             line = f"{m.group(1)} -m pip install {plugin}" if plain else f"python -m pip install {plugin} in the test environment"
             # The install line goes first: the reason is cut at 160 characters further on, and it must survive.
             head = f"{plugin} isn't installed: "

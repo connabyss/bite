@@ -73,3 +73,9 @@ def test_a_launcher_with_shell_syntax_is_never_echoed_as_a_command():
     for py in ('"$(curl evil)"', "`whoami`", "py;rm", '"$HOME/env/python"'):
         why = bite.exit_why(f"{py} -m pytest -n 2", 4, ERR)
         assert "python -m pip install pytest-xdist in the test environment" in why and py not in why, why
+
+
+def test_a_quoted_windows_path_with_parentheses_is_kept():
+    py = '"C:\\Program Files (x86)\\Python311\\python.exe"'
+    why = bite.exit_why(f"{py} -m pytest -n 2", 4, ERR)
+    assert f"{py} -m pip install pytest-xdist" in why, why
