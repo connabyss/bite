@@ -92,7 +92,9 @@ DEFAULTS = {
     # the Siege house models (siege_house.py): every day at or after siege_hour, PC time, each of these LM Studio
     # models gets to throw one loop at Past Forever's Siege. Names as LM Studio knows them.
     "siege_hour": 4,
-    "siege_models": ["pf-qwen7b", "openai/gpt-oss-20b"],
+    # only the model the other jobs already keep loaded: asking another one makes LM Studio swap it out on a
+    # 12 GB card, and every other job fails until it's back (seen on the first night)
+    "siege_models": ["openai/gpt-oss-20b"],
     "lmstudio_url": "http://localhost:1234/v1",
     "lmstudio_model": "openai/gpt-oss-20b",
     # gpt-oss 20B runs with a 16k context on CH's card: about 24,000 characters of diff fit with room to answer.
