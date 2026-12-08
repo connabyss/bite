@@ -14,7 +14,9 @@ anything but opening issues and comments.
 """
 
 import datetime
+import http.client
 import re
+import time
 import sys
 import urllib.request
 import json
@@ -101,6 +103,16 @@ def mark(model):
     return "<!-- siege-model: " + re.sub(r"[^A-Za-z0-9._/:@+-]", "_", model) + " -->"
 
 
+def local_now(clerk, clock=None):
+    """The real time now in Night Clerk's zone: clerk.local_time() is the time the pass started, which can be stale
+    after a slow model."""
+    off = clerk.cfg.get("utc_offset_hours")
+    t = (clock or time.time)()
+    if off is None:
+        return datetime.datetime.fromtimestamp(t)
+    return datetime.datetime.fromtimestamp(t, datetime.timezone(datetime.timedelta(hours=off)))
+
+
 def day_in_utc(now):
     """The start and end of now's local day, in UTC: a 23:00 attack west of UTC is dated tomorrow by GitHub."""
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -145,7 +157,7 @@ def run(clerk, repo):
         except pf_teammate.EngineTrouble as e:  # this PC's problem: stop, try again next pass
             clerk.log(f"~ Siege house stopped this pass: {e}")
             return
-        except (OSError, ValueError) as e:  # LM Studio hiccup or a model that isn't there: next pass tries again
+        except (OSError, ValueError, http.client.HTTPException) as e:  # LM Studio hiccup (a cut-off reply too) or a model that isn't there: next pass tries again
             clerk.log(f"Siege house: {model} skipped ({e})")
             continue
         if src is None:
@@ -163,7 +175,7 @@ def run(clerk, repo):
                 continue
             if (HERE / OFF).exists():  # switched off while GitHub was answering: still send nothing
                 return
-            later = clerk.local_time()  # a slow pass can cross midnight: the next day waits for its own hour
+            later = local_now(clerk)  # a slow pass can cross midnight: the next day waits for its own hour
             if later.strftime("%Y-%m-%d") != day or later.hour < clerk.cfg.get("siege_hour", 4):
                 return
             clerk.write(clerk.gh.post, f"/repos/{repo}/issues", data)

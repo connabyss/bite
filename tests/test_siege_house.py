@@ -4,11 +4,19 @@ import datetime
 import sys
 from pathlib import Path
 
+import pytest
+
 BOT = Path(__file__).parent.parent / "bot"
 sys.path.insert(0, str(BOT))
 import siege_house as s  # noqa: E402
 
 LOOP = "x = 3\nforever: x = x ^ x + 2\nshow x"
+
+
+@pytest.fixture(autouse=True)
+def fixed_clock(monkeypatch):
+    """The real clock reads the fake Clerk's day (Dec 8, 05:00), so no test depends on today's date."""
+    monkeypatch.setattr(s.time, "time", lambda: datetime.datetime(2026, 12, 8, 5).timestamp())
 
 
 class Clerk:
@@ -167,8 +175,22 @@ def test_switched_off_while_the_model_thinks_sends_nothing(monkeypatch, tmp_path
 def test_a_pass_that_crosses_midnight_waits_for_the_new_days_hour(monkeypatch, tmp_path):
     monkeypatch.setattr(s, "HERE", tmp_path)
     fake(monkeypatch, [])
+    utc = s.datetime.timezone.utc
     c = Clerk(hour=23, models=("pf-qwen7b",))
-    times = iter([s.datetime.datetime(2026, 12, 7, 23), s.datetime.datetime(2026, 12, 8, 0, 5)])
-    c.local_time = lambda: next(times)
+    c.cfg["utc_offset_hours"] = 0
+    c.local_time = lambda: s.datetime.datetime(2026, 12, 7, 23, 59, tzinfo=utc)  # the pass started here, and stays here
+    monkeypatch.setattr(s.time, "time", lambda: s.datetime.datetime(2026, 12, 8, 0, 5, tzinfo=utc).timestamp())  # the real clock moved on
     s.run(c, s.REPO)
     assert not c.opened
+
+
+def test_a_cut_off_reply_from_lm_studio_skips_the_model(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+
+    def ask(url, model):
+        raise s.http.client.IncompleteRead(b"half")
+
+    monkeypatch.setattr(s, "ask", ask)
+    c = Clerk(models=("pf-qwen7b",))
+    s.run(c, s.REPO)
+    assert not c.opened and "skipped" in c.logs[-1]
