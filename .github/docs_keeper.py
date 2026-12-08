@@ -30,6 +30,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -171,7 +172,8 @@ def check_paths(root, rel, text, fixes, report, ignore=()):
                 else:
                     first = token.split("/")[0]
                     cands = resolve(root, rel, token)
-                if first == ".git" or first not in top:
+                if first == ".git" or (first not in top and not (token.startswith(("./", "../"))
+                                                                  and len(inside.parts) == 1)):
                     continue  # a path of the reader's own project, or one a run makes, not this repo's
                 if any(c.exists() for c in cands):
                     continue
@@ -332,7 +334,9 @@ def check_runs(root, rel, text, cfg, report):
             continue
         if skip_flags & set(argv) or any("<" in a or "/path/" in a for a in argv):
             continue
-        files = [a for a in argv[1:] if not a.startswith("-") and re.search(r"\.[A-Za-z0-9]{1,8}$", a)]
+        files = [a for i, a in enumerate(argv[1:], 1)  # a flag's value (--receipt new.receipt) is written, not read
+                 if not a.startswith("-") and not argv[i - 1].startswith("-")
+                 and re.search(r"\.[A-Za-z0-9]{1,8}$", a)]
         cwd = None
         for base in (root, root / rel.parent):
             if all((base / f).exists() for f in files):
@@ -358,6 +362,8 @@ def check_runs(root, rel, text, cfg, report):
         missing = [lead.group(1)] if lead and lead.group(1) not in out else []
         flat = " ".join(out.split())
         missing += [p for p in phrases if p in comment and p not in flat]
+        missing += [p for e in run.get("expect", []) if " ".join(e["cmd"].split()) == " ".join(cmd.split())
+                    for p in e["prints"] if " ".join(p.split()) not in flat]
         if missing:
             report.append(item("runs", rel, n, f"`{cmd}` no longer prints {', '.join(missing)}"))
         if expected:
@@ -475,6 +481,8 @@ def busy_files(repo: str) -> dict[str, int]:
             files = gh(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100&page={page}")
             for f in files:
                 busy.setdefault(f["filename"], pr["number"])
+                if f.get("previous_filename"):  # a move touches the old path too
+                    busy.setdefault(f["previous_filename"], pr["number"])
             if len(files) < 100:
                 break
     return busy
@@ -496,14 +504,22 @@ def publish(result: dict, root: Path, dry: bool = False):
     if dry:
         print(json.dumps({"fixes": applied, "report": report}, indent=2))
         return
-    publish_pr(repo, sha, base, owner, applied, root)
+    failed = None
+    try:  # a refused branch push or PR write must not stop the report issue
+        publish_pr(repo, sha, base, owner, applied, root)
+    except (RuntimeError, subprocess.CalledProcessError) as e:
+        failed = e
+        print(f"::error::couldn't publish the fix PR: {e}")
     publish_issue(repo, sha, owner, report)
+    if failed:
+        raise SystemExit(1)
 
 
 def publish_pr(repo, sha, base, owner, fixes, root):
     pulls = gh(f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{BRANCH}&per_page=20")
     open_pr = next((p for p in pulls if p["state"] == "open"), None)
-    tag = digest(fixes, ("file", "old", "new"))
+    tag = digest(fixes, ("file", "old", "new"))  # stays the same when lines move: a person's "no" sticks
+    exact = digest(fixes, ("file", "line", "old", "new"))  # the head must carry these very lines to be kept
     if not fixes:
         if open_pr:  # the keeper closes it itself, so it drops its mark: this isn't a person saying no
             now = gh(f"repos/{repo}/pulls/{open_pr['number']}")
@@ -519,9 +535,15 @@ def publish_pr(repo, sha, base, owner, fixes, root):
             return
     if open_pr and PR_MARK.format(tag) in (open_pr.get("body") or ""):
         state = gh(f"repos/{repo}/pulls/{open_pr['number']}")
+        for _ in range(5):  # GitHub answers null while it works mergeability out
+            if state.get("mergeable") is not None:
+                break
+            time.sleep(3)
+            state = gh(f"repos/{repo}/pulls/{open_pr['number']}")
         head = gh(f"repos/{repo}/commits/{state['head']['sha']}")
-        carries = f"Docs-Keeper-Fixes: {tag}" in ((head.get("commit") or {}).get("message") or "")
-        if carries and state.get("mergeable") is not False:  # the head has these fixes and no conflict: keep it
+        msg = (head.get("commit") or {}).get("message") or ""
+        carries = f"Docs-Keeper-Fixes: {tag}" in msg and f"Docs-Keeper-Lines: {exact}" in msg
+        if carries and state.get("mergeable") is True:  # the head has these fixes and no conflict: keep it
             ensure_checks(repo, state["head"]["sha"])
             print(f"#{open_pr['number']} already has these fixes.")
             return
@@ -531,7 +553,7 @@ def publish_pr(repo, sha, base, owner, fixes, root):
     git("checkout", "-B", BRANCH, cwd=root)
     git("add", "--", *files, cwd=root)
     git("commit", "-m", f"docs: fix {len(fixes)} stale line{'s' * (len(fixes) != 1)} (Docs Keeper)",
-        "-m", f"Docs-Keeper-Fixes: {tag}", cwd=root)  # ties the branch head to the fix set it carries
+        "-m", f"Docs-Keeper-Fixes: {tag}\nDocs-Keeper-Lines: {exact}", cwd=root)  # ties the branch head to the fix set it carries
     git("push", "--force", "origin", BRANCH, cwd=root)  # the keeper's own branch; it is rebuilt from main each run
     title = f"docs: fix {len(fixes)} stale doc line{'s' * (len(fixes) != 1)} (Docs Keeper)"
     body = (f"{PR_MARK.format(tag)}\nThe Docs Keeper re-checked the docs against the code on `{sha[:7]}` and fixed "

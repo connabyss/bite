@@ -124,6 +124,19 @@ def test_documented_runs_are_checked():
     shutil.rmtree(root)
 
 
+def test_runs_with_an_output_file_and_expected_prints():
+    py = python_prefix()
+    prog = "import sys\nprint('count 53')\nif len(sys.argv) > 2:\n    open(sys.argv[2], 'w').write('r')\n"
+    files = {"prog.py": prog, "README.md":
+             f"```\n{py} prog.py --receipt new.receipt   # 53 of them\n{py} prog.py   # 54 of them\n```\n"}
+    expect = [{"cmd": f"{py} prog.py --receipt new.receipt", "prints": ["count 53"]},
+              {"cmd": f"{py} prog.py", "prints": ["count 54"]}]
+    result, root = run(files, run={"prefixes": [f"{py} "], "expect": expect})
+    assert texts(result) == [f"runs README.md:3 `{py} prog.py` no longer prints count 54"]
+    assert (root / "new.receipt").exists()  # line 2 ran although its receipt didn't exist yet
+    shutil.rmtree(root)
+
+
 def test_a_failing_run_is_reported():
     py = python_prefix()
     files = {"bad.py": "raise SystemExit('boom')\n", "README.md": f"```\n{py} bad.py\n```\n"}
@@ -201,6 +214,33 @@ def test_publish_leaves_files_alone_that_an_open_pr_changes():
     shutil.rmtree(root)
 
 
+def test_a_failed_fix_pr_still_publishes_the_report():
+    files = {"package.json": '{"version": "2.0.0"}', "README.md": "x@1.0.0\n"}
+    result, root = run(files, versions=[{"source": "package.json", "patterns": [r"x@(\d+\.\d+\.\d+)"]}])
+    result["report"] = [{"kind": "paths", "file": "README.md", "line": 1, "text": "t"}]
+    seen = {}
+
+    def refuse(*a):
+        raise RuntimeError("push refused")
+    old = dk.gh, dk.publish_pr, dk.publish_issue
+    dk.gh = FakeGitHub()
+    dk.publish_pr = refuse
+    dk.publish_issue = lambda repo, sha, owner, report: seen.update(report=report)
+    dk.os.environ.update({"GITHUB_REPOSITORY": "me/x", "KEEPER_SHA": "a" * 40})
+    try:
+        try:
+            dk.publish(result, root)
+            raised = False
+        except SystemExit:
+            raised = True
+    finally:
+        dk.gh, dk.publish_pr, dk.publish_issue = old
+        dk.os.environ.pop("GITHUB_REPOSITORY", None)
+        dk.os.environ.pop("KEEPER_SHA", None)
+    assert raised and seen["report"][0]["text"] == "t"
+    shutil.rmtree(root)
+
+
 def test_a_rejected_fix_set_is_not_offered_again():
     fixes = [{"file": "README.md", "line": 1, "col": 2, "old": "1.0.0", "new": "2.0.0", "why": "w"}]
     tag = dk.digest(fixes, ("file", "old", "new"))
@@ -229,11 +269,14 @@ def test_same_report_closed_by_a_person_is_not_reopened():
 
 
 def test_dot_relative_paths_are_checked_from_the_doc():
-    files = {"examples/a.txt": "", "docs/guide.md": "`../examples/a.txt` `../examples/gone.txt` `./missing/x.py`\n"
-             "`../../outside/x.txt`\n"}
+    files = {"examples/a.txt": "", "package.json": "{}", "docs/guide.md":
+             "`../examples/a.txt` `../examples/gone.txt` `./missing/x.py`\n"
+             "`../../outside/x.txt` `../package.toml` `../gone.cfg`\n"}
     result, root = run(files)
+    assert [(f["old"], f["new"]) for f in result["fixes"]] == [("../package.toml", "../package.json")]
     assert texts(result) == ["paths docs/guide.md:1 names `../examples/gone.txt`, which doesn't exist",
-                             "paths docs/guide.md:1 names `./missing/x.py`, which doesn't exist"]
+                             "paths docs/guide.md:1 names `./missing/x.py`, which doesn't exist",
+                             "paths docs/guide.md:2 names `../gone.cfg`, which doesn't exist"]
     shutil.rmtree(root)
 
 
@@ -292,13 +335,49 @@ def test_closing_its_own_issue_drops_the_mark_so_the_report_comes_back():
     assert "repos/me/x/issues" in later.paths()  # the same report is opened again
 
 
+def head_of(fixes):
+    return (f"docs: fix\n\nDocs-Keeper-Fixes: {dk.digest(fixes, ('file', 'old', 'new'))}\n"
+            f"Docs-Keeper-Lines: {dk.digest(fixes, ('file', 'line', 'old', 'new'))}")
+
+
 def test_unchanged_pr_gets_its_missing_checks_started():
     tag = dk.digest(FIX, ("file", "old", "new"))
     fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], runs=0,
-                      head_msg=f"docs: fix\n\nDocs-Keeper-Fixes: {tag}")
+                      head_msg=head_of(FIX))
     with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
     assert "repos/me/x/actions/workflows/tests.yml/dispatches" in fake.paths()
     assert not any(c[0][0] == "git" for c in fake.calls)  # the branch was left alone
+
+
+def test_same_fix_on_another_line_rebuilds_the_pr():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    moved = [dict(FIX[0], line=23)]  # main fixed line 1 by hand and the same stale pin turned up on line 23
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], head_msg=head_of(FIX))
+    with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", moved, Path(".")))
+    assert ("git", "push", "--force", "origin", dk.BRANCH) in [c[0] for c in fake.calls]
+
+
+def test_unknown_mergeability_is_asked_again_before_keeping_the_pr():
+    tag = dk.digest(FIX, ("file", "old", "new"))
+    answers = [{"mergeable": None, "head": {"sha": "b" * 40}}, {"mergeable": True, "head": {"sha": "b" * 40}}]
+
+    class Slow(FakeGitHub):
+        @property
+        def pr_state(self):
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+
+        @pr_state.setter
+        def pr_state(self, value):
+            pass
+
+    fake = Slow(pulls=[{"number": 7, "state": "open", "body": dk.PR_MARK.format(tag)}], head_msg=head_of(FIX))
+    old_sleep = dk.time.sleep
+    dk.time.sleep = lambda s: None
+    try:
+        with_fake(fake, lambda: dk.publish_pr("me/x", "a" * 40, "main", "me", FIX, Path(".")))
+    finally:
+        dk.time.sleep = old_sleep
+    assert not any(c[0][0] == "git" for c in fake.calls)  # it waited for GitHub's answer and kept the clean PR
 
 
 def test_pr_whose_head_has_other_fixes_is_rebuilt():
@@ -340,7 +419,8 @@ def test_busy_files_pages_open_prs_and_only_skips_the_keepers_own():
     fork = {"number": 2, "head": {"ref": dk.BRANCH, "repo": {"full_name": "them/x"}}}
     page1 = [own, fork] + [{"number": 100 + i, "head": {"ref": f"b{i}", "repo": None}} for i in range(98)]
     page2 = [{"number": 9, "head": {"ref": "late", "repo": {"full_name": "me/x"}}}]
-    files = {1: [{"filename": "OWN.md"}], 2: [{"filename": "FORK.md"}], 9: [{"filename": "LATE.md"}]}
+    files = {1: [{"filename": "OWN.md"}], 2: [{"filename": "FORK.md"}],
+             9: [{"filename": "docs/LATE.md", "previous_filename": "LATE.md"}]}
 
     def fake(path, data=None):
         if "pulls?state=open" in path:
@@ -353,7 +433,7 @@ def test_busy_files_pages_open_prs_and_only_skips_the_keepers_own():
         busy = dk.busy_files("me/x")
     finally:
         dk.gh = old
-    assert busy == {"FORK.md": 2, "LATE.md": 9}
+    assert busy == {"FORK.md": 2, "docs/LATE.md": 9, "LATE.md": 9}  # a move keeps the old path busy too
 
 
 def test_config_files_in_this_repo_load():
