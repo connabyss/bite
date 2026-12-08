@@ -50,6 +50,9 @@ LESSON = """**3-line lesson:**
 
 # ---------- reading docs ----------
 
+CONFIG = ".github/docs-keeper.json"  # the publisher reads it from its own checkout, not from the check job
+
+
 def load_config(path: Path) -> dict:
     cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     cfg.setdefault("docs", ["**/*.md"])
@@ -496,6 +499,11 @@ def publish(result: dict, root: Path, dry: bool = False):
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["KEEPER_SHA"]
     base = os.environ.get("KEEPER_BASE", "main")
     owner = os.environ.get("KEEPER_ASSIGNEE", "connabyss")
+    docs = {r.as_posix() for r in doc_files(root, load_config(root / CONFIG))}
+    for f in result["fixes"]:
+        if f["file"] not in docs or "\n" in f["old"] + f["new"]:
+            print(f"::warning::dropped a fix outside the checked docs: {f['file']}:{f['line']}")
+    result = dict(result, fixes=[f for f in result["fixes"] if f["file"] in docs and "\n" not in f["old"] + f["new"]])
     busy = busy_files(repo)
     fixes = [f for f in result["fixes"] if f["file"] not in busy]
     report = list(result["report"])
@@ -639,7 +647,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    c.add_argument("--config", default=".github/docs-keeper.json")
+    c.add_argument("--config", default=CONFIG)
     c.add_argument("--out", default="keeper.json")
     c.add_argument("--root", default=".")
     p = sub.add_parser("publish")

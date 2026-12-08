@@ -216,6 +216,7 @@ class FakeGitHub:
 def test_publish_leaves_files_alone_that_an_open_pr_changes():
     files = {"package.json": '{"version": "2.0.0"}', "README.md": "x@1.0.0\n", "GUIDE.md": "x@1.0.0\n"}
     result, root = run(files, versions=[{"source": "package.json", "patterns": [r"x@(\d+\.\d+\.\d+)"]}])
+    result["fixes"].append({"file": "setup.py", "line": 1, "col": 0, "old": "a", "new": "b", "why": "planted"})
     fake = FakeGitHub(pulls=[{"number": 5, "head": {"ref": "readme-pass"}, "state": "open"}],
                       files={5: [{"filename": "README.md"}]})
     seen = {}
@@ -235,7 +236,7 @@ def test_publish_leaves_files_alone_that_an_open_pr_changes():
                 dk.os.environ.pop(k, None)
             else:
                 dk.os.environ[k] = v
-    assert [f["file"] for f in seen["fixes"]] == ["GUIDE.md"]
+    assert [f["file"] for f in seen["fixes"]] == ["GUIDE.md"]  # README.md is busy; setup.py isn't a checked doc
     assert seen["report"][0]["text"] == "has fixes waiting; left alone while #5 changes this file"
     assert (root / "README.md").read_text(encoding="utf-8") == "x@1.0.0\n"
     shutil.rmtree(root)
