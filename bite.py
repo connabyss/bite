@@ -774,15 +774,36 @@ def missing_plugin(out: str) -> str:
     return ""
 
 
+# The names "-p no:NAME" can turn each plugin off by (its pytest11 entry point, or its module).
+PLUGIN_NAMES = {"pytest-xdist": {"xdist", "xdist.plugin"}, "pytest-cov": {"pytest_cov", "pytest_cov.plugin"},
+                "pytest-timeout": {"timeout", "pytest_timeout"}, "pytest-rerunfailures": {"rerunfailures", "pytest_rerunfailures"},
+                "pytest-benchmark": {"benchmark", "pytest_benchmark.plugin"}, "hypothesis": {"hypothesispytest", "_hypothesis_pytestplugin"},
+                "pytest-asyncio": {"asyncio", "pytest_asyncio", "pytest_asyncio.plugin"}}
+
+
+def plugin_turned_off(cmd: str, plugin: str) -> str:
+    """The NAME in a "-p no:NAME" that turns this plugin off (quoted or not), or ""."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        words = cmd.split()
+    names = PLUGIN_NAMES.get(plugin, set())
+    for i, w in enumerate(words):
+        sel = words[i + 1] if w == "-p" and i + 1 < len(words) else w[2:] if w.startswith("-pno:") else ""
+        if sel.startswith("no:") and sel[3:] in names:
+            return sel[3:]
+    return ""
+
+
 def exit_why(cmd: str, rc: int, out: str = "") -> str:
     if "pytest" in cmd and rc == 4:
         hit = missing_plugin(out)
         if hit:
             flag, plugin = hit.split(" ")
             # "-p no:xdist" turns an installed plugin off: installing it again wouldn't help.
-            off = re.search(r"-p\s*no:(\S*" + re.escape(plugin.removeprefix("pytest-")) + r"\S*)", cmd)
+            off = plugin_turned_off(cmd, plugin)
             if off:
-                return f"test_command turns {plugin} off (-p no:{off.group(1)}) but uses {flag}: drop one (exit 4)"
+                return f"test_command turns {plugin} off (-p no:{off}) but uses {flag}: drop one (exit 4)"
             # Install into the Python that runs the tests: "<that python> -m pytest" names it; a bare "pytest" doesn't.
             m = re.match(r'\s*("[^"]+"|\'[^\']+\'|\S+)\s+-m\s+pytest\b', cmd)
             line = f"{m.group(1)} -m pip install {plugin}" if m else f"python -m pip install {plugin} in the test environment"

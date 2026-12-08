@@ -56,3 +56,14 @@ def test_a_very_long_python_path_still_leaves_a_whole_install_line():
 def test_a_plugin_turned_off_with_dash_p_no_says_so_instead_of_install_it():
     why = bite.exit_why("python -m pytest -q -p no:xdist -n 2", 4, ERR)
     assert "turns pytest-xdist off (-p no:xdist)" in why and "pip install" not in why, why
+
+
+def test_a_quoted_dash_p_no_counts_too():
+    why = bite.exit_why('python -m pytest -q -p "no:xdist" -n 2', 4, ERR)
+    assert "turns pytest-xdist off (-p no:xdist)" in why and "pip install" not in why, why
+
+
+def test_only_the_whole_plugin_name_counts_as_turning_it_off():
+    why = bite.exit_why("python -m pytest -p no:coverage_report --cov=src", 4,
+                        "error: unrecognized arguments: --cov=src")
+    assert "python -m pip install pytest-cov" in why and "turns" not in why, why
