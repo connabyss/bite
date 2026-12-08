@@ -754,7 +754,33 @@ PYTEST_EXITS = {2: "pytest stopped before running your tests (a test file failed
                 5: "pytest found no tests"}
 
 
-def exit_why(cmd: str, rc: int) -> str:
+# The pytest plugin each common option comes from: "unrecognized arguments: -n" usually means pytest-xdist isn't
+# installed where the tests run (a project's .bite.ini or addopts can ask for -n auto), not that the tests are broken.
+PLUGIN_FLAGS = {"-n": "pytest-xdist", "--numprocesses": "pytest-xdist", "--dist": "pytest-xdist",
+                "--cov": "pytest-cov", "--cov-report": "pytest-cov", "--timeout": "pytest-timeout",
+                "--reruns": "pytest-rerunfailures", "--benchmark-skip": "pytest-benchmark",
+                "--hypothesis-show-statistics": "hypothesis", "--asyncio-mode": "pytest-asyncio"}
+
+
+def missing_plugin(out: str) -> str:
+    """The plugin pytest's "unrecognized arguments" line points to, or ""."""
+    m = re.search(r"error: unrecognized arguments: (.+)", out or "")
+    if not m:
+        return ""
+    for arg in m.group(1).split():
+        flag = arg.split("=")[0]
+        if flag in PLUGIN_FLAGS:
+            return f"{flag} {PLUGIN_FLAGS[flag]}"
+    return ""
+
+
+def exit_why(cmd: str, rc: int, out: str = "") -> str:
+    if "pytest" in cmd and rc == 4:
+        hit = missing_plugin(out)
+        if hit:
+            flag, plugin = hit.split(" ")
+            return (f"pytest doesn't know {flag}: it comes from {plugin}, which isn't installed for these tests. "
+                    f"Install it: python -m pip install {plugin} (exit 4)")
     return f"{PYTEST_EXITS[rc]} (exit {rc})" if "pytest" in cmd and rc in PYTEST_EXITS else f"exit {rc}"
 
 
@@ -778,7 +804,7 @@ def run_tests(cfg: Config, folder: Path) -> dict:
     else:
         count = auto_count(out)
     ok = rc in cfg.ok_codes and not fails and (count is None or count > 0)
-    why = (exit_why(cmd, rc) if rc else "") or (fails[0][:160] if fails else "") or ("no tests ran" if count == 0 else "")
+    why = (exit_why(cmd, rc, out) if rc else "") or (fails[0][:160] if fails else "") or ("no tests ran" if count == 0 else "")
     return {"ok": ok, "why": why, "fails": fails, "count": count, "out": out, "secs": secs}
 
 
