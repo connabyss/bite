@@ -70,6 +70,8 @@ jobs:
       pull-requests: write
       actions: write
       statuses: write
+    env:
+      HAS_BOTS_APP_KEY: ${{ secrets.BOTS_APP_KEY != '' }}  # the app step needs both the variable and the key
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -109,7 +111,7 @@ jobs:
       # required checks. Set up once per repo: variable BOTS_APP_CLIENT_ID and secret BOTS_APP_KEY. Without them,
       # the workflow's own token is used, as before.
       - id: app
-        if: steps.gather.outputs.gaps != '' && vars.BOTS_APP_CLIENT_ID != ''
+        if: steps.gather.outputs.gaps != '' && vars.BOTS_APP_CLIENT_ID != '' && env.HAS_BOTS_APP_KEY == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
           client-id: ${{ vars.BOTS_APP_CLIENT_ID }}
