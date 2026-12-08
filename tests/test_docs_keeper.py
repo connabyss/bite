@@ -465,6 +465,17 @@ def test_busy_files_pages_open_prs_and_only_skips_the_keepers_own():
     assert busy == {"FORK.md": 2, "docs/LATE.md": 9, "LATE.md": 9}  # a move keeps the old path busy too
 
 
+def test_main_check_reads_the_repo_config():
+    files = {"package.json": '{"version": "2.0.0"}', "README.md": "x@1.0.0\n",
+             ".github/docs-keeper.json": json.dumps({"versions": [{"source": "package.json",
+                                                                    "patterns": [r"x@(\d+\.\d+\.\d+)"]}]})}
+    root, _ = make(files, {})
+    out = root / "out.json"
+    dk.main(["check", "--root", str(root), "--out", str(out)])
+    assert [f["new"] for f in json.loads(out.read_text(encoding="utf-8"))["fixes"]] == ["2.0.0"]
+    shutil.rmtree(root)
+
+
 def test_config_files_in_this_repo_load():
     cfg = HERE.parent / ".github" / "docs-keeper.json"
     data = json.loads(cfg.read_text(encoding="utf-8"))
