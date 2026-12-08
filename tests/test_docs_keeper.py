@@ -501,6 +501,14 @@ def test_a_pr_pushed_before_the_bots_app_is_pushed_again_by_the_app():
     assert not any(c[0][0] == "git" for c in mine.calls)  # already the app's: left alone
 
 
+def test_the_apps_report_stays_its_own_after_falling_back_to_the_workflow_token():
+    mine = {"number": 3, "state": "open", "user": {"login": "connabyss-bots[bot]", "type": "Bot"},
+            "body": dk.ISSUE_MARK.format("ab") + "\nlist"}
+    fake = FakeGitHub(issues=[mine])  # no KEEPER_BOT_LOGIN: the app's key is gone, the workflow token publishes
+    with_fake(fake, lambda: dk.publish_issue("me/x", "a" * 40, "me", []))
+    assert any(d and d.get("state") == "closed" for a, d in fake.calls)  # not left open, not duplicated
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

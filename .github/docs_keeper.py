@@ -622,8 +622,9 @@ def keeper_logins() -> set[str]:
 def publish_issue(repo, sha, owner, report):
     issues = gh(f"repos/{repo}/issues?state=all&labels={LABEL}&per_page=20&sort=created&direction=desc")
     bots = keeper_logins()
-    issues = [i for i in issues if "pull_request" not in i and (i.get("user") or {}).get("login") in bots
-              and "<!-- docs-keeper-" in (i.get("body") or "")]  # only the keeper's own
+    issues = [i for i in issues if "pull_request" not in i and "<!-- docs-keeper-" in (i.get("body") or "")
+              and ((i.get("user") or {}).get("login") in bots  # only the keeper's own; any bot account counts, so a
+                   or (i.get("user") or {}).get("type") == "Bot")]  # report the app opened stays its own without the app
     open_issue = next((i for i in issues if i["state"] == "open"), None)
     tag = digest(report, ("file", "kind", "text"))
     if not report:
