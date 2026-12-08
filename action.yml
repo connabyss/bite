@@ -112,6 +112,10 @@ runs:
           # pull request number here, so the result goes to the job summary, not a comment.
           BASE=$(git merge-base "origin/$DEFAULT" HEAD) || { echo "Bite couldn't find where this branch left $DEFAULT."; exit 1; }
           COMMENT=false
+          if [ "$(git rev-list --count --no-merges "$BASE..HEAD")" -eq 0 ]; then
+            echo "Bite: no commits on this branch since $DEFAULT, so nothing to check." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
         fi
         if [ -z "$BASE" ]; then
           echo "Bite's check runs on pull requests (on: pull_request), on a branch started by name (workflow_dispatch), or on a push with badge-branch set."

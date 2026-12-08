@@ -20,7 +20,7 @@ def action_script():
     return "\n".join(ln[8:] for ln in lines[start:end])
 
 
-def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing="", lookup_fails=False, extra="", dispatch=False):
+def run_check(tmp_path, heading, report=False, wrote=False, comment=False, existing="", lookup_fails=False, extra="", dispatch=False, at_main=False):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
@@ -45,7 +45,7 @@ def run_check(tmp_path, heading, report=False, wrote=False, comment=False, exist
                              f'case "$*" in *--jq*) {answer};; esac\n')
     (fake / "gh").chmod(0o755)
     if dispatch:  # started by name on a branch: no pull request, so no base; the branch left main at `base`
-        git("update-ref", "refs/remotes/origin/main", base)
+        git("update-ref", "refs/remotes/origin/main", "HEAD" if at_main else base)
     env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", BASE="" if dispatch else base,
                EVENT="workflow_dispatch" if dispatch else "pull_request", DEFAULT="main", BADGE_BRANCH="", MAX="20", ARGS="", FAIL="true",
                COMMENT="true" if comment else "false", PR="1", GITHUB_REPOSITORY="o/r", GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
@@ -169,3 +169,9 @@ def test_started_by_name_checks_the_branch_since_main_and_posts_no_comment(tmp_p
 def test_started_by_name_still_turns_red_on_a_gap(tmp_path):
     r = run_check(tmp_path, "⚠️ Bite: no test noticed", report=True, dispatch=True)
     assert r.returncode == 1 and "isn't guarded" in r.stdout
+
+
+@pytest.mark.skipif(not BASH or os.name == "nt", reason="needs bash (the check runs on Linux)")
+def test_started_by_name_on_main_itself_has_nothing_to_check(tmp_path):
+    r = run_check(tmp_path, "❌ Bite: should not run", dispatch=True, at_main=True)
+    assert r.returncode == 0 and "nothing to check" in r.stdout, r.stdout + r.stderr
