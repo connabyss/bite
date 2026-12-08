@@ -17,12 +17,14 @@ def at(minutes_ago, status="completed"):
 
 
 class GH:
-    def __init__(self, runs):
-        self.runs, self.posts = runs, []
+    def __init__(self, runs, going=()):
+        self.runs, self.going, self.posts = runs, set(going), []
 
     def get(self, path):
         if path.endswith("/connabyss/connabyss"):
             return {"default_branch": "main"}
+        if "status=" in path:
+            return {"total_count": int(path.split("status=")[1].split("&")[0] in self.going)}
         return {"workflow_runs": self.runs}
 
     def post(self, path, data):
@@ -81,3 +83,33 @@ def test_night_clerk_lets_it_start_workflows_and_nothing_more():
     assert night_clerk.write_allowed("POST", "/repos/connabyss/connabyss/actions/workflows/room.yml/dispatches")
     assert not night_clerk.write_allowed("POST", "/repos/connabyss/connabyss/actions/runs/1/rerun")
     assert not night_clerk.write_allowed("POST", "/repos/connabyss/connabyss/actions/workflows/../x/dispatches")
+
+
+def test_a_run_still_going_past_the_newest_five_holds_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, "HERE", tmp_path)
+    gh = GH([at(40), at(50), at(60), at(70), at(80)], going={"in_progress"})  # the 90-min-old one is still going
+    go(gh)
+    assert gh.posts == []
+
+
+def test_a_broken_entry_is_skipped_and_the_rest_still_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, "HERE", tmp_path)
+    gh = GH([at(50)])
+    good = CFG["wake"][0]
+    logs, _ = go(gh, cfg={"jobs": {"wake": True}, "wake": [None, {**good, "every_minutes": "abc"}, good]})
+    assert len(gh.posts) == 1
+    assert sum("skipping" in line for line in logs) == 2
+
+
+def test_a_turned_down_wake_token_is_replaced_next_time():
+    made, tokens = [], {}
+
+    def make():
+        made.append(night_clerk.GitHub("t"))
+        return made[-1]
+
+    first = night_clerk.cached(tokens, "k", make, now=0)
+    assert night_clerk.cached(tokens, "k", make, now=60) is first  # still good: reused
+    first.rejected = True
+    assert night_clerk.cached(tokens, "k", make, now=120) is not first
+    assert night_clerk.cached(tokens, "k", make, now=4000) is not made[1]  # 50 minutes on: fresh

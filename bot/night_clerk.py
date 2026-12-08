@@ -1152,6 +1152,14 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
             forget(repo)
 
 
+def cached(tokens, key, make, now=None):
+    """A client from the cache, or a fresh one when it's 50 minutes old or GitHub turned it down (401)."""
+    now = time.time() if now is None else now
+    if key not in tokens or tokens[key][0] < now or getattr(tokens[key][1], "rejected", False):
+        tokens[key] = (now + 3000, make())
+    return tokens[key][1]
+
+
 def heartbeat(cfg, opener=None):
     """Best effort "still here" to heartbeat_url after a full pass. Never raises: a missed beat is the alarm."""
     url = cfg.get("heartbeat_url")
@@ -1215,10 +1223,7 @@ def main(argv=None):
     token_for.forget = lambda repo: tokens.pop(repo, None)
 
     def wake_token(repo):  # only Actions: write, only for the workflows wake.py starts
-        key = ("wake", repo)
-        if key not in tokens or tokens[key][0] < time.time():
-            tokens[key] = (time.time() + 3000, install_token(cfg, repo, {"actions": "write", "metadata": "read"}))
-        return tokens[key][1]
+        return cached(tokens, ("wake", repo), lambda: install_token(cfg, repo, {"actions": "write", "metadata": "read"}))
 
     next_full = 0.0
     while True:
