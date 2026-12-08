@@ -172,6 +172,12 @@ More: [the full scoreboard](https://github.com/connabyss/bite/blob/main/SCOREBOA
 and [bugs fixed or merged upstream](https://github.com/connabyss/bite/blob/main/docs/track-record.md#fixed-or-merged-upstream) in pyclibrary,
 drf-pydantic, django-tailwind-cli, west, mizani, pamqp and more.
 
+Bite also guards two real programming languages by the same maintainer. It runs as a check on every pull request to
+[Past Forever](https://github.com/connabyss/past-forever) (on [npm](https://www.npmjs.com/package/past-forever), with
+a tagged spec and its own [VS Code extension](https://marketplace.visualstudio.com/items?itemName=connabyss.past-forever))
+and [Trawl](https://github.com/connabyss/trawl) (on [PyPI](https://pypi.org/project/trawl-lang/), with two engines that
+must agree and its own [VS Code extension](https://marketplace.visualstudio.com/items?itemName=connabyss.trawl-lang)).
+
 Bite is listed on [awesome-python-testing](https://github.com/cleder/awesome-python-testing) and
 [awesome-testing](https://github.com/TheJambo/awesome-testing).
 
