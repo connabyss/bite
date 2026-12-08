@@ -1,0 +1,225 @@
+"""Tests for the Docs Keeper (.github/docs_keeper.py). Offline: no network, no token. The same file is in bite, trawl
+and past-forever. Runs under pytest, or by itself: python tests/<this file>."""
+
+import importlib.util
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("docs_keeper", HERE.parent / ".github" / "docs_keeper.py")
+dk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dk)
+
+
+def make(files: dict, cfg: dict) -> Path:
+    root = Path(tempfile.mkdtemp())
+    for name, text in files.items():
+        p = root / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return root, dk.load_config(Path("no-such-config.json")) | cfg
+
+
+def run(files, **cfg):
+    root, config = make(files, cfg)
+    return dk.check(root, config), root
+
+
+def texts(result):
+    return [f"{r['kind']} {r['file']}:{r['line']} {r['text']}" for r in result["report"]]
+
+
+def test_stale_version_pin_is_fixed():
+    files = {"pyproject.toml": '[project]\nname = "x"\nversion = "1.2.3"\n',
+             "README.md": "uses: me/x@v1.0.0\nuses: me/x@v1.2.3\n"}
+    result, root = run(files, versions=[{"source": "pyproject.toml", "patterns": [r"me/x@v(\d+\.\d+\.\d+)"]}])
+    assert [(f["line"], f["old"], f["new"]) for f in result["fixes"]] == [(1, "1.0.0", "1.2.3")]
+    assert dk.apply_fixes(root, result["fixes"]) == result["fixes"]
+    assert (root / "README.md").read_text(encoding="utf-8") == "uses: me/x@v1.2.3\nuses: me/x@v1.2.3\n"
+    shutil.rmtree(root)
+
+
+def test_version_from_package_json():
+    files = {"package.json": '{"version": "0.2.2"}', "GUIDE.md": "npx x@0.2.1 run\n"}
+    result, root = run(files, versions=[{"source": "package.json", "patterns": [r"x@(\d+\.\d+\.\d+)"]}])
+    assert result["fixes"][0]["new"] == "0.2.2"
+    shutil.rmtree(root)
+
+
+def test_renamed_example_is_fixed_and_a_missing_one_is_reported():
+    files = {"examples/graham.forever": "x\n", "examples/keep.txt": "y\n",
+             "README.md": "Run `examples/graham.txt` or `examples/keep.txt`.\n\n```\nnode cli.js examples/gone.txt\n```\n"
+                          "Your own `src/app.py` is fine.\n"}
+    result, root = run(files)
+    assert [(f["old"], f["new"]) for f in result["fixes"]] == [("examples/graham.txt", "examples/graham.forever")]
+    assert texts(result) == ["paths README.md:4 names `examples/gone.txt`, which doesn't exist"]
+    dk.apply_fixes(root, result["fixes"])
+    assert "`examples/graham.forever`" in (root / "README.md").read_text(encoding="utf-8")
+    shutil.rmtree(root)
+
+
+def test_fix_is_skipped_when_the_line_moved():
+    files = {"package.json": '{"version": "2.0.0"}', "README.md": "x@1.0.0\n"}
+    result, root = run(files, versions=[{"source": "package.json", "patterns": [r"x@(\d+\.\d+\.\d+)"]}])
+    (root / "README.md").write_text("new first line\nx@1.0.0\n", encoding="utf-8")
+    assert dk.apply_fixes(root, result["fixes"]) == []
+    shutil.rmtree(root)
+
+
+def test_unknown_flag_is_reported():
+    files = {"cli.py": 'p.add_argument("--why")\np.add_argument("--json")\n',
+             "README.md": "```\nmytool prog.txt --why --jsn  # --notaflag in a comment\n```\nAlso `mytool --json`.\n"}
+    result, root = run(files, cli=[{"commands": ["mytool"], "sources": ["*.py"]}])
+    assert texts(result) == ["flags README.md:2 `--jsn` isn't a flag `mytool` has"]
+    shutil.rmtree(root)
+
+
+def test_links_and_anchors():
+    files = {"docs/a.md": "# Install it\n## Install it\n", "README.md":
+             "[ok](docs/a.md#install-it) [ok2](docs/a.md#install-it-1) [bad](docs/a.md#nope) [gone](docs/b.md) "
+             "[self](#top-part)\n# Top part\n[own](https://github.com/me/x/blob/main/docs/missing.md)\n"
+             "```\n[not a link](inside/code.md)\n```\n"}
+    result, root = run(files, repo_url="https://github.com/me/x")
+    assert texts(result) == [
+        "links README.md:1 links to `docs/a.md#nope`, but that heading isn't there",
+        "links README.md:1 links to `docs/b.md`, which doesn't exist",
+        "links README.md:3 links to `/docs/missing.md`, which doesn't exist",
+    ]
+    shutil.rmtree(root)
+
+
+def test_outside_links_report_only_dead_ones():
+    files = {"README.md": "[a](https://ok.example/) [b](https://dead.example/x) [c](https://dead.example/x)\n"}
+    real = dk.fetch_status
+    dk.fetch_status = lambda url: "HTTP 404" if "dead" in url else None
+    try:
+        result, root = run(files, external_links=True)
+    finally:
+        dk.fetch_status = real
+    assert texts(result) == ["links README.md:1 <https://dead.example/x> is dead: HTTP 404 (and 1 more place)"]
+    shutil.rmtree(root)
+
+
+def python_prefix():
+    return "python" if shutil.which("python") else "python3"
+
+
+def test_documented_runs_are_checked():
+    py = python_prefix()
+    prog = "import sys\nprint('...918212890625')\nprint('yes  (proved)')\n"
+    files = {"prog.py": prog, "README.md":
+             f"```\n{py} prog.py   # …918212890625, yes (proved): fine\n"
+             f"{py} prog.py   # …111112890625, wrong number\n"
+             f"{py} prog.py   # no (proved): wrong phrase\n"
+             f"{py} missing.py\n```\n\n```console\n$ {py} prog.py\n...918212890625\nyes  (proved)\n\n"
+             f"$ {py} prog.py\n...918212890625\nno  (proved)\n```\n"}
+    result, root = run(files, run={"prefixes": [f"{py} "], "phrases": ["yes (proved)", "no (proved)"]})
+    assert texts(result) == [
+        f"runs README.md:3 `{py} prog.py` no longer prints 111112890625",
+        f"runs README.md:4 `{py} prog.py` no longer prints no (proved)",
+        f"runs README.md:13 `{py} prog.py` output line 2: doc says `no  (proved)`, it prints `yes  (proved)`",
+    ]
+    shutil.rmtree(root)
+
+
+def test_a_failing_run_is_reported():
+    py = python_prefix()
+    files = {"bad.py": "raise SystemExit('boom')\n", "README.md": f"```\n{py} bad.py\n```\n"}
+    result, root = run(files, run={"prefixes": [f"{py} "]})
+    assert texts(result) == [f"runs README.md:2 `{py} bad.py` exits with 1: boom"]
+    shutil.rmtree(root)
+
+
+def test_skip_list_and_fences():
+    files = {"CHANGELOG.md": "`examples/old.txt`\n", "examples/x.txt": "", "README.md":
+             "````\n```\n`examples/also-old.txt`\n````\nprose examples/prose-old.txt\n"}
+    result, root = run(files)
+    assert texts(result) == ["paths README.md:3 names `examples/also-old.txt`, which doesn't exist"]
+    shutil.rmtree(root)
+
+
+class FakeGitHub:
+    def __init__(self, pulls=(), files=None, issues=()):
+        self.pulls, self.files, self.issues, self.calls = list(pulls), files or {}, list(issues), []
+
+    def __call__(self, *args, data=None):
+        path = args[0]
+        self.calls.append((args, data))
+        if path.endswith("/files?per_page=100&page=1"):
+            return self.files.get(int(path.split("/pulls/")[1].split("/")[0]), [])
+        if "/pulls?state=open" in path or "/pulls?state=all" in path:
+            return self.pulls
+        if "/issues?state=all" in path:
+            return self.issues
+        return {"number": 99}
+
+
+def test_publish_leaves_files_alone_that_an_open_pr_changes():
+    files = {"package.json": '{"version": "2.0.0"}', "README.md": "x@1.0.0\n", "GUIDE.md": "x@1.0.0\n"}
+    result, root = run(files, versions=[{"source": "package.json", "patterns": [r"x@(\d+\.\d+\.\d+)"]}])
+    fake = FakeGitHub(pulls=[{"number": 5, "head": {"ref": "readme-pass"}, "state": "open"}],
+                      files={5: [{"filename": "README.md"}]})
+    seen = {}
+    old = dk.gh, dk.publish_pr, dk.publish_issue
+    dk.gh = fake
+    dk.publish_pr = lambda repo, sha, base, owner, fixes, root: seen.update(fixes=fixes)
+    dk.publish_issue = lambda repo, sha, owner, report: seen.update(report=report)
+    env = {"GITHUB_REPOSITORY": "me/x", "KEEPER_SHA": "a" * 40}
+    saved = {k: dk.os.environ.get(k) for k in env}
+    dk.os.environ.update(env)
+    try:
+        dk.publish(result, root)
+    finally:
+        dk.gh, dk.publish_pr, dk.publish_issue = old
+        for k, v in saved.items():
+            if v is None:
+                dk.os.environ.pop(k, None)
+            else:
+                dk.os.environ[k] = v
+    assert [f["file"] for f in seen["fixes"]] == ["GUIDE.md"]
+    assert seen["report"][0]["text"] == "has fixes waiting; left alone while #5 changes this file"
+    assert (root / "README.md").read_text(encoding="utf-8") == "x@1.0.0\n"
+    shutil.rmtree(root)
+
+
+def test_a_rejected_fix_set_is_not_offered_again():
+    fixes = [{"file": "README.md", "line": 1, "col": 2, "old": "1.0.0", "new": "2.0.0", "why": "w"}]
+    tag = dk.digest(fixes, ("file", "old", "new"))
+    fake = FakeGitHub(pulls=[{"number": 7, "state": "closed", "merged_at": None, "body": dk.PR_MARK.format(tag)}])
+    old = dk.gh
+    dk.gh = fake
+    try:
+        dk.publish_pr("me/x", "a" * 40, "main", "me", fixes, Path("."))
+    finally:
+        dk.gh = old
+    assert len(fake.calls) == 1  # only the lookup: no push, no new pull request
+
+
+def test_same_report_closed_by_a_person_is_not_reopened():
+    report = [{"kind": "paths", "file": "README.md", "line": 1, "text": "t"}]
+    tag = dk.digest(report, ("file", "kind", "text"))
+    fake = FakeGitHub(issues=[{"number": 3, "state": "closed", "body": dk.ISSUE_MARK.format(tag)}])
+    old = dk.gh
+    dk.gh = fake
+    try:
+        dk.publish_issue("me/x", "a" * 40, "me", report)
+    finally:
+        dk.gh = old
+    assert len(fake.calls) == 1
+
+
+def test_config_files_in_this_repo_load():
+    cfg = HERE.parent / ".github" / "docs-keeper.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["docs"] and isinstance(data["versions"], list)
+    for rule in data["versions"]:
+        assert dk.read_version(HERE.parent, rule["source"]), rule["source"]
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        t()
+    print(f"docs keeper: {len(tests)} tests passed")
