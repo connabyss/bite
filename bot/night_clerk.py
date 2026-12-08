@@ -1129,7 +1129,7 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
 def heartbeat(cfg, opener=None):
     """Best effort "still here" to heartbeat_url after a full pass. Never raises: a missed beat is the alarm."""
     url = cfg.get("heartbeat_url")
-    if not url or not url.lower().startswith("https://"):
+    if not isinstance(url, str) or not url.lower().startswith("https://"):
         return False  # off, or not HTTPS: the key would cross the network in plain text
     try:
         key_file = HERE / cfg.get("heartbeat_key_file", "beat_key.txt")

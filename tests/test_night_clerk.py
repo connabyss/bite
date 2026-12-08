@@ -1319,3 +1319,8 @@ def test_the_loop_sends_no_beat_on_a_dry_run_or_a_quick_look(monkeypatch, tmp_pa
                                    "heartbeat_url": "https://example.test/api/beat"}), encoding="utf-8")
         assert nc.main(["--once", "--config", str(cfg)]) == 0
     assert beats == [False]  # only the live full pass beat
+
+
+def test_a_mistyped_heartbeat_url_is_skipped_not_fatal():
+    for bad in (True, 1, ["https://example.test"], None):
+        assert nc.heartbeat({"heartbeat_url": bad}, opener=lambda *a, **k: 1 / 0) is False
