@@ -16,7 +16,10 @@ class Clerk:
         self.cfg = {"siege_hour": 4, "siege_models": list(models), "lmstudio_url": "http://lm"}
         self.state, self.logs, self.opened, self.hour = {}, [], [], hour
         self.brain = type("B", (), {"local_up": lambda self: True})()
-        self.gh = type("G", (), {"post": lambda self, path, data: None})()
+        self.listed = []
+        listed = self.listed
+        self.gh = type("G", (), {"post": lambda self, path, data: None,
+                                 "pages": lambda self, path, limit=10: listed})()
 
     def local_time(self):
         return datetime.datetime(2026, 12, 8, self.hour)
@@ -90,3 +93,37 @@ def test_names_and_loop_shape():
     assert not s.looks_like_loop("x = 1\nshow x")
     assert not s.looks_like_loop("x = 1\nforever: x = x + 1\nforever: x = x\nshow x")
     assert not s.looks_like_loop(LOOP + "\n" + "x" * 700)
+    assert not s.looks_like_loop("x = 1\nshow 7\nforever: x = x\nshow x")  # exactly three lines
+    assert not s.looks_like_loop("show x\nforever: x = x\nshow x")  # in the right order
+
+
+def test_a_model_listed_twice_attacks_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    c = Clerk(models=("pf-qwen7b", "pf-qwen7b"))
+    s.run(c, s.REPO)
+    assert len(c.opened) == 1
+
+
+def test_an_attack_github_already_has_from_today_is_not_opened_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [])
+    c = Clerk(models=("pf-qwen7b",))
+    day = c.local_time().astimezone(s.datetime.timezone.utc).strftime("%Y-%m-%d")
+    c.listed.append({"title": "Siege: pf-qwen7b attacks", "created_at": day + "T01:00:00Z"})
+    s.run(c, s.REPO)
+    assert not c.opened and "already attacked today" in c.logs[-1]
+
+
+def test_switched_off_while_the_model_thinks_sends_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+
+    def ask(url, model):
+        (tmp_path / s.OFF).write_text("")
+        return LOOP
+
+    monkeypatch.setattr(s, "ask", ask)
+    monkeypatch.setattr(s.pf_teammate, "run_pf", lambda clone, src: (True, "never settles"))
+    c = Clerk(models=("pf-qwen7b",))
+    s.run(c, s.REPO)
+    assert not c.opened

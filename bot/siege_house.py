@@ -13,6 +13,7 @@ anything but opening issues and comments.
   python siege_house.py            print tonight's attacks without opening anything (reads no GitHub)
 """
 
+import datetime
 import re
 import sys
 import urllib.request
@@ -48,11 +49,11 @@ def model_name(model):
 def looks_like_loop(src):
     """A start, one forever rule and a show, short enough for the Siege. Anything else isn't sent."""
     lines = [ln.strip() for ln in src.strip().splitlines() if ln.strip()]
-    return (0 < len(src) <= MAX_CHARS and 3 <= len(lines) <= 6
-            and sum(ln.startswith("forever:") for ln in lines) == 1 and lines[-1].startswith("show"))
+    return (0 < len(src) <= MAX_CHARS and len(lines) == 3 and not lines[0].startswith(("show", "forever:"))
+            and lines[1].startswith("forever:") and lines[2].startswith("show"))
 
 
-def ask(url, model, timeout=300):
+def ask(url, model, timeout=180):
     """One loop from one model. The PF model was trained on its own short system prompt; the others get the primer."""
     system = pf_teammate.SYSTEM if model == pf_teammate.MODEL else PRIMER
     req = urllib.request.Request(url + "/chat/completions", method="POST",
@@ -95,6 +96,15 @@ def issue(model, src):
     return {"title": f"Siege: {name} attacks", "body": body, "labels": ["siege"]}
 
 
+def already_opened(gh, repo, me, title, day):
+    """True if Night Clerk already opened this attack today: the local record can miss one (a lost reply, a pass that
+    stopped before saving), and GitHub's own list is the truth."""
+    for it in gh.pages(f"/repos/{repo}/issues?creator={me}&state=all&since={day}T00:00:00Z", limit=1):
+        if it.get("title") == title and str(it.get("created_at", "")).startswith(day):
+            return True
+    return False
+
+
 def run(clerk, repo):
     """One pass for Night Clerk: on past-forever, once a day at or after siege_hour, one attack per model."""
     if repo != REPO or (HERE / OFF).exists():
@@ -106,7 +116,7 @@ def run(clerk, repo):
     day = now.strftime("%Y-%m-%d")
     if st.get("day") != day:
         st.update(day=day, done=[])
-    todo = [m for m in clerk.cfg.get("siege_models", []) if m not in st["done"]]
+    todo = [m for m in dict.fromkeys(clerk.cfg.get("siege_models", [])) if m not in st["done"]]  # each model once
     if not todo or not clerk.brain.local_up():
         return
     clone = clerk.fresh_copy(repo)
@@ -125,8 +135,16 @@ def run(clerk, repo):
             st["done"].append(model)
             clerk.log(f"Siege house: {model} sits tonight out ({said})")
             continue
+        if (HERE / OFF).exists():  # switched off while the model was thinking: send nothing
+            return
+        data = issue(model, src)
         try:
-            clerk.write(clerk.gh.post, f"/repos/{repo}/issues", issue(model, src))
+            if already_opened(clerk.gh, repo, clerk.cfg.get("bot_login", "night-clerk-bite[bot]"), data["title"],
+                              now.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d")):
+                st["done"].append(model)
+                clerk.log(f"Siege house: {model} already attacked today")
+                continue
+            clerk.write(clerk.gh.post, f"/repos/{repo}/issues", data)
         except OSError as e:  # GitHub didn't take it: not done, so the next pass tries again
             clerk.log(f"Siege house: couldn't open {model}'s attack ({e})")
             continue
