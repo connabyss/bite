@@ -8,6 +8,7 @@ workflow_dispatch on the default branch. It only starts the workflows listed the
 Off: a file named WAKE_OFF next to this one, or jobs.wake false.
 """
 import re
+import subprocess
 import urllib.error
 from datetime import datetime
 from pathlib import Path
@@ -65,5 +66,6 @@ def run(cfg, state, now, log, token_for):
             gh.post(f"/repos/{repo}/actions/workflows/{workflow}/dispatches", {"ref": ref})
             st[key] = now
             log(f"wake: started {key}, no run in {every // 60} min")
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError,
+                subprocess.CalledProcessError) as e:  # CalledProcessError: openssl couldn't sign a fresh token
             log(f"~ wake: {key}: {e}. Trying again next pass.")

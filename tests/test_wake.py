@@ -113,3 +113,16 @@ def test_a_turned_down_wake_token_is_replaced_next_time():
     first.rejected = True
     assert night_clerk.cached(tokens, "k", make, now=120) is not first
     assert night_clerk.cached(tokens, "k", make, now=4000) is not made[1]  # 50 minutes on: fresh
+
+
+def test_a_token_that_cannot_be_signed_does_not_stop_the_pass(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(w, "HERE", tmp_path)
+
+    def broken(repo):
+        raise subprocess.CalledProcessError(1, ["openssl"])
+
+    logs = []
+    w.run(CFG, {}, NOW, logs.append, broken)
+    assert any("wake: connabyss/connabyss/room.yml" in line for line in logs)
