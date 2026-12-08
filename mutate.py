@@ -233,15 +233,18 @@ def snapshot(folder: Path, code: list) -> dict:
     """The changed files' bytes in the copy, as the first check tests them (None for a deleted file). Taken before
     the change comes out, so an edit saved meanwhile can't swap in code the tests never ran against. A path the
     tests turned into a link (or that sits under one) is left out: it's never read, broken or written back."""
-    out = {}
-    for rel in code:
-        p, cur, linked = folder / rel, folder, False
-        for part in Path(rel).parts:
-            cur = cur / part
-            linked = linked or cur.is_symlink()
-        if not linked:
-            out[rel] = p.read_bytes() if p.is_file() else None
-    return out
+    return {rel: ((folder / rel).read_bytes() if (folder / rel).is_file() else None)
+            for rel in code if not linked(folder, rel)}
+
+
+def linked(folder: Path, rel: str) -> bool:
+    """True when the path, or any folder above it inside folder, is a link."""
+    cur = folder
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
 
 
 def within(fcfg, left: float):
@@ -267,10 +270,13 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
     start = time.monotonic()
     if sources is None:
         sources = {rel: (root / rel).read_bytes() if (root / rel).is_file() else None for rel in code}
-    code = [rel for rel in code if rel in sources]  # a linked path (see snapshot) is left out
+    if any(rel not in sources or linked(folder, rel) for rel in code):
+        # a changed path is (or sits under) a link: the copy can't be put back the way the tests saw it, so a
+        # failing break would say nothing. No breaks this time.
+        return {"tried": 0, "caught": 0, "survived": [], "left": 0, "broken": 0, "total": 0, "skipped": True}
     for rel, data in sources.items():  # the change back in, exactly as the first check tested it
         if data is None:
-            (folder / rel).unlink(missing_ok=True)
+            (folder / rel).unlink(missing_ok=True)  # safe: linked() just checked every folder above it
         else:
             bite.safe_write(folder, folder / rel, data)
     found = breaks(root, base, code, sources)

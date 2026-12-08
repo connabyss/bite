@@ -415,9 +415,37 @@ def test_a_path_the_tests_turned_into_a_link_is_never_read_or_broken(tmp_path):
     folder.mkdir()
     secret = tmp_path / "outside.txt"
     secret.write_text("host secret\n", encoding="utf-8")
-    (folder / "plain.py").write_text("x = 1\n", encoding="utf-8")
+    (folder / "plain.py").write_bytes(b"x = 1\n")
     try:
         os.symlink(secret, folder / "new.py")
     except (OSError, NotImplementedError):
         pytest.skip("this system can't make links")
     assert mutate.snapshot(folder, ["plain.py", "new.py"]) == {"plain.py": b"x = 1\n"}
+
+
+def test_a_plain_rust_string_over_several_lines_stays_masked():
+    text = 'let s = "start\nstatus > 0\n"; let y = x > 1;\n'.replace("\\n", "\n")
+    got = {(n, was) for n, _, was, _ in mutate.other_breaks(text, {1, 2, 3}, ".rs")}
+    assert got == {(3, " > "), (3, "1")}
+
+
+def test_no_breaks_when_a_changed_path_became_a_link(tmp_path):
+    import os
+    import pytest
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "start")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    try:
+        os.symlink(tmp_path / "elsewhere.py", folder / "new.py")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system can't make links")
+
+    class Cfg:
+        test_cmd, box_test_cmd, contain, test_timeout = "pytest", "", "", 60
+    m = mutate.run(root, "HEAD", ["a.py", "new.py"], folder, Cfg(), "", sources={"a.py": b"x = 2 > 1\n"})
+    assert m["skipped"] and m["tried"] == 0 and m["caught"] == 0
