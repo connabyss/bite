@@ -136,3 +136,49 @@ def test_hidden_pictures_dont_push_real_ones_off_the_page_text():
               for n in range(25)]
     diagram = {"src": "diagram.png", "alt": "how it works", "opacity": 1, "drawn": True, "broken": False, "rect": [0, 0, 600, 400]}
     assert gate.page_pictures(hidden + [diagram]) == [{"src": "diagram.png", "alt": "how it works"}]
+
+
+class _FakeShot:
+    width, height = 10, 10
+
+    def save(self, *a, **k):
+        pass
+
+    def crop(self, *a):
+        return self
+
+    def convert(self, *a):
+        return self
+
+
+def test_the_saved_page_text_lists_only_pictures_that_get_checked(tmp_path, monkeypatch):
+    """cmd_run writes the page text explain-back reads; run it with a stand-in browser (no Chromium needed)."""
+    import types
+    fake = types.ModuleType("playwright.sync_api")
+
+    class _Ctx:
+        def __enter__(self):
+            ns = types.SimpleNamespace()
+            ns.chromium = types.SimpleNamespace(launch=lambda **k: types.SimpleNamespace(
+                new_context=lambda **k: types.SimpleNamespace(new_page=lambda: None), close=lambda: None))
+            return ns
+
+        def __exit__(self, *a):
+            return False
+
+    fake.sync_playwright = _Ctx
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake)
+    hidden = [{"src": f"icon{n}.png", "alt": "", "opacity": 1, "drawn": False, "broken": False, "rect": [0, 0, 300, 100]}
+              for n in range(25)]
+    diagram = {"src": "diagram.png", "alt": "how it works", "opacity": 1, "drawn": True, "broken": False, "rect": [0, 0, 600, 400]}
+    data = {"title": "t", "headings": [], "first_screen_text": "", "all_text": "", "images": hidden + [diagram]}
+    monkeypatch.setattr(gate, "look", lambda *a, **k: ([], data, _FakeShot()))
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "index.html").write_text("<p>hi</p>", encoding="utf-8")
+    (tmp_path / "cfg.json").write_text(json.dumps({"pages": [{"name": "home", "html": "index.html"}]}), encoding="utf-8")
+    gate.cmd_run(argparse.Namespace(root=str(tmp_path / "site"), out=str(tmp_path / "out"), config=str(tmp_path / "cfg.json"),
+                                    repo="o/r", sha="HEAD"))
+    home = json.loads((tmp_path / "out" / "findings.json").read_text(encoding="utf-8"))["pages"]["home"]
+    assert not home.get("error"), home
+    assert home["text"]["phone"]["images"] == [{"src": "diagram.png", "alt": "how it works"}]
