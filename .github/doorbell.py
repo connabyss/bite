@@ -79,6 +79,8 @@ def decide(item, events, owner, now, window_hours=WINDOW_HOURS):
         user, when = who_and_when(e, author)
         if not when or not user:
             continue
+        if kind == "committed" and parse(when) > now:
+            continue  # a git date is whatever the committer typed: one from the future would ring forever
         if user.get("login") == owner:
             # the bell's own label going on or off isn't the maintainer acting, unless they took it off themselves
             if not (kind == "labeled" and (e.get("label") or {}).get("name") == LABEL):
@@ -108,17 +110,23 @@ def check(repo, owner, now, dry):
         what = decide(item, list(pages(f"repos/{repo}/issues/{n}/timeline")), owner, now)
         if what is None:
             continue
-        done.append((n, what, item))
-        if dry:
-            continue
-        if what == "ring":
-            gh(f"repos/{repo}/issues/{n}/labels", data={"labels": [LABEL]})
-        else:
+        if not dry:
             try:
-                gh("-X", "DELETE", f"repos/{repo}/issues/{n}/labels/{LABEL}")
-            except subprocess.CalledProcessError:
-                pass  # someone took it off already
+                if what == "ring":
+                    gh(f"repos/{repo}/issues/{n}/labels", data={"labels": [LABEL]})
+                else:
+                    gh("-X", "DELETE", f"repos/{repo}/issues/{n}/labels/{LABEL}")
+            except subprocess.CalledProcessError as err:
+                if not (what == "clear" and "404" in (err.stderr or "")):  # 404: someone took it off already
+                    print(f"#{n}: couldn't {what}: {(err.stderr or '').strip()}", file=sys.stderr)
+                    what = "failed to " + what
+        done.append((n, what, item))
     return done
+
+
+def plain(text):
+    """A contributor's title, shown as text in the job summary: no links, images or formatting of theirs."""
+    return "".join("\\" + c if c in "\\`*_[]()<>!|#~" else c for c in text)
 
 
 def ensure_label(repo):
@@ -140,7 +148,8 @@ def main():
     if not dry:
         ensure_label(repo)
     done = check(repo, owner, now, dry)
-    lines = [f"- {'🔔 rang' if what == 'ring' else 'cleared'} [#{n}]({item['html_url']}): {item['title']}"
+    said = {"ring": "🔔 rang", "clear": "cleared"}
+    lines = [f"- {said.get(what, '⚠️ ' + what)} [#{n}]({item['html_url']}): {plain(item['title'])}"
              for n, what, item in done]
     report = "\n".join(lines) or "Nothing new."
     print(report + (" (dry run)" if dry else ""))
@@ -148,7 +157,7 @@ def main():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(f"## Doorbell\n\n{report}\n\nWaiting on @{owner}: "
                     f"https://github.com/{repo}/issues?q=is%3Aopen+label%3A{LABEL}\n")
-    return 0
+    return 1 if any(what.startswith("failed") for _, what, _ in done) else 0
 
 
 if __name__ == "__main__":

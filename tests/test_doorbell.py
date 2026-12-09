@@ -78,8 +78,45 @@ def test_the_bell_going_on_is_not_me_acting_but_me_taking_it_off_is():
     assert what(item(labeled=True), [other]) == "clear"
 
 
+def test_a_commit_dated_in_the_future_does_not_outlast_my_reply():
+    future = {"event": "committed", "committer": {"date": ts(9, day=30)}}
+    assert what(item(labeled=True), [future, said(ME, 2)]) == "clear"
+
+
+def test_a_failed_label_change_is_reported_not_counted_as_done(monkeypatch):
+    import subprocess
+    fresh = dict(item(), number=7)
+    gone = dict(item(labeled=True), number=8)
+    stuck = dict(item(labeled=True), number=9)
+    reply = [said(ME, 2)]
+    timelines = {7: [], 8: reply, 9: reply}
+
+    def pages(path):
+        if "/timeline" in path:
+            return iter(timelines[int(path.split("/issues/")[1].split("/")[0])])
+        return iter([fresh, gone, stuck])
+
+    def gh(*args, data=None):
+        path = args[-1]
+        if path.endswith("/7/labels"):
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 403: Resource not accessible")
+        if "/8/labels/" in path:
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 404: Label does not exist")
+        if "/9/labels/" in path:
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502: Bad gateway")
+
+    monkeypatch.setattr(db, "pages", pages)
+    monkeypatch.setattr(db, "gh", gh)
+    done = {n: w for n, w, _ in db.check("o/r", ME, NOW, dry=False)}
+    assert done == {7: "failed to ring", 8: "clear", 9: "failed to clear"}
+
+
+def test_a_title_cannot_add_its_own_links_to_the_summary():
+    assert db.plain("[click](https://evil) <b>hi</b>") == "\\[click\\]\\(https://evil\\) \\<b\\>hi\\</b\\>"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
+        if name.startswith("test_") and "monkeypatch" not in fn.__code__.co_varnames:
             fn()
     print("ok")
