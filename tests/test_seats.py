@@ -71,6 +71,13 @@ def test_the_real_readme_has_a_quick_start():
     assert seats.blocks(readme, seats.CONFIG["smoke"]["starts"]), "the quick start has no commands to run"
 
 
+def test_smoke_runs_bash_by_its_full_path():
+    import os
+    import shutil
+    if shutil.which("bash"):
+        assert os.path.isabs(seats.shell()), "a bare 'bash' on Windows starts WSL instead of Git's bash"
+
+
 ISSUES = [
     {"number": 1, "title": "Typo in docs/GUIDE.md", "body": "", "assignees": []},
     {"number": 2, "title": "Speed up the parser", "body": "see `src/parse.py`", "assignees": []},

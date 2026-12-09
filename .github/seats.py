@@ -145,6 +145,11 @@ def commands(body):
     return {"run": run, "expect": expect}
 
 
+def shell():
+    """bash by its full path: on Windows a bare "bash" finds System32's WSL launcher before Git's bash."""
+    return shutil.which("bash") or "bash"
+
+
 def smoke(argv):
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     plan = blocks(readme, CONFIG["smoke"]["starts"])
@@ -171,8 +176,7 @@ def smoke(argv):
     expects += CONFIG["smoke"].get("expect", [])  # what a working quick start always prints
     print("\n".join(script))
     print("----- running in a clean folder -----", flush=True)
-    # the full path: on Windows a bare "bash" finds System32's WSL launcher before Git's bash
-    r = subprocess.run([shutil.which("bash") or "bash", "-c", "\n".join(script)], capture_output=True, text=True, encoding="utf-8",
+    r = subprocess.run([shell(), "-c", "\n".join(script)], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=CONFIG["smoke"].get("timeout", 900))
     log = (r.stdout + r.stderr)[-6000:]
     print(log)
