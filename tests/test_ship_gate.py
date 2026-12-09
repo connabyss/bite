@@ -129,3 +129,10 @@ def test_a_picture_that_didnt_load_is_checked_whatever_its_size():
     assert not gate.picture_counts({**pic, "opacity": 0.01}), "a faded-out picture is skipped"
     assert not gate.picture_counts({**pic, "broken": False}), "a tiny picture that loaded is too small to hold text"
     assert gate.picture_counts({**pic, "broken": False, "rect": [0, 0, 300, 100]})
+
+
+def test_hidden_pictures_dont_push_real_ones_off_the_page_text():
+    hidden = [{"src": f"icon{n}.png", "alt": "", "opacity": 1, "drawn": False, "broken": False, "rect": [0, 0, 300, 100]}
+              for n in range(25)]
+    diagram = {"src": "diagram.png", "alt": "how it works", "opacity": 1, "drawn": True, "broken": False, "rect": [0, 0, 600, 400]}
+    assert gate.page_pictures(hidden + [diagram]) == [{"src": "diagram.png", "alt": "how it works"}]

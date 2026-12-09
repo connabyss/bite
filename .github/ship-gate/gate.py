@@ -398,6 +398,12 @@ def picture_counts(im):
     return bool(im.get("broken")) or im["rect"][2] >= 80 and im["rect"][3] >= 24
 
 
+def page_pictures(images, limit=20):
+    """The pictures a reader of the page text is told about: only ones that get checked, so 20 hidden icons can't
+    push the real diagram off the list."""
+    return [{"src": i["src"], "alt": i["alt"]} for i in images if picture_counts(i)][:limit]
+
+
 def look(page, url, vp, cfg):
     """Open one page at one size; return findings, the page's text and two screenshots."""
     w, h = VIEWPORTS[vp]
@@ -568,7 +574,7 @@ def cmd_run(args):
                             fnd["ignored"] = why
                     entry["findings"] += found
                     entry["text"][vp] = {k: data[k] for k in ("title", "headings", "first_screen_text", "all_text")}
-                    entry["text"][vp]["images"] = [{"src": i["src"], "alt": i["alt"]} for i in data["images"]][:20]
+                    entry["text"][vp]["images"] = page_pictures(data["images"])
                     img.save(out / "shots" / f"{name}-{vp}-full.png", compress_level=1)
                     first = img.crop((0, 0, img.width, min(img.height, VIEWPORTS[vp][1] * SCALE)))
                     first.convert("RGB").save(out / "shots" / f"{name}-{vp}.jpg", quality=80)
