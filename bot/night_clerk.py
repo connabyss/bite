@@ -263,6 +263,9 @@ def app_jwt(app_id, key_path, now=None):
     return f"{head}.{body}.{b64(sig)}"
 
 
+EXPLAIN_BACK_PERMISSIONS = {"pull_requests": "write", "metadata": "read"}
+
+
 def install_token(cfg, repo, permissions=None):
     """A one-hour token for one repo, asked for with the smallest permissions the jobs need."""
     app = GitHub(app_jwt(cfg["app_id"], HERE / cfg["key_file"]), scheme="Bearer")
@@ -1164,7 +1167,9 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
         return
     for repo in [r for r in cfg.get("explain_back_repos", []) if r not in cfg["repos"]]:  # this job only
         try:
-            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).explain_back_all(repo)
+            # this job only lists pull requests and posts or edits one comment on them: it asks for no more than that
+            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo, EXPLAIN_BACK_PERMISSIONS), brain, state, now,
+                  log).explain_back_all(repo)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             log(f"~ explain-back skipped {repo} this pass: {e}")
             forget(repo)
@@ -1233,12 +1238,14 @@ def main(argv=None):
     started = time.time()
     tokens = {}
 
-    def token_for(cfg, repo):  # app tokens last an hour: reuse one for 50 minutes instead of asking every minute
-        if repo not in tokens or tokens[repo][0] < time.time():
-            tokens[repo] = (time.time() + 3000, install_token(cfg, repo))
-        return tokens[repo][1]
+    def token_for(cfg, repo, permissions=None):  # app tokens last an hour: reuse one for 50 minutes, not one a minute
+        key = repo if permissions is None else (repo, tuple(sorted(permissions.items())))
+        if key not in tokens or tokens[key][0] < time.time():
+            tokens[key] = (time.time() + 3000, install_token(cfg, repo, permissions) if permissions
+                           else install_token(cfg, repo))
+        return tokens[key][1]
 
-    token_for.forget = lambda repo: tokens.pop(repo, None)
+    token_for.forget = lambda repo: [tokens.pop(k) for k in list(tokens) if k == repo or k[:1] == (repo,)]
 
     def wake_token(repo):  # only Actions: write, only for the workflows wake.py starts
         return cached(tokens, ("wake", repo), lambda: install_token(cfg, repo, {"actions": "write", "metadata": "read"}))

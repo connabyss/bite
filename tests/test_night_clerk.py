@@ -1325,3 +1325,14 @@ def test_the_loop_sends_no_beat_on_a_dry_run_or_a_quick_look(monkeypatch, tmp_pa
 def test_a_mistyped_heartbeat_url_is_skipped_not_fatal():
     for bad in (True, 1, ["https://example.test"], None):
         assert nc.heartbeat({"heartbeat_url": bad}, opener=lambda *a, **k: 1 / 0) is False
+
+
+def test_explain_back_only_repos_get_a_token_that_can_only_comment_on_pull_requests(monkeypatch):
+    asked = []
+    def token_for(cfg, repo, permissions=None):
+        asked.append((repo, permissions))
+        return FakeGitHub()
+    monkeypatch.setattr(nc.Clerk, "explain_back_all", lambda self, repo: None)
+    cfg = {**nc.DEFAULTS, "jobs": {"explain_back": True}, "repos": [], "explain_back_repos": ["connabyss/site"]}
+    nc.run_repos(cfg, FakeBrain(), state(), NOW, lambda m: None, token_for=token_for)
+    assert asked == [("connabyss/site", {"pull_requests": "write", "metadata": "read"})]
