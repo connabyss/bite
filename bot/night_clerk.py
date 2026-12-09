@@ -1293,7 +1293,7 @@ def main(argv=None):
         run_repos(cfg, brain, state, now, log, token_for=token_for, quick=quick)
         if not quick:
             wake.run(cfg, state, now, log, wake_token)
-            night_shift.run(cfg, state, now, log, shift_token)
+            night_shift.run(cfg, state, now, log, shift_token, issue_token_for=lambda r: token_for(cfg, r))
         if not cfg["dry_run"]:
             save_state(state_path, state)  # a dry run remembers nothing, so going live posts everything it showed
         if not quick and not cfg["dry_run"]:
