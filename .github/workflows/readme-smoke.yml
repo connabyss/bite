@@ -67,4 +67,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SEATS_OFF: ${{ vars.SEATS_OFF }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 .github/seats.py smoke-issue results
+        run: python3 .github/seats.py smoke-issue results ubuntu-latest macos-latest windows-latest

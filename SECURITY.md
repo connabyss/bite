@@ -45,7 +45,7 @@ Releases after 1.0.13 also carry GitHub's own build provenance (`actions/attest`
 name the workflow. With the [GitHub CLI](https://cli.github.com/):
 
 ```
-gh attestation verify bite_check-<version>-py3-none-any.whl --repo connabyss/bite
+gh attestation verify bite_check-<version>-py3-none-any.whl --repo connabyss/bite --signer-workflow connabyss/bite/.github/workflows/publish.yml
 ```
 
 A pass proves the file was built by `.github/workflows/publish.yml` in connabyss/bite, from the commit the

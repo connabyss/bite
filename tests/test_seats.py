@@ -128,6 +128,52 @@ def test_holding_reply_says_what_happens_next():
     assert "CI" in text and "no AI" in text
 
 
+def test_the_echoed_command_cannot_satisfy_its_own_expectation():
+    assert seats.shown("thing run demo.txt     # …918212890625, the answer") == "thing run demo.txt"
+    assert seats.shown("echo hi") == "echo hi"
+
+
+def test_a_timeout_is_a_failed_result_not_a_crash():
+    import shutil
+    if not shutil.which("bash"):
+        return
+    code, out, _ = seats.run_script("echo started; sleep 5", 1)
+    assert str(code).startswith("timeout") and code != 0
+
+
+def test_a_system_with_no_result_counts_as_broken():
+    import contextlib
+    import io
+    import json
+    import os
+    import tempfile
+    calls = []
+    saved = seats.pages, seats.gh, os.environ.get("GITHUB_REPOSITORY")
+    seats.pages, seats.gh = (lambda *a, **k: []), (lambda *a, **k: calls.append(a))
+    os.environ["GITHUB_REPOSITORY"] = "connabyss/x"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "ubuntu-latest").mkdir()
+            (Path(d) / "ubuntu-latest" / "smoke.json").write_text(json.dumps({"ok": True, "why": "", "log": ""}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                seats.smoke_issue([d, "ubuntu-latest", "windows-latest", "--dry-run"])
+    finally:
+        seats.pages, seats.gh = saved[0], saved[1]
+        if saved[2] is None:
+            os.environ.pop("GITHUB_REPOSITORY")
+        else:
+            os.environ["GITHUB_REPOSITORY"] = saved[2]
+    assert "every OS passed" not in out.getvalue() and "windows-latest" in out.getvalue()
+    assert calls == [], "a dry run must not create labels or issues"
+
+
+def test_median_of_an_even_count_averages_the_middle_two():
+    assert seats.median([1, 3]) == 2
+    assert seats.median([1, 2, 9]) == 2
+    assert seats.median([]) is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -150,7 +150,27 @@ def shell():
     return shutil.which("bash") or "bash"
 
 
+def shown(command):
+    """The command as the log shows it: without its "# …digits" comment, so the echo can't satisfy the check."""
+    m = EXPECT.search(command)
+    return command[:m.start()].rstrip() if m else command
+
+
+def run_script(script, timeout):
+    """(exit code, stdout, stderr). A run that hits the timeout comes back as a failure, never an exception,
+    so the result file still gets written."""
+    try:
+        r = subprocess.run([shell(), "-c", script], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        text = lambda b: (b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or ""))
+        return f"timeout after {timeout} s", text(e.stdout), text(e.stderr)
+
+
 def smoke(argv):
+    if hasattr(sys.stdout, "reconfigure"):  # Windows' console code page can't print every character a log holds
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     plan = blocks(readme, CONFIG["smoke"]["starts"])
     plan += CONFIG["smoke"].get("extra", [])  # README lines that live outside a code block (in a table, say)
@@ -171,32 +191,42 @@ def smoke(argv):
             (box / b["save"]).write_text(b["text"], encoding="utf-8", newline="\n")
             continue
         for c in b["run"]:
-            script += [f"echo {json.dumps('$ ' + c, ensure_ascii=False)}", c]
+            script += [f"echo {json.dumps('$ ' + shown(c), ensure_ascii=False)}", c]
         expects += b["expect"]
     expects += CONFIG["smoke"].get("expect", [])  # what a working quick start always prints
     print("\n".join(script))
     print("----- running in a clean folder -----", flush=True)
-    r = subprocess.run([shell(), "-c", "\n".join(script)], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=CONFIG["smoke"].get("timeout", 900))
-    log = (r.stdout + r.stderr)[-6000:]
+    code, out, err = run_script("\n".join(script), CONFIG["smoke"].get("timeout", 900))
+    log = (out + err)[-6000:]
     print(log)
-    missing = [e for e in expects if e not in r.stdout]
-    ok = r.returncode == 0 and not missing
-    why = "" if ok else (f"exit code {r.returncode}" if r.returncode else "the output is missing: " + ", ".join(missing))
+    missing = [e for e in expects if e not in out]
+    ok = code == 0 and not missing
+    why = "" if ok else (f"exit code {code}" if code else "the output is missing: " + ", ".join(missing))
     Path(os.environ.get("SMOKE_OUT", box / "smoke.json")).write_text(
         json.dumps({"ok": ok, "why": why, "log": log}), encoding="utf-8")
     print("README quick start works" if ok else f"README quick start BROKE: {why}")
     return 0 if ok else 1
 
 
+def median(xs):
+    if not xs:
+        return None
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else round((xs[mid - 1] + xs[mid]) / 2, 1)
+
+
 def smoke_issue(argv):
     """Files ONE starter issue for a broken quick start (called by the workflow after the OS jobs, on main only).
-    Reads the per-OS results from the folder in argv[0]."""
+    Reads the per-OS results from the folder in argv[0]; the other plain arguments name every system that should
+    have sent one. A system with no result counts as broken."""
     repo = os.environ["GITHUB_REPOSITORY"]
     run = os.environ.get("RUN_URL", "")
     results = {}
     for f in sorted(Path(argv[0]).glob("*/smoke.json")):
         results[f.parent.name] = json.loads(f.read_text(encoding="utf-8"))
+    for name in [a for a in argv[1:] if not a.startswith("--")]:
+        results.setdefault(name, {"ok": False, "why": "this system sent no result (the job died before writing one)",
+                                  "log": ""})
     broken = {k: v for k, v in results.items() if not v["ok"]}
     if not broken:
         print("every OS passed")
@@ -219,6 +249,9 @@ def smoke_issue(argv):
             "exactly which lines the robot runs. Comment here to claim it."
             + FOOTER.format(what="the README smoke robot runs the quick start every day on 3 systems",
                             link=SCRIPT_LINK.format(repo=repo)))
+    if "--dry-run" in argv:
+        print(body)
+        return 0
     for name, color, desc in (("readme-smoke", "0c2c1f", "The README's quick start broke"),
                               (STARTER, "7057ff", "Good for newcomers")):
         try:
@@ -226,9 +259,6 @@ def smoke_issue(argv):
                "-f", f"description={desc}")
         except subprocess.CalledProcessError:
             pass  # it exists
-    if "--dry-run" in argv:
-        print(body)
-        return 0
     issue = gh(f"repos/{repo}/issues", data={"title": f"README quick start breaks on {names}", "body": body,
                                              "labels": ["readme-smoke", STARTER]})
     print("filed", issue["html_url"])
@@ -373,7 +403,7 @@ def clock(argv):
                    "-f", f"body={holding_text(kind, repo)}")
     answered = sorted(r["hours"] for r in rows if r["answered"])
     out = {"repo": repo, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "window_days": 30,
-           "median_hours": answered[len(answered) // 2] if answered else None,
+           "median_hours": median(answered),
            "waiting": [r for r in rows if not r["answered"]], "items": rows}
     print(json.dumps(out, indent=1))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

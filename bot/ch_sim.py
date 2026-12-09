@@ -81,7 +81,7 @@ def grade(rows, guess):
     """Blind accuracy on the held-out cases: guess(learn, item) -> "yes"/"no". Pure apart from guess."""
     learn, test = split(rows)
     if not test:
-        return {"accuracy": None, "right": 0, "cases": 0}
+        return {"accuracy": None, "right": 0, "cases": 0, "learned_from": len(learn)}
     right = 0
     for r in test:
         try:
@@ -110,8 +110,10 @@ def vote(cfg, item):
     """For other jobs: (verdict or None, line to show). None while it hasn't earned a vote, or LM Studio is off."""
     s = current_score()
     line = score_line(s)
-    if not s or (s.get("accuracy") or 0) < BAR:
+    if not s or (s.get("accuracy") or 0) < BAR or (HERE / "TASTE_OFF").exists():
         return None, line
+    if s.get("model") != cfg.get("lmstudio_model"):
+        return None, line + f", but that grade was for {s.get('model')}, not the model loaded now, so no vote"
     learn, _ = split(load())
     try:
         a = ask(cfg, learn, item)
@@ -138,12 +140,12 @@ def run(clerk, repo):
     if n < 6 or (st.get("month") == m and st.get("verdicts") == n) or not clerk.brain.local_up():
         return
     s = evaluate(clerk.cfg)
-    st.update(month=m, verdicts=n)
     clerk.write(clerk.gh.post, f"/repos/{repo}/issues/{clerk.ledger(repo)}/comments", {"body": (
         f"**Taste check, {m}.** {score_line(s)} ({s['right']} of {s['cases']}). It learned from "
         f"{s['learned_from']} other past calls. Under 80% it only filters obvious rejects and never votes.\n\n"
         "<sub>Night Clerk's CH simulator: a local model on the maintainer's PC, graded blind on held-out past "
         "decisions. No paid AI.</sub>")})
+    st.update(month=m, verdicts=n)  # only after the post went through, so a failed post is tried again
 
 
 def main(argv):

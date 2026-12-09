@@ -55,35 +55,48 @@ def post_body(month, seat, vote_line):
             "<sub>Night Clerk's hiring job: picked by rank from room/seats.json, no model in the pick.</sub>")
 
 
+def comment_body(month):
+    return (f"<!-- night-clerk:hiring:{month} -->\n**This is {month}'s hire.** Night Clerk picked this seat as the "
+            "next robot the company needs (best-ranked empty seat on the org chart). Want it? Comment to claim it, "
+            "then open a pull request. When it merges, the seat lights up with your name.\n\n<sub>Night Clerk's "
+            "hiring job, from the maintainer's PC. No model picked this: the ranks did.</sub>")
+
+
 def run(clerk, repo):
-    """One pass, on the home repo only: the first pass on or after the 1st of each month, at or after 10 AM."""
-    if repo != clerk.cfg.get("home_repo", "connabyss/bite") or (HERE / OFF).exists():
+    """One pass. The pick and the ledger post happen on the home repo, the first pass on or after the 1st of each
+    month at or after 10 AM; the comment on the seat's issue happens on the pass for that issue's repo (each repo's
+    client holds a token for that repo only). Each step is marked done only after its post succeeds, so a failed
+    post is retried on the next pass without repeating the other one."""
+    if (HERE / OFF).exists():
         return
+    home = clerk.cfg.get("home_repo", "connabyss/bite")
     local = clerk.local_time()
     month = local.strftime("%Y-%m")
     st = clerk.state.setdefault("hire", {})
-    if st.get("month") == month or local.hour < 10:
-        return
-    try:
-        seat = pick(fetch())
-    except (OSError, ValueError) as e:
-        clerk.log(f"~ hiring: couldn't read the org chart: {e}")
-        return
-    st["month"] = month
+    if repo == home and st.get("month") != month and local.hour >= 10:
+        try:
+            seat = pick(fetch())
+        except (OSError, ValueError) as e:
+            clerk.log(f"~ hiring: couldn't read the org chart: {e}")
+            return
+        if not seat:
+            st.update(month=month, seat=None)
+            clerk.log("hiring: no empty $0 seat with a job post left")
+            return
+        st.update(month=month, seat=seat, issue=seat["issue"], ledger_done=False, comment_done=False)
+    seat = st.get("seat") if st.get("month") == month else None
     if not seat:
-        clerk.log("hiring: no empty $0 seat with a job post left")
         return
+    if repo == home and not st.get("ledger_done"):
+        _, line = ch_sim.vote(clerk.cfg, f"Build this robot next: {seat['name']}: {seat.get('what', '')} "
+                                         f"Exceptional move: {seat.get('move', '')}")
+        clerk.write(clerk.gh.post, f"/repos/{repo}/issues/{clerk.ledger(repo)}/comments",
+                    {"body": post_body(month, seat, line)})
+        st["ledger_done"] = True
     target, number = ISSUE.match(seat["issue"]).groups()
-    clerk.write(clerk.gh.post, f"/repos/{target}/issues/{number}/comments", {"body": (
-        f"<!-- night-clerk:hiring:{month} -->\n**This is {month}'s hire.** Night Clerk picked this seat as the next "
-        "robot the company needs (best-ranked empty seat on the org chart). Want it? Comment to claim it, then "
-        "open a pull request. When it merges, the seat lights up with your name.\n\n<sub>Night Clerk's hiring "
-        "job, from the maintainer's PC. No model picked this: the ranks did.</sub>")})
-    _, line = ch_sim.vote(clerk.cfg, f"Build this robot next: {seat['name']}: {seat.get('what', '')} "
-                                     f"Exceptional move: {seat.get('move', '')}")
-    clerk.write(clerk.gh.post, f"/repos/{repo}/issues/{clerk.ledger(repo)}/comments",
-                {"body": post_body(month, seat, line)})
-    st["issue"] = seat["issue"]
+    if repo == target and not st.get("comment_done"):
+        clerk.write(clerk.gh.post, f"/repos/{target}/issues/{number}/comments", {"body": comment_body(month)})
+        st["comment_done"] = True
 
 
 def main(argv):

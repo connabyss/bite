@@ -89,11 +89,27 @@ def attempt(clone, url, model, entry):
     return program, False, out
 
 
+def match_words(entry):
+    """How many terms were checked, said honestly: the scout asks for at most 40."""
+    listed, checked = len(terms(entry)), len(terms(entry)[:40])
+    return f"all {listed} terms" if checked == listed else f"the first {checked} of the {listed} terms"
+
+
+def post(clerk, repo, st):
+    """Posts the pending match. It stays pending until the post goes through, so a failed post is tried again."""
+    p = st["pending"]
+    clerk.write(clerk.gh.post, f"/repos/{repo}/issues", {
+        "title": f"Trawl reproduces {p['a']}, new on the OEIS this week", "labels": [LABEL],
+        "body": issue_body(p["entry"], p["program"], p["out"], p["who"])})
+    st["posted"] = p["a"]
+    del st["pending"]
+
+
 def issue_body(entry, program, out, who):
     a = a_number(entry)
     return (MARK.format(a=a) + f"\n[{a}](https://oeis.org/{a}) was added to the OEIS this week: "
             f"*{entry.get('name', '')}*\n\nThe research scout had {who} write a Trawl program for it, then ran it. "
-            f"Its output matches all {len(terms(entry)[:40])} terms the OEIS lists, in order.\n\n"
+            f"Its output matches {match_words(entry)} the OEIS lists, in order.\n\n"
             f"```\n{program.strip()}\n```\n\nWhat `python -m trawl run` printed:\n\n```\n{out.strip()[:3000]}\n```\n\n"
             "Want it in `examples/`? Check that the program follows the definition (not just the numbers), tidy it, "
             "and open a pull request. Nothing was posted to the OEIS: any note there is a person's call."
@@ -109,6 +125,9 @@ def run(clerk, repo):
     local = clerk.local_time()
     week = "%d-W%02d" % tuple(local.isocalendar()[:2])
     st = clerk.state.setdefault(STATE, {})
+    if st.get("pending"):  # last time's match whose post failed
+        post(clerk, repo, st)
+        return
     if st.get("week") == week or (local.weekday(), local.hour) < (2, 10):
         return
     if not clerk.brain.local_up():
@@ -118,9 +137,9 @@ def run(clerk, repo):
     except (OSError, ValueError) as e:
         clerk.log(f"~ research scout: couldn't read the OEIS: {e}")
         return
-    st["week"] = week  # one go a week, found or not
-    tried = st.setdefault("tried", [])
     clone = clerk.fresh_copy(repo)
+    st["week"] = week  # one go a week, found or not (marked once the copy is ready, so a failed copy is retried)
+    tried = st.setdefault("tried", [])
     url, model = clerk.cfg["lmstudio_url"], clerk.cfg["lmstudio_model"]
     for entry in candidates(entries, set(tried))[:TRIES]:
         a = a_number(entry)
@@ -133,13 +152,12 @@ def run(clerk, repo):
         clerk.log(f"research scout: {a} {'MATCH' if ok else 'no match'}")
         if not ok:
             continue
-        who = f"a local model ({model.split('/')[-1]})"
-        clerk.write(clerk.gh.post, f"/repos/{repo}/issues", {
-            "title": f"Trawl reproduces {a}, new on the OEIS this week", "labels": [LABEL],
-            "body": issue_body(entry, program, out, who)})
-        st["posted"] = a
+        st["pending"] = {"a": a, "entry": entry, "program": program, "out": out,
+                         "who": f"a local model ({model.split('/')[-1]})"}
         break
     del tried[:-500]
+    if st.get("pending"):
+        post(clerk, repo, st)
 
 
 def main(argv):

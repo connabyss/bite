@@ -96,3 +96,86 @@ def test_scout_refuses_a_program_that_types_the_terms_in():
 def test_scout_issue_never_claims_an_oeis_post():
     body = scout.issue_body(ENTRY, "1 2 3", "1 2 3", "a local model")
     assert "Nothing was posted to the OEIS" in body and "https://oeis.org/A390001" in body
+
+
+class FakeGH:
+    def __init__(self, fail=()):
+        self.posts, self.fail = [], set(fail)
+
+    def post(self, path, data):
+        if any(f in path for f in self.fail):
+            raise OSError("GitHub said no")
+        self.posts.append(path)
+        return {}
+
+
+class FakeClerk:
+    def __init__(self, gh, hour=11):
+        import datetime
+        self.gh, self.state, self.logs = gh, {}, []
+        self.cfg = {"home_repo": "connabyss/bite", "dry_run": False, "lmstudio_model": "m"}
+        self._now = datetime.datetime(2027, 1, 1, hour)
+
+    def local_time(self):
+        return self._now
+
+    def ledger(self, repo):
+        return 1
+
+    def log(self, msg):
+        self.logs.append(msg)
+
+    def write(self, fn, path, data):
+        return fn(path, data)
+
+
+def test_hiring_comments_with_the_seat_repos_own_client_and_retries_only_what_failed(monkeypatch):
+    trawl_seat = seat(3, issue="https://github.com/connabyss/trawl/issues/136")
+    monkeypatch.setattr(hiring, "fetch", lambda *a: {"seats": [trawl_seat]})
+    monkeypatch.setattr(hiring.ch_sim, "current_score", lambda: None)
+    bite_gh, trawl_gh = FakeGH(fail=["/issues/1/comments"]), FakeGH()
+    clerk = FakeClerk(bite_gh)
+    try:
+        hiring.run(clerk, "connabyss/bite")  # the ledger post fails
+    except OSError:
+        pass
+    clerk.gh = trawl_gh
+    hiring.run(clerk, "connabyss/trawl")
+    assert trawl_gh.posts == ["/repos/connabyss/trawl/issues/136/comments"]  # the trawl client posts on trawl
+    clerk.gh = bite_gh
+    bite_gh.fail.clear()
+    hiring.run(clerk, "connabyss/bite")
+    assert bite_gh.posts == ["/repos/connabyss/bite/issues/1/comments"]  # the ledger post, retried once
+    clerk.gh = trawl_gh
+    hiring.run(clerk, "connabyss/trawl")
+    assert len(trawl_gh.posts) == 1, "the seat comment must not be posted twice"
+
+
+def test_ch_sim_grade_reports_what_it_learned_from_even_with_nothing_held_out(monkeypatch):
+    monkeypatch.setattr(ch_sim, "split", lambda rows: (rows, []))
+    assert ch_sim.grade([{"item": "a", "verdict": "yes"}] * 6, lambda l, i: "yes")["learned_from"] == 6
+
+
+def test_ch_sim_never_votes_with_a_grade_from_another_model(monkeypatch):
+    monkeypatch.setattr(ch_sim, "current_score", lambda: {"accuracy": 0.9, "cases": 10, "model": "old"})
+    verdict, line = ch_sim.vote({"lmstudio_model": "new"}, "an idea")
+    assert verdict is None and "not the model loaded now" in line
+
+
+def test_scout_says_how_many_terms_it_checked():
+    entry = dict(ENTRY, data=",".join(str(i) for i in range(1, 42)))
+    assert "the first 40 of the 41 terms" in scout.issue_body(entry, "p", "o", "m")
+
+
+def test_scout_keeps_a_match_whose_post_failed_and_posts_it_next_time():
+    gh = FakeGH(fail=["/issues"])
+    clerk = FakeClerk(gh)
+    st = {"pending": {"a": "A390001", "entry": ENTRY, "program": "p", "out": "o", "who": "m"}}
+    try:
+        scout.post(clerk, "connabyss/trawl", st)
+    except OSError:
+        pass
+    assert "pending" in st
+    gh.fail.clear()
+    scout.post(clerk, "connabyss/trawl", st)
+    assert "pending" not in st and st["posted"] == "A390001" and gh.posts == ["/repos/connabyss/trawl/issues"]

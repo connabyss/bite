@@ -48,7 +48,7 @@ jobs:
       - run: python -m build
       - run: python -m twine check --strict dist/*
       # Build provenance: a signed note saying these exact files were built by this workflow from this commit.
-      # Anyone can check a download with: gh attestation verify bite_check-*.whl --repo connabyss/bite
+      # Anyone can check a download with: gh attestation verify bite_check-*.whl --repo connabyss/bite --signer-workflow connabyss/bite/.github/workflows/publish.yml
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
         with:
           subject-path: dist/*
