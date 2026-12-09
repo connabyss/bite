@@ -1,0 +1,183 @@
+"""night_shift.py: while Claude's usage is out, Night Clerk merges only what Claude handed off, at the exact commit
+Claude checked, and only when every box is checked. No key, no network: GitHub is faked."""
+import json
+import sys
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+BOT = Path(__file__).resolve().parent.parent / "bot"
+sys.path.insert(0, str(BOT))
+import night_clerk  # noqa: E402
+import night_shift as ns  # noqa: E402
+
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc).timestamp()
+SHA = "a" * 40
+ITEM = {"repo": "connabyss/bite", "pr": 375, "sha": SHA}
+
+
+class GH:
+    """A fake GitHub with one pull request, its checks and reviews, and doorbell issues."""
+
+    def __init__(self, **over):
+        self.pr = {"state": "open", "merged": False, "draft": False, "head": {"sha": SHA}, "mergeable_state": "clean"}
+        self.pr.update(over.pop("pr", {}))
+        self.runs = over.pop("runs", [{"name": "tests", "status": "completed", "conclusion": "success"}])
+        self.reviews = over.pop("reviews", [{"user": {"login": "coderabbitai[bot]"}, "commit_id": SHA}])
+        self.doorbell = over.pop("doorbell", [])
+        self.comments = over.pop("comments", {})
+        self.calls = []
+
+    def get(self, path):
+        if "/check-runs" in path:
+            return {"check_runs": self.runs}
+        return self.pr
+
+    def pages(self, path, limit=10):
+        if path.endswith("/reviews"):
+            return self.reviews
+        if "labels=doorbell" in path:
+            return self.doorbell
+        if path.endswith("/comments"):
+            return self.comments.get(int(path.split("/")[-2]), [])
+        raise AssertionError(path)
+
+    def call(self, method, path, data=None):
+        self.calls.append((method, path, data))
+        return {}
+
+
+def handoff(tmp_path, items=(ITEM,), until=NOW + 3600, holds=()):
+    (tmp_path / ns.HANDOFF_FILE).write_text(json.dumps({"until": ns.iso(until), "merge": list(items),
+                                                         "holding_reply_repos": list(holds)}), encoding="utf-8")
+
+
+def go(gh, tmp_path, monkeypatch, dry_run=False, state=None):
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    logs, state = [], {} if state is None else state
+    ns.run({"jobs": {"night_shift": True}, "dry_run": dry_run}, state, NOW, logs.append, lambda repo: gh)
+    return logs, state
+
+
+def merges(gh):
+    return [c for c in gh.calls if c[0] == "PUT"]
+
+
+def test_merges_a_handed_off_pull_request_when_every_box_is_checked(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh = GH()
+    logs, state = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == [("PUT", "/repos/connabyss/bite/pulls/375/merge", {"merge_method": "squash", "sha": SHA})]
+    # once only: the next pass doesn't try again
+    go(gh, tmp_path, monkeypatch, state=state)
+    assert len(merges(gh)) == 1
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"pr": {"head": {"sha": "b" * 40}}}, "new commits"),
+    ({"pr": {"mergeable_state": "blocked"}}, "not clean"),
+    ({"pr": {"draft": True}}, "draft"),
+    ({"pr": {"state": "closed"}}, "not open"),
+    ({"runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}, "not green yet: tests"),
+    ({"runs": [{"name": "tests", "status": "completed", "conclusion": "failure"}]}, "not green yet: tests"),
+    ({"runs": []}, "no checks ran"),
+    ({"reviews": [{"user": {"login": "coderabbitai[bot]"}, "commit_id": "c" * 40}]}, "no CodeRabbit review"),
+])
+def test_any_unchecked_box_means_no_merge_and_says_why_once(tmp_path, monkeypatch, over, why):
+    handoff(tmp_path)
+    gh = GH(**over)
+    logs, state = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == []
+    assert any(why in x for x in logs)
+    logs2, _ = go(gh, tmp_path, monkeypatch, state=state)
+    assert not any(why in x for x in logs2)  # said once, not every five minutes
+
+
+def test_a_repo_without_coderabbit_can_skip_that_box(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[{**ITEM, "coderabbit": False}])
+    gh = GH(reviews=[])
+    go(gh, tmp_path, monkeypatch)
+    assert len(merges(gh)) == 1
+
+
+def test_never_merges_the_site_even_when_listed(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[{**ITEM, "repo": "connabyss/connabyss.github.io"}])
+    gh = GH()
+    logs, _ = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == [] and any("site repo" in x for x in logs)
+
+
+def test_an_expired_or_missing_handoff_does_nothing(tmp_path, monkeypatch):
+    gh = GH()
+    go(gh, tmp_path, monkeypatch)  # no handoff at all
+    handoff(tmp_path, until=NOW - 1)
+    go(gh, tmp_path, monkeypatch)
+    assert gh.calls == []
+
+
+def test_the_off_switch_and_a_dry_run_merge_nothing(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh = GH()
+    logs, _ = go(gh, tmp_path, monkeypatch, dry_run=True)
+    assert merges(gh) == [] and any("would merge" in x for x in logs)
+    (tmp_path / ns.OFF).write_text("", encoding="utf-8")
+    go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == []
+
+
+def test_the_client_refuses_anything_not_handed_off():
+    gh = GH()
+    shift = ns.MergeOnly(gh, {("connabyss/bite", 375): SHA})
+    with pytest.raises(PermissionError):
+        shift.merge("connabyss/bite", 376, SHA)
+    with pytest.raises(PermissionError):
+        shift.merge("connabyss/bite", 375, "b" * 40)
+    assert gh.calls == []
+
+
+def test_night_clerks_own_client_still_refuses_merges_without_the_shifts_rule(monkeypatch):
+    with pytest.raises(PermissionError):
+        night_clerk.GitHub("t").call("PUT", "/repos/connabyss/bite/pulls/1/merge", {})
+    assert not night_clerk.write_allowed("PUT", "/repos/connabyss/bite/pulls/1/merge")
+
+    def offline(*a, **k):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(night_clerk.urllib.request, "urlopen", offline)
+    shift = night_clerk.GitHub("t", extra_rules=(("PUT", r"/repos/[^/]+/[^/]+/pulls/\d+/merge"),))
+    with pytest.raises(urllib.error.URLError):  # past the gate: it reached the (faked) network
+        shift.call("PUT", "/repos/connabyss/bite/pulls/1/merge", {})
+    with pytest.raises(PermissionError):  # the extra rule is merge only
+        shift.call("DELETE", "/repos/connabyss/bite/git/refs/heads/main")
+
+
+def test_a_doorbell_item_gets_one_holding_reply(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[], holds=["connabyss/bite"])
+    gh = GH(doorbell=[{"number": 7}, {"number": 8}, {"number": 9}],
+            comments={8: [{"body": f"x {ns.HOLD_MARK}", "user": {"login": "night-clerk-bite[bot]"}}],
+                      9: [{"body": "on it", "user": {"login": "connabyss"}}]})
+    go(gh, tmp_path, monkeypatch)
+    posts = [c for c in gh.calls if c[0] == "POST"]
+    assert [p[1] for p in posts] == ["/repos/connabyss/bite/issues/7/comments"]
+    assert ns.HOLD_MARK in posts[0][2]["body"] and "real reply" in posts[0][2]["body"]
+
+
+def test_the_handoff_can_come_from_the_owners_comment_but_no_one_elses():
+    body = f"{ns.HANDOFF_MARK}\n```json\n" + json.dumps({"until": ns.iso(NOW + 60), "merge": [ITEM]}) + "\n```"
+
+    class Issue(GH):
+        def pages(self, path, limit=10):
+            return [{"user": {"login": "connabyss"}, "body": body},
+                    {"user": {"login": "stranger"}, "body": body.replace(SHA, "d" * 40)}]
+
+    got = ns.read_handoff({"night_shift_issue": {"repo": "connabyss/bite", "number": 5}}, lambda r: Issue())
+    assert got["merge"][0]["sha"] == SHA  # the stranger's newer comment is ignored
+
+
+def test_a_malformed_handoff_is_dropped_not_guessed():
+    assert ns.parse_handoff("not json") is None
+    assert ns.parse_handoff(json.dumps({"merge": [ITEM]})) is None  # no until
+    got = ns.parse_handoff(json.dumps({"until": ns.iso(NOW), "merge": [{**ITEM, "sha": "short"}, ITEM]}))
+    assert [i["sha"] for i in got["merge"]] == [SHA]
