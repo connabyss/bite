@@ -239,3 +239,14 @@ def test_a_late_retry_counts_as_the_new_weeks_issue():
     st = {"week": "2027-W01", "pending": {"a": "A390001", "entry": ENTRY, "program": "p", "out": "o", "who": "m"}}
     scout.post(clerk, "connabyss/trawl", st, "2027-W02")
     assert st["week"] == "2027-W02"
+
+
+def test_hiring_post_never_shows_an_empty_line_for_a_seat_without_what_or_catch():
+    # 12-09: the first live hire (Asset librarian) posted "What it does:" empty and "Honest catch: none known".
+    seat = {"name": "Asset librarian", "dept": "Design", "rank": 11, "runs_on": "A",
+            "note": "no record of where each image/sound came from", "move": "One CREDITS page.",
+            "issue": "https://github.com/connabyss/bite/issues/365"}
+    body = hiring.post_body("2026-12", seat, "")
+    assert "**The gap today:** no record of where each image/sound came from" in body
+    assert "What it does:** \n" not in body and "What it does" not in body and "none known" not in body
+    assert "**The exceptional move:** One CREDITS page." in body
