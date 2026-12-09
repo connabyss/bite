@@ -120,3 +120,12 @@ def test_the_gates_own_selftest_passes():
     r = subprocess.run([sys.executable, str(GATE_DIR / "gate.py"), "selftest"], capture_output=True, text=True,
                        encoding="utf-8", timeout=600)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_picture_that_didnt_load_is_checked_whatever_its_size():
+    pic = {"opacity": 1, "drawn": True, "broken": True, "rect": [0, 0, 0, 0]}
+    assert gate.picture_counts(pic), "a broken picture with empty alt and no size is 0 px wide but still fails"
+    assert not gate.picture_counts({**pic, "drawn": False}), "a picture that isn't drawn at all is skipped"
+    assert not gate.picture_counts({**pic, "opacity": 0.01}), "a faded-out picture is skipped"
+    assert not gate.picture_counts({**pic, "broken": False}), "a tiny picture that loaded is too small to hold text"
+    assert gate.picture_counts({**pic, "broken": False, "rect": [0, 0, 300, 100]})

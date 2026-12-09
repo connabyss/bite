@@ -261,10 +261,9 @@ COLLECT_JS = r"""
     const b = el.getBoundingClientRect();
     // a picture that didn't load shrinks to its alt text, so it's kept whatever its size
     const broken = el.tagName === 'IMG' && !!(el.currentSrc || el.src) && !(el.complete && el.naturalWidth);
-    // a broken picture with empty alt and no size can be 0 px wide: it still counts unless it isn't drawn at all
-    if (opac(el) < 0.05 || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden'
-        || !broken && (b.width < 80 || b.height < 24)) continue;
-    out.images.push({url: (el.currentSrc || el.src || '').toString(), natural: el.naturalWidth || 0,
+    // facts only: picture_counts() in Python decides which pictures are checked
+    out.images.push({opacity: opac(el), drawn: el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden',
+                     url: (el.currentSrc || el.src || '').toString(), natural: el.naturalWidth || 0,
                      src: (el.currentSrc || el.src || el.getAttribute('href') || el.tagName.toLowerCase()).toString().split('?')[0],
                      alt: el.getAttribute('alt') || '', broken, rect: [b.left + sx, b.top + sy, b.width, b.height]});
   }
@@ -391,6 +390,14 @@ def ignored(cfg, page, f):
     return None
 
 
+def picture_counts(im):
+    """Whether a picture on the page gets checked. Faded-out or undrawn ones never do. A picture that didn't load
+    always does, whatever its size: it shrinks to its alt text, and with an empty alt and no size it is 0 px wide."""
+    if im.get("opacity", 1) < 0.05 or not im.get("drawn", True):
+        return False
+    return bool(im.get("broken")) or im["rect"][2] >= 80 and im["rect"][3] >= 24
+
+
 def look(page, url, vp, cfg):
     """Open one page at one size; return findings, the page's text and two screenshots."""
     w, h = VIEWPORTS[vp]
@@ -467,6 +474,8 @@ def look(page, url, vp, cfg):
     for t in data["tiny"]:
         add("tiny", t["text"][:50], f'{t["size"]} px text, min {cfg["min_font_px"]}', t["sel"], t["text"][:50])
     for im in data["images"]:
+        if not picture_counts(im):
+            continue
         if im.get("broken"):  # an empty box has no text to read, so it would pass; a picture that didn't load fails
             add("unchecked", im.get("src") or "picture", "picture didn't load", im.get("src") or "picture")
             continue
