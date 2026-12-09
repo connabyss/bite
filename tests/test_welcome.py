@@ -36,6 +36,11 @@ def test_first_time_search_names_issues_and_pull_requests():
     assert 'author:$author is:pull-request created:<$created"' in FLOW
 
 
+def test_first_issue_hello_asks_the_optional_question_once():
+    assert "$ASK\n" in ISSUE_JOB and "$ASK_MARK\"" in ISSUE_JOB
+    assert "Skipping it is totally fine." in FLOW  # optional, never pushy
+
+
 def test_the_owner_and_bots_are_never_welcomed_on_issues():
     assert "github.event.issue.user.login != 'connabyss'" in ISSUE_JOB
     assert "github.event.issue.user.type != 'Bot'" in ISSUE_JOB
@@ -107,7 +112,7 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              # now would land weeks late, so nothing
              + "20\tola\tUser\tclosed\t2026-11-10T01:00:00Z" + t)
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
-               OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto", NAME="Bite",
+               OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto", ASK="what brought you here?", ASK_MARK="<!-- welcome:asked-door -->", NAME="Bite",
                RELEASE_NOTE="Next release.", PLAYGROUND="^playground/", SINCE="2026-12-01T12:00:00Z",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))
     subprocess.run(["bash", "-c", PR_SCRIPT], env=env, check=True, capture_output=True, text=True)
@@ -115,6 +120,9 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
     assert len(posts) == 3
     assert "issues/5/comments" in posts[0] and "first pull request to Bite" in posts[0]
     assert "<!-- welcome:first-pr -->" in posts[0]
+    # one optional question for first-timers, marked so the Insights run in connabyss/connabyss finds the answer
+    assert "what brought you here?" in posts[0] and "<!-- welcome:asked-door -->" in posts[0]
+    assert "asked-door" not in posts[1]  # never on a thank-you
     assert "issues/6/comments" in posts[1] and "<!-- welcome:merged -->" in posts[1]
     assert ("Merged! Thank you, @bob. **Armstrong numbers** is part of Bite now, in the examples and the "
             "playground. It closes #84, #90. That's your 3rd merged pull request here. Next release.") in posts[1]
