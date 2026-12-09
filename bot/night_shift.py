@@ -127,15 +127,18 @@ def ready(gh, item):
         return False, "new commits since Claude checked it"
     if p.get("mergeable_state") != "clean":
         return False, f"GitHub says {p.get('mergeable_state')!r}, not clean"
-    runs, page = [], 1
+    runs, page, total = [], 1, 0
     while True:  # every check, not just the first 100: a red one on page 2 still counts
         got = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}")
         runs += got.get("check_runs") or []
-        if len(runs) >= int(got.get("total_count") or 0) or not got.get("check_runs") or page >= 10:
+        total = max(total, int(got.get("total_count") or 0))
+        if len(runs) >= total or not got.get("check_runs") or page >= 10:
             break
         page += 1
     if not runs:
         return False, "no checks ran"
+    if len(runs) < total:  # a check it couldn't read might be red, so it doesn't count as green
+        return False, f"read {len(runs)} of {total} checks"
     waiting = [r.get("name") for r in runs if r.get("status") != "completed" or r.get("conclusion") not in GREEN]
     if waiting:
         return False, f"check not green yet: {waiting[0]}"
@@ -206,13 +209,15 @@ def run(cfg, state, now, log, token_for, clock=time.time):
         log(f"~ night shift: couldn't read the handoff: {e}")
         return []
     if not handoff or max(now, clock()) > handoff["until"]:
-        return []  # no handoff, or it ran out: Claude is back (or should be), and Claude does the merging
+        # no handoff, or it ran out: Claude does the merging again. Log lines a failed update left behind still go out.
+        flush(cfg, token_for, st, [], now, dry_run, log)
+        return []
     allowed = {(i["repo"], i["pr"]): i["sha"] for i in handoff["merge"]}
 
     def stopped():
         return (HERE / OFF).exists() or max(now, clock()) > handoff["until"]
 
-    lines = st["pending"]  # log lines a failed log update left behind come first
+    lines = []
     for item in handoff["merge"]:
         key = f"{item['repo']}#{item['pr']}@{item['sha']}"
         if key in st["merged"]:
@@ -242,10 +247,22 @@ def run(cfg, state, now, log, token_for, clock=time.time):
             lines += hold(MergeOnly(token_for(repo), {}), repo, dry_run, log, stopped)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             log(f"~ night shift: holding replies skipped on {repo} this pass: {e}")
+    return flush(cfg, token_for, st, lines, now, dry_run, log)
+
+
+def flush(cfg, token_for, st, lines, now, dry_run, log):
+    """Send log lines left from a failed update, then this pass's, to the handoff issue. Left-over lines go only to
+    the issue they were meant for: if night_shift_issue changed since, they stay in the local log and are dropped."""
+    where = cfg.get("night_shift_issue") or {}
+    issue = f"{str(where.get('repo', '')).lower()}#{where.get('number') or 0}"
+    if st["pending"] and st.get("pending_issue") not in (None, issue):
+        log(f"~ night shift: dropped {len(st['pending'])} log line(s) meant for {st['pending_issue']}, not {issue}")
+        st["pending"] = []
+    lines = st["pending"] + lines
     try:
         write_log(cfg, lambda r: MergeOnly(token_for(r), {}), lines, now, dry_run)
-        st["pending"] = []
+        st["pending"], st["pending_issue"] = [], None
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
-        st["pending"] = lines  # kept, and sent with the next pass's lines, so the issue log ends up complete
+        st["pending"], st["pending_issue"] = lines, issue  # sent on the next pass, so the issue log ends up complete
         log(f"~ night shift: couldn't update the log comment, will retry: {e}")
     return lines

@@ -263,3 +263,55 @@ def test_log_lines_wait_for_the_next_pass_when_the_issue_update_fails(tmp_path, 
     monkeypatch.setattr(ns, "write_log", lambda cfg, gh_for, lines, now, dry: sent.append(list(lines)))
     ns.run(cfg, state, NOW, lambda m: None, lambda r: gh, clock=lambda: NOW)
     assert sent == [[f"merged connabyss/bite#375 at `{SHA[:7]}`"]] and state["night_shift"]["pending"] == []
+
+
+def test_checks_it_could_not_read_do_not_count_as_green(tmp_path, monkeypatch):
+    class Endless(GH):
+        def get(self, path):
+            if "/check-runs" in path:
+                ok = [{"name": "ok", "status": "completed", "conclusion": "success"}] * 100
+                return {"total_count": 1001, "check_runs": ok}  # the 1001st, never read, could be red
+            return self.pr
+
+    handoff(tmp_path)
+    gh = Endless()
+    logs, _ = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == [] and any("read 1000 of 1001 checks" in x for x in logs)
+
+
+def _pending_cfg(number=5):
+    return {"jobs": {"night_shift": True}, "dry_run": False,
+            "night_shift_issue": {"repo": "connabyss/bite", "number": number}}
+
+
+def _fail_once(monkeypatch, tmp_path, gh, state):
+    def broken(*a, **k):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    monkeypatch.setattr(ns, "write_log", broken)
+    ns.run(_pending_cfg(), state, NOW, lambda m: None, lambda r: gh, clock=lambda: NOW)
+    assert state["night_shift"]["pending"]
+    sent = []
+    monkeypatch.setattr(ns, "write_log", lambda cfg, gh_for, lines, now, dry: sent.append(list(lines)))
+    return sent
+
+
+def test_left_over_log_lines_still_go_out_after_the_handoff_runs_out(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh, state = GH(), {}
+    sent = _fail_once(monkeypatch, tmp_path, gh, state)
+    later = NOW + 7200  # past until
+    ns.run(_pending_cfg(), state, later, lambda m: None, lambda r: gh, clock=lambda: later)
+    assert sent == [[f"merged connabyss/bite#375 at `{SHA[:7]}`"]] and state["night_shift"]["pending"] == []
+    assert len(merges(gh)) == 1  # and nothing new merged
+
+
+def test_left_over_log_lines_never_land_on_a_different_issue(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh, state = GH(), {}
+    sent = _fail_once(monkeypatch, tmp_path, gh, state)
+    logs = []
+    ns.run(_pending_cfg(number=9), state, NOW, logs.append, lambda r: gh, clock=lambda: NOW)
+    assert all("375" not in line for batch in sent for line in batch)
+    assert state["night_shift"]["pending"] == [] and any("dropped 1 log line" in x for x in logs)

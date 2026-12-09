@@ -63,7 +63,9 @@ the key out of this repo. Empty `heartbeat_url` (the default) turns it off, and 
 App settings, private keys: generate a new one, delete the old one, replace the .pem on the PC. The app has Issues:
 write and Pull requests: write (GitHub needs that one for any comment on a pull request), so a leaked key can also
 edit or close existing issues and pull requests. The local write checks in night_clerk.py do not limit a stolen
-key, which can call GitHub directly. With Contents: read it still can't change code or merge.
+key, which can call GitHub directly. With Contents: read it still can't change code or merge. If the night
+shift's Contents: write was accepted on an installation, a stolen key can push and merge there too: after a leak,
+also take Contents back to read (or uninstall the app) on every installation that accepted it.
 
 ## The starter shelf (job `shelf`)
 
@@ -259,4 +261,7 @@ reply, so stopping it stops the next write. Repo names are compared without case
   only) and **Checks: read** (to see every check), accept the new permissions on the installation, then set `"night_shift": true` in `jobs` and `night_shift_issue`, and go live (`"dry_run": false`). In dry run
   it logs what it would merge and touches nothing.
 - Off switch: a file named `NIGHT_SHIFT_OFF` next to the bot, or `"night_shift": false` in `jobs`.
+- Accept Contents: write only on the installations whose repos the night shift merges in. The off switch stops the
+  bot but leaves that grant on the key: when you stop using the night shift, set Contents back to read in the
+  app's settings too.
 
