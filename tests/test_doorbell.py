@@ -161,6 +161,48 @@ def test_a_title_cannot_add_its_own_links_to_the_summary():
     assert db.plain("[click](https://evil) <b>hi</b>") == "\\[click\\]\\(https://evil\\) \\<b\\>hi\\</b\\>"
 
 
+
+def test_a_sweep_reads_only_the_timeline_so_a_later_workflow_run_is_not_a_push(monkeypatch):
+    pr = dict(item(labeled=True), number=6, pull_request={"url": "pr"}, updated_at=ts(9))
+    asked = []
+
+    def gh(*args, data=None):
+        asked.append(args[-1])
+        if "actions/runs" in args[-1]:  # a run by alice after my reply: must never be read as her push
+            return {"workflow_runs": [{"event": "pull_request", "actor": {"login": "alice", "type": "User"},
+                                       "created_at": ts(5)}]}
+        if args[-1].endswith("/pulls/6"):
+            return {"head": {"sha": "abc"}}
+        if args[-1].endswith("/issues/6"):
+            return pr
+
+    def pages(path):
+        return iter([said(ME, 2)] if "/timeline" in path else [pr])
+
+    monkeypatch.setattr(db, "pages", pages)
+    monkeypatch.setattr(db, "gh", gh)
+    assert [w for _, w, _ in db.check("o/r", ME, NOW, dry=False)] == ["clear"]
+    assert not [a for a in asked if "actions/runs" in a or "/pulls/" in a]
+
+
+def test_the_newest_activity_is_handled_first():
+    seen = []
+
+    def pages(path):
+        if "/timeline" in path:
+            seen.append(int(path.split("/issues/")[1].split("/")[0]))
+            return iter([])
+        return iter([dict(item(), number=1, updated_at=ts(1)), dict(item(), number=2, updated_at=ts(5))])
+
+    db_pages = db.pages
+    db.pages = pages
+    try:
+        db.check("o/r", ME, NOW, dry=True)
+    finally:
+        db.pages = db_pages
+    assert seen == [2, 1]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and "monkeypatch" not in fn.__code__.co_varnames:

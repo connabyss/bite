@@ -109,7 +109,8 @@ def check(repo, owner, now, dry):
     items = {i["number"]: i for i in pages(f"repos/{repo}/issues?state=all&since={since}")}
     items.update({i["number"]: i for i in pages(f"repos/{repo}/issues?state=all&labels={LABEL}")})
     done = []
-    for n, item in sorted(items.items()):
+    # newest activity first, so a run cut short by its time limit has already handled what's most likely waiting
+    for n, item in sorted(items.items(), key=lambda kv: kv[1].get("updated_at") or "", reverse=True):
         try:
             what = decide(item, timeline(repo, n), owner, now)
             if what == "clear" and not dry:
