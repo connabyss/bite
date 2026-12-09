@@ -26,12 +26,13 @@ concurrency:
 
 jobs:
   look:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright's pinned Chromium supports 24.04; ubuntu-latest moved to 26.04
     timeout-minutes: 20
     permissions:
       contents: read
     outputs:
       new: ${{ steps.diff.outputs.new }}
+      looked: ${{ steps.diff.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -98,7 +99,7 @@ jobs:
     # Puts this run's screenshots on the gate-shots branch so the summary can show them, and so the "explain it
     # back" reader (Night Clerk, on CH's PC) can read the page text. Runs none of the pull request's code.
     needs: look
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.look.result != 'cancelled' && needs.look.result != 'skipped'
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.look.outputs.looked == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
