@@ -22,10 +22,12 @@ Needs: playwright (Python) with Chromium, Pillow, and tesseract for text inside 
 import argparse
 import csv
 import functools
+import hashlib
 import http.server
 import io
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -44,6 +46,7 @@ VIEWPORTS = {"phone": (390, 844), "desktop": (1280, 800)}
 # anti-aliased edges make every reading a bit low. 3.5:1 keeps clean captions quiet and still catches text that
 # drowns in the picture (the 12-09 profile caption measured 2.6:1; after its fix, 4.1:1).
 IMAGE_TEXT_RATIO = 3.5
+MAX_RUNS = 60  # text runs checked per style group
 SCALE = 2  # screenshots at 2x, like a phone screen, so OCR and thin lines are judged fairly
 DEFAULTS = {
     "min_tap": {"phone": 44, "desktop": 24},
@@ -201,7 +204,8 @@ COLLECT_JS = r"""
       rects: rects.slice(0, 6).map(q => [q.left + sx, q.top + sy, q.width, q.height])};
     out.texts.push(item);
     if (size < cfg.min_font_px && rects[0].height > 2) out.tiny.push({text: t.slice(0, 60), sel: item.sel, size: Math.round(size * 10) / 10});
-    if (rects.some(q => q.top < vh && q.bottom > 0)) { out.words_first_screen += t.split(' ').length; firstScreen.push(t); }
+    const seen = rects.filter(q => q.top < vh && q.bottom > 0).length;  // a paragraph half on screen counts half its words
+    if (seen) { out.words_first_screen += Math.round(t.split(' ').length * seen / rects.length); firstScreen.push(t); }
     for (const q of rects) if ((q.right > vw + 1 || q.left < -1) && !scrollsX(el))
       { out.overflow.push({kind: 'off-screen', text: t.slice(0, 60), sel: item.sel}); break; }
   }
@@ -290,7 +294,7 @@ def ocr_words(img):
                                  timeout=45, env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
         except subprocess.TimeoutExpired:
             print("    (OCR gave up on a very busy picture after 45 s)", flush=True)
-            return []
+            return None
     words = []
     for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         if r.get("level") != "5" or not (r.get("text") or "").strip():
@@ -312,10 +316,13 @@ def image_text(crop, css_per_px=1 / SCALE):
         css_per_px /= f
     gray = crop.convert("L")
     faint, tiny = [], []
-    started = time.time()
-    for text, conf, x, y, w, h, line_h in ocr_words(crop):
-        if time.time() - started > 20:  # a picture full of noise never stalls the gate
-            break
+    words = ocr_words(crop)
+    if words is None:
+        return None
+    started = time.time()  # the budget starts once OCR has answered
+    for text, conf, x, y, w, h, line_h in words:
+        if time.time() - started > 20:  # a picture full of noise never stalls the gate, but it isn't called clean
+            return None
         alnum = sum(c.isalnum() for c in text)
         css_h = line_h * css_per_px
         if alnum >= 2 and conf >= 70 and css_h >= 2.5:
@@ -399,15 +406,15 @@ def look(page, url, vp, cfg):
     for t in data["texts"]:
         styles.setdefault((t["sel"], str(t["color"]), round(t["opacity"], 2), t["size"], t["weight"]), []).append(t)
     for (sel, *_), items in styles.items():
-        pick = items if len(items) <= 4 else [items[0], items[len(items) // 3], items[2 * len(items) // 3], items[-1]]
-        scored = [(r, t) for t in pick if (r := text_contrast(bgpx, bg.size, t)) is not None]
-        if not scored:
-            continue
-        r, t = min(scored, key=lambda x: x[0])
-        need = needed_ratio(t["size"], t["weight"])
-        if r < need:
+        # every run gets its own background check (a long list is sampled evenly, MAX_RUNS of them), and the count is
+        # how many runs fail, so a pull request that makes one more of them unreadable shows up as new
+        pick = items if len(items) <= MAX_RUNS else [items[i * len(items) // MAX_RUNS] for i in range(MAX_RUNS)]
+        need = needed_ratio(items[0]["size"], items[0]["weight"])
+        failing = [(r, t) for t in pick if (r := text_contrast(bgpx, bg.size, t)) is not None and r < need]
+        if failing:
+            r, t = min(failing, key=lambda x: x[0])
             add("contrast", t["text"][:50], f"contrast {r:.1f}:1, needs {need}:1", sel, t["text"][:50])
-            groups[("contrast", sel)]["count"] = len(items)
+            groups[("contrast", sel)]["count"] = len(failing)
     min_tap = cfg["min_tap"][vp]
     for t in data["taps"]:
         if t["w"] < min_tap or t["h"] < min_tap:
@@ -437,9 +444,13 @@ def look(page, url, vp, cfg):
             except Exception:
                 pass
         t0 = time.time()
-        faint, tiny = image_text(work, css_per_px)
+        res = image_text(work, css_per_px)
         print(f"    picture {im['src'].rsplit('/', 1)[-1]}: {time.time() - t0:.1f}s", flush=True)
         name = im["src"].rsplit("/", 1)[-1] or im["src"]
+        if res is None:
+            add("unchecked", f"text in picture {name}", "too busy to read in time, so nobody knows if its text is readable")
+            continue
+        faint, tiny = res
         if faint:
             add("contrast", f"text in picture {name}", "hard to read against what's behind it: " +
                 ", ".join(f'"{t}" {r}:1' for t, r in faint[:6]))
@@ -493,6 +504,7 @@ def cmd_run(args):
                     url = f.as_uri()
                 else:
                     continue
+                entry["fingerprint"] = fingerprint(root, spec.get("html") or spec.get("markdown") or spec["image"])
                 for vp in VIEWPORTS:
                     found, data, img = look(page, url, vp, cfg)
                     for fnd in found:
@@ -515,35 +527,83 @@ def cmd_run(args):
     return 0
 
 
+
+def fingerprint(root, rel):
+    """A hash of a page's file and the local files it points at (pictures, CSS, scripts). Two runs with the same
+    fingerprint show the same page, so the diff can tell a page this pull request didn't touch from one it did:
+    live pages (badges, timers, a playground that types) differ a little run to run, and that's not the PR's doing."""
+    h = hashlib.sha256()
+    src = root / rel
+    seen = {src}
+    todo = [src]
+    while todo:
+        f = todo.pop(0)
+        if not f.is_file():
+            continue
+        data = f.read_bytes()
+        h.update(str(f.relative_to(root)).encode() + b"\0" + data)
+        if f.suffix.lower() not in (".html", ".htm", ".md", ".css", ".svg") or f != src and f.suffix.lower() != ".css":
+            continue
+        text = data.decode("utf-8", "replace")
+        for ref in re.findall(r'(?:src|href)\s*=\s*["\']([^"\'#?]+)|\]\(([^)\s#?]+)|url\(["\']?([^)"\'#?]+)', text):
+            ref = next(r for r in ref if r) if any(ref) else ""
+            if not ref or re.match(r"^[a-z][a-z0-9+.-]*:|^//", ref, re.I):
+                continue
+            t = (root / ref.lstrip("/")) if ref.startswith("/") else (f.parent / ref)
+            try:
+                t = t.resolve()
+                t.relative_to(root.resolve())
+            except (ValueError, OSError):
+                continue
+            if t.is_dir():
+                t = t / "index.html"
+            if t not in seen:
+                seen.add(t)
+                todo.append(t)
+    return h.hexdigest()[:16]
+
+
 def key(page, f):
     return f'{page}|{f["viewport"]}|{f["check"]}|{f["target"]}'
 
 
 def cmd_diff(args):
     head = json.loads((Path(args.head) / "findings.json").read_text(encoding="utf-8"))
-    base_counts = {}
+    base_counts, base_prints = {}, {}
     bp = Path(args.base) / "findings.json" if args.base else None
     if bp and bp.exists():
         base = json.loads(bp.read_text(encoding="utf-8"))
         base_counts = {key(p, f): f.get("count", 1) for p, e in base["pages"].items() for f in e["findings"]}
+        base_prints = {p: e.get("fingerprint") for p, e in base["pages"].items()}
+    base_pages = base["pages"] if base_counts or base_prints else {}
+    # a base page that couldn't be checked gives nothing to compare with: its problems count as older, and we say so
+    base_broken = [p for p, e in base_pages.items() if e.get("error")]
     new, old, skipped, errors = [], [], [], []
     for p, e in head["pages"].items():
         if e.get("skipped"):
-            skipped.append((p, e["skipped"]))
+            was = base_pages.get(p)
+            if was and not was.get("skipped"):  # the base had this page and the pull request took it away
+                errors.append((p, f"it's listed in .github/ship-gate.json but this pull request removed it ({e['skipped']})"))
+            else:
+                skipped.append((p, e["skipped"]))
         if e.get("error"):
             errors.append((p, e["error"]))
         for f in e["findings"]:
             if f.get("ignored"):
                 continue
             k = key(p, f)
-            # the same kind of problem as before is old, unless the pull request adds more of it
-            (old if k in base_counts and f.get("count", 1) <= base_counts[k] else new).append((p, f))
+            # the same kind of problem as before is old, unless the pull request adds more of it; a page whose files
+            # this pull request didn't change can't have new problems (live content just wobbles run to run)
+            same_page = bool(e.get("fingerprint")) and base_prints.get(p) == e.get("fingerprint") or p in base_broken
+            (old if same_page or k in base_counts and f.get("count", 1) <= base_counts[k] else new).append((p, f))
     shots = args.shots_url.rstrip("/") + "/" if args.shots_url else ""
     L = ["## Ship gate", ""]
     if errors:
         L.append(f"**{len(errors)} page(s) could not be checked**, so the gate can't say they're fine: "
                  + "; ".join(f"{p}: {why}" for p, why in errors))
         L.append("")
+    if base_broken:
+        L += [f"The base branch's copy of {', '.join(base_broken)} couldn't be checked, so its problems are listed as older.", ""]
     L.append(f"**{len(new)} new problem(s)** this pull request adds." if new else "**No new problems.** Nothing this pull request adds failed a check.")
     if old:
         L.append(f"{len(old)} older problem(s) were already on the base branch (listed below, not blocking).")
@@ -557,7 +617,7 @@ def cmd_diff(args):
     elif names:
         L += ["Screenshots are in this run's `ship-gate` artifact.", ""]
     plain = {"contrast": "hard to read", "tap": "too small to tap", "overflow": "runs off or gets cut off",
-             "crowded": "crowded", "tiny": "text too small"}
+             "crowded": "crowded", "tiny": "text too small", "unchecked": "couldn't check"}
     for title, rows in (("New (fix before merge)", new), ("Already on the base branch", old)):
         if rows:
             L += [f"### {title}", "", "| page | size | problem | what | details |", "|---|---|---|---|---|"]
@@ -623,6 +683,19 @@ def cmd_selftest(args):
         (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"findings": [{**f, "count": count}]}}}), encoding="utf-8")
     more = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 1
     print(f"{'ok  ' if more else 'MISS'} one more of an old problem counts as new")
+    for name, count in (("base", 1), ("head", 2)):
+        (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"fingerprint": "same", "findings": [{**f, "count": count}]}}}), encoding="utf-8")
+    calm = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 0
+    print(f"{'ok  ' if calm else 'FAIL'} a page the pull request didn't change has no new problems")
+    ok &= calm
+    fx = Path(__file__).parent / "fixtures"
+    touched = Path(tempfile.mkdtemp(prefix="gate-fp-"))
+    shutil.copytree(fx, touched, dirs_exist_ok=True)
+    before = fingerprint(touched, "bad.html")
+    (touched / "caption_old.jpg").write_bytes(b"changed")
+    moved = before != fingerprint(touched, "bad.html") and fingerprint(fx, "bad.html") == fingerprint(fx, "bad.html")
+    print(f"{'ok  ' if moved else 'MISS'} changing a picture a page shows counts as changing the page")
+    ok &= moved
     ok &= more
     return 0 if ok else 1
 
@@ -636,8 +709,13 @@ def cmd_picture(args):
         path, _, width = spec.partition("@")
         im = Image.open(path).convert("RGB")
         w = float(width) if width else im.width / SCALE
-        faint, tiny = image_text(im, w / im.width)
+        res = image_text(im, w / im.width)
         name = Path(path).name
+        if res is None:
+            print(f"::warning title=ship gate::{name} at {w:g} px: too busy to read in time, so it isn't called clean")
+            bad += 1
+            continue
+        faint, tiny = res
         if faint:
             print(f"::warning title=ship gate::{name} at {w:g} px: hard to read: " + ", ".join(f'"{t}" {r}:1' for t, r in faint))
         if tiny:

@@ -109,6 +109,8 @@ def body(sha, reads, match, clean):
 def explain(brain, text, title, intro):
     reads = {}
     for name, t in text["pages"].items():
+        if t.get("error") or not (t.get("phone") or t.get("desktop")):
+            continue  # the gate couldn't look at this page, so a read of nothing would be made up (tried next pass)
         a = brain.local(READ_SYSTEM, page_prompt(name, t), READ_SCHEMA)
         if not a or not str(a.get("what_it_is", "")).strip():
             continue

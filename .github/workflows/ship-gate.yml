@@ -15,6 +15,10 @@ on:
       - "**.svg"
       - "**.html"
       - "**.css"
+      - "**.jpg"
+      - "**.jpeg"
+      - "**.gif"
+      - "**.webp"
       - ".github/ship-gate.json"
       - ".github/ship-gate/**"
       - ".github/workflows/ship-gate.yml"
@@ -80,7 +84,7 @@ jobs:
             shots="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/gate-shots/pr-$PR/"
           fi
           set +e
-          python head/.github/ship-gate/gate.py diff out base-out --shots-url "$shots" > /dev/null
+          python head/.github/ship-gate/gate.py diff out base-out --shots-url "$shots"
           echo "new=$?" >> "$GITHUB_OUTPUT"
           [ -z "$shots" ] && cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
           echo "${{ github.event.pull_request.head.sha }}" > out/head_sha.txt
@@ -128,7 +132,10 @@ jobs:
           mkdir pub && cd pub
           git init -q
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
-          if git fetch -q --depth 1 origin gate-shots 2>/dev/null; then git checkout -q FETCH_HEAD -- . 2>/dev/null || true; fi
+          # start empty only when the branch truly isn't there; a failed fetch stops here so other PRs' folders survive
+          set +e; git ls-remote --exit-code --heads origin gate-shots > /dev/null; there=$?; set -e
+          if [ "$there" = 0 ]; then git fetch -q --depth 1 origin gate-shots && git checkout -q FETCH_HEAD -- .
+          elif [ "$there" != 2 ]; then echo "::error::couldn't reach the gate-shots branch; not publishing"; exit 1; fi
           open=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].number')
           for d in pr-*; do [ -d "$d" ] || continue; n=${d#pr-}; echo "$open" | grep -qx "$n" || rm -rf "$d"; done
           rm -rf "pr-$PR" && mkdir "pr-$PR"
@@ -137,7 +144,7 @@ jobs:
           python3 - "$G/findings.json" "pr-$PR/text.json" "$HEAD_SHA" "$PR" <<'PY'
           import json, sys
           f = json.load(open(sys.argv[1]))
-          pages = {p: e.get("text", {}) for p, e in f["pages"].items() if not e.get("skipped")}
+          pages = {p: {"error": e["error"]} if e.get("error") else e.get("text", {}) for p, e in f["pages"].items() if not e.get("skipped")}
           json.dump({"head_sha": sys.argv[3], "pr": int(sys.argv[4]), "pages": pages}, open(sys.argv[2], "w"), indent=1)
           PY
           printf '# Ship gate screenshots\nOne folder per open pull request, replaced on every run (.github/workflows/ship-gate.yml).\n' > README.md

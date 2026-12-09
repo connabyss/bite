@@ -108,3 +108,12 @@ def test_a_page_the_model_left_blank_is_tried_again_next_pass():
     assert len(c.posted) == 1 and "connabyss/connabyss.github.io#7" not in c.state["explain_back"]
     eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(two))
     assert len(c.posted) == 2 and c.state["explain_back"]["connabyss/connabyss.github.io#7"] == "abc1234def"
+
+
+def test_a_page_the_gate_could_not_check_is_never_read_and_the_commit_stays_open():
+    c = Clerk()
+    broken = {**TEXT, "pages": {**TEXT["pages"], "home": {"error": "could not check it: TimeoutError"}}}
+    eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(broken))
+    reads = [u for u in c.brain.calls if "The stranger read" not in u]
+    assert len(reads) == 1 and "home" not in reads[0].split("\n")[0]
+    assert len(c.posted) == 1 and "connabyss/connabyss.github.io#7" not in c.state["explain_back"]
