@@ -44,11 +44,13 @@ only if it fails with the change taken out, and opens a pull request into `main`
 
 `.github/doorbell.py` runs every half hour, on new issues and comments, and when a pull request's checks start
 (`.github/workflows/doorbell.yml`). It puts a `doorbell` label on each issue and pull request where someone other
-than the maintainer opened it, commented, pushed, reviewed or reopened it, and the maintainer hasn't acted since. The
+than the maintainer opened it, commented, reviewed, force-pushed or reopened it, and the maintainer hasn't acted since. The
 label comes off by itself once he comments, reviews, labels, closes or merges, or takes it off by hand.
 
 - "What needs me?" is one search: [is:open label:doorbell](https://github.com/connabyss/bite/issues?q=is%3Aopen+label%3Adoorbell).
 - No AI and no comments, only that one label, with the workflow's own token. It never runs anyone's code.
 - Bots (CodeRabbit, Dependabot, the repo's own bots) don't ring it. Only activity from the last 26 hours rings it,
   so an old thread doesn't light up because a bot touched it.
+- A plain push doesn't ring it: a commit's date is whatever the committer typed. Open outside pull requests get a
+  full look at every check-in anyway.
 - Stop it with the repository variable `DOORBELL_OFF` set to `true`.

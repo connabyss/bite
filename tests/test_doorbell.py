@@ -60,8 +60,8 @@ def test_closing_or_merging_answers_it_but_a_later_comment_rings():
     assert what(item(by=ME, labeled=True, state="closed", closed=ts(5))) == "clear"  # nobody outside at all
 
 
-def test_a_push_or_a_review_by_them_counts_and_a_mention_of_me_does_not():
-    push = {"event": "pushed", "actor": {"login": "alice", "type": "User"}, "created_at": ts(4)}
+def test_a_force_push_or_a_review_by_them_counts_and_a_mention_of_me_does_not():
+    push = {"event": "head_ref_force_pushed", "actor": {"login": "alice", "type": "User"}, "created_at": ts(4)}
     review = {"event": "reviewed", "user": {"login": "bob", "type": "User"}, "submitted_at": ts(4)}
     mention = {"event": "mentioned", "actor": {"login": ME}, "created_at": ts(5)}
     assert what(item(), [said(ME, 2), push]) == "ring"
@@ -78,17 +78,14 @@ def test_the_bell_going_on_is_not_me_acting_but_me_taking_it_off_is():
     assert what(item(labeled=True), [other]) == "clear"
 
 
-def test_a_commit_date_never_counts_on_any_sweep_only_the_push_time_does():
-    # pushed at 1:00 with a commit dated 1:15, my reply at 1:05: cleared at 1:11 and still clear at 1:41 and later
+def test_a_commit_date_never_counts_on_any_sweep():
+    # a commit dated 1:15 (any date the committer likes), my reply at 1:05: clear at 1:11, 1:41 and later
     future = {"event": "committed", "committer": {"date": "2026-12-09T01:15:00Z"}}
-    push = {"event": "pushed", "actor": {"login": "alice", "type": "User"}, "created_at": ts(1)}
     reply = dict(said(ME, 1), created_at="2026-12-09T01:05:00Z")
     for later in ("01:11", "01:41", "11:00"):
         at = NOW.replace(hour=int(later[:2]), minute=int(later[3:]))
-        assert db.decide(item(labeled=True), [future, push, reply], ME, at) == "clear"
+        assert db.decide(item(labeled=True), [future, reply], ME, at) == "clear"
     assert what(item(by=ME), [said(ME, 2), future]) is None  # a commit alone rings nothing
-    mine = {"event": "pushed", "actor": {"login": ME, "type": "User"}, "created_at": ts(3)}
-    assert what(item(labeled=True), [push, mine]) == "clear"  # my own push to their branch is me acting
 
 
 def test_a_comment_that_lands_just_before_the_clear_keeps_the_bell(monkeypatch):
@@ -141,6 +138,23 @@ def test_a_failed_label_change_is_reported_not_counted_as_done(monkeypatch):
     monkeypatch.setattr(db, "gh", gh)
     done = {n: w for n, w, _ in db.check("o/r", ME, NOW, dry=False)}
     assert done == {7: "failed to ring", 8: "clear", 9: "failed to clear"}
+
+
+def test_one_item_that_cannot_be_read_does_not_stop_the_sweep(monkeypatch):
+    import subprocess
+    broken, fine = dict(item(), number=3), dict(item(), number=4)
+
+    def pages(path):
+        if "/3/timeline" in path:
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+        return iter([] if "/timeline" in path else [broken, fine])
+
+    rang = []
+    monkeypatch.setattr(db, "pages", pages)
+    monkeypatch.setattr(db, "gh", lambda *a, data=None: rang.append(a[-1]))
+    done = {n: w for n, w, _ in db.check("o/r", ME, NOW, dry=False)}
+    assert done == {3: "failed to read", 4: "ring"}
+    assert rang == ["repos/o/r/issues/4/labels"]
 
 
 def test_a_title_cannot_add_its_own_links_to_the_summary():
