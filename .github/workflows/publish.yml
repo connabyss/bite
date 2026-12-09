@@ -69,7 +69,7 @@ jobs:
           subject-path: dist/*
 
   publish:
-    needs: build
+    needs: [build, attest]  # the provenance SECURITY.md promises exists before the files reach PyPI
     runs-on: ubuntu-latest
     environment:
       name: pypi
