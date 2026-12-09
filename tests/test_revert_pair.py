@@ -1,0 +1,80 @@
+"""A pull request that holds a commit and its revert (issue #339).
+
+Neither change reaches the merge, but the free pass checked each commit on its own: the revert re-added the test its
+target removed and was flagged as "ITS TESTS DIDN'T NOTICE", turning the check red for a pull request whose net
+change is fine. The revert is now paired with its target and skipped; the target keeps its "reverted on purpose".
+"""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import recent  # noqa: E402
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+def project(steps: list) -> Path:
+    """A git repo with one commit per (subject, {file: text or None to delete}). Returns its folder."""
+    root = Path(tempfile.mkdtemp(prefix="bite_revert_test_"))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    for subject, files in steps:
+        for name, text in files.items():
+            if text is None:
+                (root / name).unlink()
+            else:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8", newline="\n")
+        subprocess.run([*GIT, "add", "-A"], cwd=root, check=True)
+        subprocess.run([*GIT, "commit", "-q", "-m", subject], cwd=root, check=True)
+    return root
+
+
+def test_a_revert_of_a_commit_in_the_run_is_paired():
+    # git writes "This reverts commit <sha>." into the body, which is what the run reads.
+    root = project([("Start", {"shop.py": "def total(p):\n    return sum(p)\n",
+                               "tests/test_shop.py": "def test_total():\n    assert 1 + 1 == 2\n\n\ndef test_more():\n    assert 2 + 2 == 4\n"}),
+                    ("Fix totals", {"shop.py": "def total(p):\n    return round(sum(p), 2)\n",
+                                    "tests/test_shop.py": "def test_total():\n    assert 1 + 1 == 2\n"})])
+    head = subprocess.run([*GIT, "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run([*GIT, "revert", "--no-edit", head], cwd=root, check=True, capture_output=True)
+
+    cs = recent.commits(root, 10)
+    for c in cs:
+        c["code"] = ["shop.py", "tests/test_shop.py"]
+    pairs = recent.reverts_in_run(cs)
+    revert, target = cs[0], cs[1]
+    assert revert["subject"].startswith("Revert")
+    assert pairs == {revert["sha"]: target["sha"]}
+
+    kind, label, text = recent.say({"sha": revert["sha"], "subject": revert["subject"],
+                                    "undo": "reverts a commit in this run", "reverts": target["sha"]})
+    assert kind == "skip" and "reverts a commit here" in label
+    assert target["sha"][:8] in text and "keeps neither" in text
+
+
+def test_a_revert_over_other_files_is_not_paired():
+    cs = [{"sha": "b" * 40, "body": "This reverts commit " + "a" * 40 + ".", "code": ["shop.py"]},
+          {"sha": "a" * 40, "body": "", "code": ["other.py"]}]
+    assert recent.reverts_in_run(cs) == {}
+
+
+def test_a_revert_of_a_commit_outside_the_run_is_not_paired():
+    # A revert of something merged before this pull request: nothing in the run nets it out.
+    cs = [{"sha": "b" * 40, "body": "This reverts commit " + "c" * 40 + ".", "code": ["shop.py"]},
+          {"sha": "a" * 40, "body": "", "code": ["shop.py"]}]
+    assert recent.reverts_in_run(cs) == {}
+
+
+def test_a_plain_commit_is_not_paired():
+    cs = [{"sha": "b" * 40, "body": "Fixes it properly.", "code": ["shop.py"]},
+          {"sha": "a" * 40, "body": "", "code": ["shop.py"]}]
+    assert recent.reverts_in_run(cs) == {}
+
+
+def test_a_short_target_sha_is_resolved():
+    cs = [{"sha": "b" * 40, "body": "This reverts commit " + "a" * 12, "code": ["shop.py"]},
+          {"sha": "a" * 40, "body": "", "code": ["shop.py"]}]
+    assert recent.reverts_in_run(cs) == {"b" * 40: "a" * 40}

@@ -131,6 +131,7 @@ PLATFORM_CODE = re.compile(r"sys\.platform|os\.name\b|platform\.(system|mac_ver|
 VERSION_CODE = re.compile(r"version_info|hexversion|\bPY3\d*\b|\bPY2\b|PY_VERSION|python_version|sys\.version\b|"
                           r"importlib_metadata|typing_extensions|__future__")
 REVERT = re.compile(r'^(?:Revert|Reapply)\s+"', re.I)
+REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.I)
 TIDY_SKIP = "a tidy-up, so there's nothing new to check"
 # Speed-ups: tests check results, not speed, so the slower old code passing them is expected.
 SPEED = re.compile(r"^perf(\([^)]*\))?!?:|\b(faster|speed(s|ing)?[ -]?up|lazy|lazily|optimi[sz]\w*|performance)\b", re.I)
@@ -962,6 +963,25 @@ def came_back(root: Path, c: dict) -> str:
         return "replaced since"
     # "Revert ...", "fix #587 by reverting ...": done on purpose, so a note rather than the alarm
     return "reverted since" if re.search(r"(?i)\brevert", c["undone_by"]["subject"]) else "undone since"
+
+
+def reverts_in_run(cs: list) -> dict:
+    """{sha: the sha of the commit it reverts} for reverts whose target this run also checks, over the same files.
+
+    A pull request can hold a commit and its revert, and the merge keeps neither. Each commit was still checked on
+    its own, so the revert re-added the test its target removed and was flagged as a test that noticed nothing
+    (issue #339). The revert is skipped; its target is already reported as "reverted on purpose" by came_back.
+    """
+    by_sha = {c["sha"]: c for c in cs}
+    out = {}
+    for c in cs:
+        m = REVERTS.search(c.get("body") or "")
+        if not m:
+            continue
+        target = next((x for sha, x in by_sha.items() if sha.startswith(m.group(1))), None)
+        if target and target is not c and set(c.get("code") or []) == set(target.get("code") or []):
+            out[c["sha"]] = target["sha"]
+    return out
 
 
 def replaced(root: Path, sha: str, culprit: str, tests: list) -> bool:
@@ -2403,6 +2423,11 @@ def say_plain(c: dict, newest: str = "") -> tuple[str, str, str]:
     failing on an older commit are skipped, since they often get fixed later."""
     u, caught = c.get("undo", ""), c.get("caught", "")
     one = caught and " more" not in caught
+    if u == "reverts a commit in this run":
+        by = c.get("reverts", "")
+        return ("skip", "➖ reverts a commit here",
+                f"➖ This commit reverts `{by[:8]}`, which this run checks too, so the pull request keeps neither and "
+                "Bite didn't check the revert itself.")
     if u in ("undone since", "reverted since", "replaced since"):
         import html
         by = c.get("undone_by") or {}
@@ -3590,12 +3615,19 @@ def main(argv=None):
             write_comment(root, [], none="No commit claims a fix about data, money, logins, security, crashes or leaks.")
             return 0
     cs.sort(key=lambda c: -c["score"])
+    pairs = reverts_in_run(cs)  # a commit and its revert in one pull request net out (issue #339)
+    for c in cs:
+        if c["sha"] in pairs:
+            c["undo"], c["reverts"] = "reverts a commit in this run", pairs[c["sha"]]
+    if pairs:
+        print(f"  {plural(len(pairs), 'revert')} of a commit this run checks too, not checked: "
+              + ", ".join(f"{sha[:8]} (reverts {by[:8]})" for sha, by in pairs.items()), flush=True)
     logf = root / "bite_proof" / "recent_log.json"
     try:  # read before the free pass saves over it
         kept = json.loads(logf.read_text(encoding="utf-8")).get("tried", [])
     except (OSError, ValueError):
         kept = []
-    free = cs[:opt("--free-checks", 6)]
+    free = [c for c in cs if c["sha"] not in pairs][:opt("--free-checks", 6)]
     part, parts = int(shard[1]), int(shard[2])
     if parts > 1:  # one part of several: every parts-th commit, so slow commits spread across the parts
         free = free[part - 1::parts]
