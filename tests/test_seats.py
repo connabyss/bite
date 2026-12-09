@@ -84,8 +84,8 @@ def test_windows_takes_gits_bash_even_when_system32_comes_first():
         git = Path(d) / "Git"
         (git / "cmd").mkdir(parents=True)
         (git / "bin").mkdir()
-        (git / "cmd" / "git.exe").write_text("")
-        (git / "bin" / "bash.exe").write_text("")
+        (git / "cmd" / "git.exe").write_text("", encoding="utf-8")
+        (git / "bin" / "bash.exe").write_text("", encoding="utf-8")
         paths = {"git": str(git / "cmd" / "git.exe"), "bash": r"C:\Windows\System32\bash.exe"}
         got = seats.shell(windows=True, which=paths.get)
         assert Path(got) == (git / "bin" / "bash.exe").resolve()
@@ -188,7 +188,8 @@ def test_a_system_with_no_result_counts_as_broken():
     try:
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "ubuntu-latest").mkdir()
-            (Path(d) / "ubuntu-latest" / "smoke.json").write_text(json.dumps({"ok": True, "why": "", "log": ""}))
+            (Path(d) / "ubuntu-latest" / "smoke.json").write_text(json.dumps({"ok": True, "why": "", "log": ""}),
+                                                                 encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 seats.smoke_issue([d, "ubuntu-latest", "windows-latest", "--dry-run"])
@@ -206,6 +207,28 @@ def test_median_of_an_even_count_averages_the_middle_two():
     assert seats.median([1, 3]) == 2
     assert seats.median([1, 2, 9]) == 2
     assert seats.median([]) is None
+
+
+def test_smoke_survives_a_console_that_cant_print_its_log():
+    import io
+    import json
+    import os
+    import tempfile
+    saved = seats.run_script, sys.stdout, os.environ.get("SMOKE_OUT")
+    seats.run_script = lambda script, timeout: (0, "\u2713 done \ufffd", "")
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "smoke.json"
+        os.environ["SMOKE_OUT"] = str(out)
+        sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        try:
+            seats.smoke([])
+        finally:
+            seats.run_script, sys.stdout = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("SMOKE_OUT")
+            else:
+                os.environ["SMOKE_OUT"] = saved[2]
+        assert "log" in json.loads(out.read_text(encoding="utf-8")), "the result must be written"
 
 
 if __name__ == "__main__":

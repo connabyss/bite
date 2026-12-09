@@ -100,7 +100,7 @@ def match_words(entry):
     return f"all {listed} terms" if checked == listed else f"the first {checked} of the {listed} terms"
 
 
-def post(clerk, repo, st):
+def post(clerk, repo, st, week=None):
     """Posts the pending match. It stays pending until the post goes through, so a failed post is tried again."""
     p = st["pending"]
     clerk.write(clerk.gh.post, f"/repos/{repo}/issues", {
@@ -108,6 +108,8 @@ def post(clerk, repo, st):
         "body": issue_body(p["entry"], p["program"], p["out"], p["who"])})
     st["posted"] = p["a"]
     del st["pending"]
+    if week:
+        st["week"] = week  # a retry that lands counts as this week's one issue
 
 
 def issue_body(entry, program, out, who):
@@ -132,7 +134,7 @@ def run(clerk, repo):
     week = "%d-W%02d" % tuple(local.isocalendar()[:2])
     st = clerk.state.setdefault(STATE, {})
     if st.get("pending"):  # last time's match whose post failed
-        post(clerk, repo, st)
+        post(clerk, repo, st, week)
         return
     if st.get("week") == week or (local.weekday(), local.hour) < (2, 10):
         return

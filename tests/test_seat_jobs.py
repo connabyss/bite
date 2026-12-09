@@ -184,3 +184,58 @@ def test_scout_keeps_a_match_whose_post_failed_and_posts_it_next_time():
 def test_scout_keeps_model_text_inside_its_code_block():
     body = scout.issue_body(ENTRY, "1 2 3\n```\n# not code anymore", "1 2 3", "m")
     assert "````\n1 2 3\n```\n# not code anymore\n````" in body
+
+
+class Brain:
+    def local_up(self):
+        return True
+
+
+def test_taste_is_marked_done_only_after_its_post_goes_through(monkeypatch):
+    monkeypatch.setattr(ch_sim, "load", lambda: [{"item": "x", "verdict": "yes"}] * 6)
+    monkeypatch.setattr(ch_sim, "evaluate", lambda cfg: {"accuracy": 0.5, "right": 1, "cases": 2, "learned_from": 4})
+    gh = FakeGH(fail=["/issues/1/comments"])
+    clerk = FakeClerk(gh)
+    clerk.brain = Brain()
+    try:
+        ch_sim.run(clerk, "connabyss/bite")
+    except OSError:
+        pass
+    assert "month" not in clerk.state["taste"], "a failed post must be tried again"
+    gh.fail.clear()
+    ch_sim.run(clerk, "connabyss/bite")
+    assert gh.posts == ["/repos/connabyss/bite/issues/1/comments"] and clerk.state["taste"]["verdicts"] == 6
+
+
+def test_taste_off_takes_away_the_vote(monkeypatch, tmp_path):
+    monkeypatch.setattr(ch_sim, "HERE", tmp_path)
+    monkeypatch.setattr(ch_sim, "current_score", lambda: {"accuracy": 0.9, "cases": 10, "model": "m"})
+    monkeypatch.setattr(ch_sim, "load", lambda: [])
+    monkeypatch.setattr(ch_sim, "ask", lambda *a: {"verdict": "yes", "why": "fits"})
+    assert ch_sim.vote({"lmstudio_model": "m"}, "idea")[0] == "yes"
+    (tmp_path / "TASTE_OFF").write_text("", encoding="utf-8")
+    assert ch_sim.vote({"lmstudio_model": "m"}, "idea")[0] is None
+
+
+def test_scout_tries_again_when_the_copy_fails(monkeypatch):
+    monkeypatch.setattr(scout, "fetch", lambda url: [])
+    clerk = FakeClerk(FakeGH())
+    clerk.brain = Brain()
+    clerk._now = clerk._now.replace(day=6)  # a Wednesday
+    clerk.cfg.update(lmstudio_url="u")
+
+    def broken(repo):
+        raise OSError("git said no")
+    clerk.fresh_copy = broken
+    try:
+        scout.run(clerk, scout.REPO)
+    except OSError:
+        pass
+    assert "week" not in clerk.state.get(scout.STATE, {}), "a failed copy must not use up the week"
+
+
+def test_a_late_retry_counts_as_the_new_weeks_issue():
+    clerk = FakeClerk(FakeGH())
+    st = {"week": "2027-W01", "pending": {"a": "A390001", "entry": ENTRY, "program": "p", "out": "o", "who": "m"}}
+    scout.post(clerk, "connabyss/trawl", st, "2027-W02")
+    assert st["week"] == "2027-W02"
