@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -170,7 +171,8 @@ def smoke(argv):
     expects += CONFIG["smoke"].get("expect", [])  # what a working quick start always prints
     print("\n".join(script))
     print("----- running in a clean folder -----", flush=True)
-    r = subprocess.run(["bash", "-c", "\n".join(script)], capture_output=True, text=True, encoding="utf-8",
+    # the full path: on Windows a bare "bash" finds System32's WSL launcher before Git's bash
+    r = subprocess.run([shutil.which("bash") or "bash", "-c", "\n".join(script)], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=CONFIG["smoke"].get("timeout", 900))
     log = (r.stdout + r.stderr)[-6000:]
     print(log)
