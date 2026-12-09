@@ -227,7 +227,8 @@ def run(cfg, state, now, log, token_for, clock=time.time, issue_token_for=None):
         return []
     if not handoff or max(now, clock()) > handoff["until"]:
         # no handoff, or it ran out: Claude does the merging again. Log lines a failed update left behind still go out.
-        flush(cfg, issues, st, [], now, dry_run, log)
+        # Suggestion commits still waiting on CI are handed back to Claude in the log, not touched.
+        flush(cfg, issues, st, night_suggest.leftovers(st), now, dry_run, log)
         return []
     allowed = {(i["repo"], i["pr"]): i["sha"] for i in handoff["merge"]}
 

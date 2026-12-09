@@ -40,6 +40,7 @@ class Fake:
         self.file = "a = 1\nb = []\n"
         self.head, self.puts, self.conclusion = SHA, [], conclusion
         self.author, self.head_repo = author, head_repo
+        self.fail_put, self.pushed = False, None
         self.gh = self
 
     def get(self, path):
@@ -57,15 +58,18 @@ class Fake:
 
     def call(self, method, path, data):
         assert method == "PUT" and path == "/repos/connabyss/bite/contents/x.py" and data["branch"] == "fix"
+        if self.fail_put:
+            raise OSError("GitHub said no")
+        parent = self.pushed or self.head
         self.file = base64.b64decode(data["content"]).decode()
         self.puts.append(self.file)
         self.head = NEW if len(self.puts) == 1 else "d" * 40
-        return {"commit": {"sha": self.head}, "content": {"sha": f"blob{len(self.puts) + 1}"}}
+        return {"commit": {"sha": self.head, "parents": [{"sha": parent}]}, "content": {"sha": f"blob{len(self.puts) + 1}"}}
 
 
-def shift(gh, st, logs):
+def shift(gh, st, logs, dry_run=False, stopped=lambda: False):
     item = {"repo": "connabyss/bite", "pr": 7, "sha": SHA}
-    return ns.run(lambda r: gh, [item], st, "connabyss", set(), False, logs.append, lambda: False)
+    return ns.run(lambda r: gh, [item], st, "connabyss", set(), dry_run, logs.append, stopped)
 
 
 def test_applied_and_kept_when_ci_goes_green():
@@ -103,3 +107,66 @@ def test_the_handoff_carries_the_suggest_list():
     h = night_shift.parse_handoff('```json\n{"until": "2030-01-01T00:00:00Z", "merge": [], '
                                   '"suggest": [{"repo": "connabyss/Bite", "pr": 7, "sha": "' + SHA + '"}, {"pr": "x"}]}\n```')
     assert h["suggest"] == [{"repo": "connabyss/bite", "pr": 7, "sha": SHA}]
+
+
+def test_backticks_inside_the_suggested_code_dont_cut_the_block_short():
+    body = 'Fix it.\n````suggestion\nFENCE = "```"\n````'
+    assert ns.suggestions([note(body)], SHA)[0]["text"] == 'FENCE = "```"\n'
+    assert ns.suggestions([note("```suggestion\nnever closed\n")], SHA) == []
+
+
+def test_a_dry_run_writes_nothing_not_even_a_put_back():
+    gh, st, logs = Fake(conclusion="failure"), {}, []
+    shift(gh, st, logs)
+    shift(gh, st, logs, dry_run=True)
+    assert len(gh.puts) == 1 and st["suggest_watch"], "the watch waits for a live pass"
+    shift(gh, st, logs)
+    assert gh.file == "a = 1\nb = []\n" and not st["suggest_watch"]
+
+
+def test_the_off_switch_stops_the_next_write():
+    gh, st = Fake(), {}
+    shift(gh, st, [], stopped=lambda: True)
+    assert gh.puts == []
+    gh, st = Fake(conclusion="failure"), {}
+    shift(gh, st, [])
+    shift(gh, st, [], stopped=lambda: True)  # CI is red, but the switch is on before the put-back
+    assert len(gh.puts) == 1 and st["suggest_watch"][0]["phase"] == "restore", "picks up the put-back next pass"
+    shift(gh, st, [])
+    assert gh.file == "a = 1\nb = []\n" and not st["suggest_watch"]
+
+
+def test_a_put_back_that_fails_halfway_resumes_instead_of_calling_it_a_stranger_push():
+    gh, st = Fake(conclusion="failure"), {}
+    shift(gh, st, [])
+    gh.fail_put = True
+    shift(gh, st, [])
+    assert st["suggest_watch"] and st["suggest_watch"][0]["phase"] == "restore"
+    gh.fail_put = False
+    lines = shift(gh, st, [])
+    assert gh.file == "a = 1\nb = []\n" and "put back" in lines[0]
+
+
+def test_a_commit_that_lands_on_someone_elses_push_is_handed_to_claude():
+    gh, st = Fake(), {}
+    gh.pushed = "e" * 40
+    shift(gh, st, [])
+    rec = st["suggest_watch"][0]
+    assert rec["moved"] and rec["files"], "the commit is recorded, not lost"
+    lines = shift(gh, st, [])
+    assert "someone pushed" in lines[0] and not st["suggest_watch"] and len(gh.puts) == 1
+
+
+def test_checks_it_couldnt_read_to_the_end_are_never_green():
+    class Paged:
+        def get(self, path):
+            return {"total_count": 150, "check_runs": [{"status": "completed", "conclusion": "success"}] * 100} \
+                if "page=2" not in path else {"total_count": 150, "check_runs": []}
+    assert ns.checks(Paged(), "connabyss/bite", SHA) == "waiting"
+
+
+def test_when_the_shift_ends_a_waiting_suggestion_goes_to_claude_untouched():
+    gh, st = Fake(), {}
+    shift(gh, st, [])
+    lines = ns.leftovers(st)
+    assert "shift ended" in lines[0] and not st["suggest_watch"] and len(gh.puts) == 1

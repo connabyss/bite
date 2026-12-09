@@ -11,7 +11,9 @@ puts those lines in place of the lines the comment points at, and commits each c
 code, no model: a comment with no suggestion block, or two blocks, or lines that overlap another suggestion, is
 skipped. On a later pass it looks at the checks on the new head: all green, it keeps the commit; anything red, it puts
 every file back the way it was and leaves a note for Claude in the night shift log. A push by anyone else in between
-means hands off: it leaves the branch alone and says so.
+means hands off: it leaves the branch alone and says so. Every write checks the off switch first, every commit is
+checked to sit right on the head it expected, and a put-back that stops halfway picks up where it left off next pass.
+A dry run writes nothing, watches included.
 """
 import base64
 import re
@@ -20,9 +22,36 @@ import urllib.error
 BOT = "coderabbitai[bot]"
 OUR_BOTS = {"connabyss-bots[bot]", "night-clerk-bite[bot]"}
 GREEN = {"success", "skipped", "neutral"}
-BLOCK = re.compile(r"```suggestion[^\n]*\n(.*?)```", re.S)
+OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})suggestion\b[^\n]*$")
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
+
+
+class Moved(ValueError):
+    """Someone else pushed to the branch between our check and our commit."""
+
+
+def blocks(body):
+    """Every ```suggestion block's text. A block ends only at a fence of the same mark, at least as long, alone on
+    its line, so backticks inside the suggested code don't cut it short. An unclosed block counts as unreadable."""
+    out, lines, i = [], body.split("\n"), 0
+    while i < len(lines):
+        m = OPEN.match(lines[i].rstrip("\r"))
+        i += 1
+        if not m:
+            continue
+        mark, got = m.group(1), []
+        while i < len(lines):
+            line = lines[i].rstrip("\r")
+            i += 1
+            close = line.strip()
+            if close and set(close) == {mark[0]} and len(close) >= len(mark):
+                out.append("".join(x + "\n" for x in got))
+                break
+            got.append(line)
+        else:
+            out.append(None)
+    return out
 
 
 def parse(handoff_json):
@@ -44,12 +73,12 @@ def suggestions(comments, sha):
     for c in comments:
         if (c.get("user") or {}).get("login") != BOT or c.get("commit_id") != sha or c.get("side", "RIGHT") != "RIGHT":
             continue
-        blocks = BLOCK.findall(c.get("body") or "")
+        found = blocks(c.get("body") or "")
         end = c.get("line")
-        if len(blocks) != 1 or not end or not c.get("path"):
+        if len(found) != 1 or found[0] is None or not end or not c.get("path"):
             continue  # fuzzy advice, or more than one way to read it: skipped
         out.append({"path": c["path"], "start": int(c.get("start_line") or end), "end": int(end),
-                    "text": blocks[0]})
+                    "text": found[0]})
     return out
 
 
@@ -78,81 +107,121 @@ def ours(p, repo, owner):
 
 
 def checks(gh, repo, sha):
-    """"green", "red" or "waiting" for every check on that commit."""
-    runs = (gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100") or {}).get("check_runs") or []
-    if not runs or any(r.get("status") != "completed" for r in runs):
+    """"green", "red" or "waiting" for every check on that commit. Reads every page; a listing it couldn't read to
+    the end is "waiting", never green, because the run it missed might be red."""
+    runs, total, page = [], 0, 1
+    while True:
+        got = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}") or {}
+        runs += got.get("check_runs") or []
+        total = max(total, int(got.get("total_count") or 0))
+        if len(runs) >= total or not got.get("check_runs") or page >= 10:
+            break
+        page += 1
+    if not runs or len(runs) < total or any(r.get("status") != "completed" for r in runs):
         return "waiting"
     return "green" if all(r.get("conclusion") in GREEN for r in runs) else "red"
 
 
-def put_file(gh, repo, path, branch, content_b64, blob_sha, message):
+def put_file(gh, repo, path, branch, content_b64, blob_sha, message, expect):
+    """One commit on the branch. The Contents API can't pin the branch's head, so the new commit's parent is checked:
+    if it isn't the head we expected, someone pushed in between and Moved is raised."""
     if branch in ("main", "master"):
         raise PermissionError(f"night shift never commits to {branch}")
     got = gh.gh.call("PUT", f"/repos/{repo}/contents/{path}",
                      {"message": message, "content": content_b64, "sha": blob_sha, "branch": branch})
-    return got["commit"]["sha"], got["content"]["sha"]
+    commit = got["commit"]
+    parents = [x.get("sha") for x in commit.get("parents") or []]
+    return commit["sha"], got["content"]["sha"], parents == [expect]
 
 
-def start(gh, item, owner, never, log):
-    """Apply the suggestions on one listed pull request. Returns the record to watch, or None (with why logged)."""
+def start(gh, item, owner, never, log, stopped, rec):
+    """Apply the suggestions on one listed pull request. Fills rec as each file lands (so a failure halfway still
+    leaves a record to watch and put back) and returns True if anything was committed."""
     repo, pr, sha = item["repo"], item["pr"], item["sha"]
     if repo in never:
-        return None
+        return False
     p = gh.get(f"/repos/{repo}/pulls/{pr}")
     if p.get("state") != "open" or (p.get("head") or {}).get("sha") != sha or not ours(p, repo, owner):
         log(f"night shift: suggestions on {repo}#{pr} skipped: not open, moved past {sha[:7]}, or not our own")
-        return None
+        return False
     sugs = suggestions(gh.pages(f"/repos/{repo}/pulls/{pr}/comments"), sha)
-    if not sugs:
-        return None
-    branch, files, head = p["head"]["ref"], {}, sha
-    if branch == (p.get("base") or {}).get("ref"):
-        return None
+    branch = p["head"]["ref"]
+    if not sugs or branch == (p.get("base") or {}).get("ref"):
+        return False
+    rec.update(branch=branch, head=sha)
     for path in sorted({s["path"] for s in sugs}):
-        got = gh.get(f"/repos/{repo}/contents/{path}?ref={head}")
+        got = gh.get(f"/repos/{repo}/contents/{path}?ref={rec['head']}")
         old = base64.b64decode(got["content"]).decode("utf-8")
         new = apply(old, [s for s in sugs if s["path"] == path])
         if new is None or new == old:
             log(f"night shift: a suggestion on {repo}#{pr} in {path} didn't fit, skipped")
             continue
-        head, blob = put_file(gh, repo, path, branch, base64.b64encode(new.encode("utf-8")).decode(), got["sha"],
-                              f"Apply CodeRabbit's suggestion in {path} (night shift)")
-        files[path] = {"old": got["content"].replace("\n", ""), "blob": blob}
-    if not files:
-        return None
-    log(f"night shift: applied CodeRabbit's suggestions on {repo}#{pr} ({', '.join(files)}), now {head[:7]}")
-    return {"repo": repo, "pr": pr, "branch": branch, "head": head, "files": files}
+        if stopped():
+            log(f"night shift: stopped before the next suggestion on {repo}#{pr}")
+            break
+        head, blob, clean = put_file(gh, repo, path, branch, base64.b64encode(new.encode("utf-8")).decode(),
+                                     got["sha"], f"Apply CodeRabbit's suggestion in {path} (night shift)", rec["head"])
+        rec["files"][path] = {"old": got["content"].replace("\n", ""), "blob": blob}
+        rec["head"] = head
+        if not clean:
+            rec["moved"] = True
+            raise Moved(f"someone pushed to {repo}#{pr} while the suggestions went in")
+    if rec["files"]:
+        log(f"night shift: applied CodeRabbit's suggestions on {repo}#{pr} ({', '.join(rec['files'])}), "
+            f"now {rec['head'][:7]}")
+    return bool(rec["files"])
 
 
-def watch(gh, rec, log):
+def watch(gh, rec, log, stopped):
     """A later pass: keep, put back, or wait. Returns (done, line for the handoff log or None)."""
     repo, pr = rec["repo"], rec["pr"]
     p = gh.get(f"/repos/{repo}/pulls/{pr}")
-    if (p.get("head") or {}).get("sha") != rec["head"]:
-        return True, f"{repo}#{pr}: someone pushed after the suggestion commit, so it's left as it is (Claude, check it)"
-    state = checks(gh, repo, rec["head"])
-    if state == "waiting":
-        return False, None
-    if state == "green":
-        log(f"night shift: CodeRabbit's suggestions on {repo}#{pr} kept, CI green")
-        return True, f"applied CodeRabbit's suggestions on {repo}#{pr}, CI green, kept at `{rec['head'][:7]}`"
-    for path, f in rec["files"].items():
-        put_file(gh, repo, path, rec["branch"], f["old"], f["blob"],
-                 f"Put {path} back: CodeRabbit's suggestion turned CI red (night shift)")
+    if rec.get("moved") or (p.get("head") or {}).get("sha") != rec["head"]:
+        left = f" ({', '.join(rec['files'])} still to put back)" if rec.get("phase") == "restore" else ""
+        return True, (f"{repo}#{pr}: someone pushed around the suggestion commit, so it's left as it is{left} "
+                      "(Claude, check it)")
+    if rec.get("phase") != "restore":
+        state = checks(gh, repo, rec["head"])
+        if state == "waiting":
+            return False, None
+        if state == "green":
+            log(f"night shift: CodeRabbit's suggestions on {repo}#{pr} kept, CI green")
+            return True, f"applied CodeRabbit's suggestions on {repo}#{pr}, CI green, kept at `{rec['head'][:7]}`"
+        rec["phase"], rec["red"] = "restore", rec["head"]
+    for path in list(rec["files"]):
+        if stopped():
+            return False, None  # picks up here next pass
+        f = rec["files"][path]
+        head, _, clean = put_file(gh, repo, path, rec["branch"], f["old"], f["blob"],
+                                  f"Put {path} back: CodeRabbit's suggestion turned CI red (night shift)", rec["head"])
+        rec["head"] = head
+        del rec["files"][path]  # saved progress: a failure on the next file resumes from here
+        if not clean:
+            rec["moved"] = True
+            return True, f"{repo}#{pr}: someone pushed while the suggestions were being put back (Claude, check it)"
     log(f"night shift: CodeRabbit's suggestions on {repo}#{pr} turned CI red, put back")
-    return True, (f"{repo}#{pr}: CodeRabbit's suggestions turned CI red at `{rec['head'][:7]}`, so they're put back. "
+    return True, (f"{repo}#{pr}: CodeRabbit's suggestions turned CI red at `{rec['red'][:7]}`, so they're put back. "
                   "Claude, look at it.")
 
 
+ERRORS = (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError)
+
+
 def run(gh_for, items, st, owner, never, dry_run, log, stopped):
-    """One pass over the "suggest" list. st is the night shift's saved state. Returns lines for the handoff log."""
+    """One pass over the "suggest" list. st is the night shift's saved state. Returns lines for the handoff log.
+    A dry run writes nothing: watches wait untouched for a live pass."""
     st.setdefault("suggest_done", [])
     st.setdefault("suggest_watch", [])
     lines = []
+    if dry_run:
+        for item in items:
+            if f"{item['repo']}#{item['pr']}@{item['sha']}" not in st["suggest_done"]:
+                log(f"night shift (dry run): would apply CodeRabbit's suggestions on {item['repo']}#{item['pr']}")
+        return lines
     for rec in list(st["suggest_watch"]):
         try:
-            done, line = watch(gh_for(rec["repo"]), rec, log)
-        except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
+            done, line = watch(gh_for(rec["repo"]), rec, log, stopped)
+        except ERRORS as e:
             log(f"~ night shift: watching {rec['repo']}#{rec['pr']} skipped this pass: {e}")
             continue
         if done:
@@ -161,17 +230,27 @@ def run(gh_for, items, st, owner, never, dry_run, log, stopped):
             lines.append(line)
     for item in items:
         key = f"{item['repo']}#{item['pr']}@{item['sha']}"
-        if key in st["suggest_done"] or stopped():
+        if key in st["suggest_done"]:
             continue
-        if dry_run:
-            log(f"night shift (dry run): would apply CodeRabbit's suggestions on {item['repo']}#{item['pr']}")
-            continue
+        if stopped():
+            break
+        rec = {"repo": item["repo"], "pr": item["pr"], "branch": None, "head": item["sha"], "files": {}}
         try:
-            rec = start(gh_for(item["repo"]), item, owner, never, log)
-        except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
-            log(f"~ night shift: suggestions on {item['repo']}#{item['pr']} skipped this pass: {e}")
-            continue
+            start(gh_for(item["repo"]), item, owner, never, log, stopped, rec)
+        except ERRORS as e:
+            log(f"~ night shift: suggestions on {item['repo']}#{item['pr']} stopped this pass: {e}")
+            if not rec["files"]:
+                continue  # nothing written: try again next pass
         st["suggest_done"].append(key)
-        if rec:
+        if rec["files"]:
             st["suggest_watch"].append(rec)
     return lines
+
+
+def leftovers(st):
+    """When the shift ends with suggestion commits still waiting on CI: one line each for Claude, and the watch ends
+    (an expired handoff writes nothing to a branch)."""
+    out = [f"{r['repo']}#{r['pr']}: the shift ended while CodeRabbit's suggestions at `{r['head'][:7]}` were still "
+           "waiting on CI (Claude, check it)" for r in st.get("suggest_watch") or []]
+    st["suggest_watch"] = []
+    return out
