@@ -18,7 +18,9 @@ WINDOW_HOURS = 26  # new outside activity this recent rings; older rings only if
 # Events that say nothing about who acted: "mentioned" and "subscribed" name the person mentioned, not the writer.
 NOT_ACTING = {"mentioned", "subscribed", "unsubscribed"}
 # Outside activity that wants an answer. Labels, assignments and renames by someone else don't.
-OUTSIDE = {"commented", "committed", "reviewed", "line-commented", "reopened", "ready_for_review",
+# Commits don't count by their git date (the committer can type any date). A push counts as "pushed", timed by
+# GitHub when the pull request's checks started on it (see last_push).
+OUTSIDE = {"commented", "pushed", "reviewed", "line-commented", "reopened", "ready_for_review",
            "head_ref_force_pushed"}
 
 
@@ -54,9 +56,8 @@ def is_bot(user):
 def who_and_when(e, author):
     """(user, time) for one timeline event, or (None, None) when it has neither."""
     kind = e.get("event")
-    if kind == "committed":  # commits carry a git author, not a GitHub login: the pull request's author pushed
-        when = (e.get("committer") or e.get("author") or {}).get("date")
-        return author, when
+    if kind == "committed":  # its date is the committer's own say-so: a push is counted from last_push instead
+        return None, None
     if kind == "line-commented":
         comments = e.get("comments") or [{}]
         last = comments[-1]
@@ -79,8 +80,6 @@ def decide(item, events, owner, now, window_hours=WINDOW_HOURS):
         user, when = who_and_when(e, author)
         if not when or not user:
             continue
-        if kind == "committed" and parse(when) > now:
-            continue  # a git date is whatever the committer typed: one from the future would ring forever
         if user.get("login") == owner:
             # the bell's own label going on or off isn't the maintainer acting, unless they took it off themselves
             if not (kind == "labeled" and (e.get("label") or {}).get("name") == LABEL):
@@ -101,15 +100,42 @@ def decide(item, events, owner, now, window_hours=WINDOW_HOURS):
     return None
 
 
+def last_push(repo, n):
+    """A "pushed" event for a pull request's newest push: who pushed it and when, as GitHub saw it (its first
+    pull_request run), never the commit's own date. None for an issue or when no run started yet."""
+    head = gh(f"repos/{repo}/pulls/{n}")["head"]["sha"]
+    runs = [r for r in gh(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100")["workflow_runs"]
+            if r.get("event") in ("pull_request", "pull_request_target")]
+    if not runs:
+        return None
+    first = min(runs, key=lambda r: r["created_at"])
+    return {"event": "pushed", "actor": first.get("triggering_actor") or first.get("actor"),
+            "created_at": first["created_at"]}
+
+
+def timeline(repo, n, item):
+    events = list(pages(f"repos/{repo}/issues/{n}/timeline"))
+    if "pull_request" in item:
+        push = last_push(repo, n)
+        if push:
+            events.append(push)
+    return events
+
+
 def check(repo, owner, now, dry):
     since = (now - dt.timedelta(hours=WINDOW_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     items = {i["number"]: i for i in pages(f"repos/{repo}/issues?state=all&since={since}")}
     items.update({i["number"]: i for i in pages(f"repos/{repo}/issues?state=all&labels={LABEL}")})
     done = []
     for n, item in sorted(items.items()):
-        what = decide(item, list(pages(f"repos/{repo}/issues/{n}/timeline")), owner, now)
+        what = decide(item, timeline(repo, n, item), owner, now)
         if what is None:
             continue
+        if what == "clear" and not dry:
+            # Look again right before clearing: a comment that landed since the first read keeps the bell on.
+            fresh = gh(f"repos/{repo}/issues/{n}")
+            if decide(fresh, timeline(repo, n, fresh), owner, now) != "clear":
+                continue
         if not dry:
             try:
                 if what == "ring":

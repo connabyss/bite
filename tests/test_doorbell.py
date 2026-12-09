@@ -61,7 +61,7 @@ def test_closing_or_merging_answers_it_but_a_later_comment_rings():
 
 
 def test_a_push_or_a_review_by_them_counts_and_a_mention_of_me_does_not():
-    push = {"event": "committed", "committer": {"date": ts(4)}}
+    push = {"event": "pushed", "actor": {"login": "alice", "type": "User"}, "created_at": ts(4)}
     review = {"event": "reviewed", "user": {"login": "bob", "type": "User"}, "submitted_at": ts(4)}
     mention = {"event": "mentioned", "actor": {"login": ME}, "created_at": ts(5)}
     assert what(item(), [said(ME, 2), push]) == "ring"
@@ -78,9 +78,39 @@ def test_the_bell_going_on_is_not_me_acting_but_me_taking_it_off_is():
     assert what(item(labeled=True), [other]) == "clear"
 
 
-def test_a_commit_dated_in_the_future_does_not_outlast_my_reply():
-    future = {"event": "committed", "committer": {"date": ts(9, day=30)}}
-    assert what(item(labeled=True), [future, said(ME, 2)]) == "clear"
+def test_a_commit_date_never_counts_on_any_sweep_only_the_push_time_does():
+    # pushed at 1:00 with a commit dated 1:15, my reply at 1:05: cleared at 1:11 and still clear at 1:41 and later
+    future = {"event": "committed", "committer": {"date": "2026-12-09T01:15:00Z"}}
+    push = {"event": "pushed", "actor": {"login": "alice", "type": "User"}, "created_at": ts(1)}
+    reply = dict(said(ME, 1), created_at="2026-12-09T01:05:00Z")
+    for later in ("01:11", "01:41", "11:00"):
+        at = NOW.replace(hour=int(later[:2]), minute=int(later[3:]))
+        assert db.decide(item(labeled=True), [future, push, reply], ME, at) == "clear"
+    assert what(item(by=ME), [said(ME, 2), future]) is None  # a commit alone rings nothing
+    mine = {"event": "pushed", "actor": {"login": ME, "type": "User"}, "created_at": ts(3)}
+    assert what(item(labeled=True), [push, mine]) == "clear"  # my own push to their branch is me acting
+
+
+def test_a_comment_that_lands_just_before_the_clear_keeps_the_bell(monkeypatch):
+    reads = []
+
+    def pages(path):
+        if "/timeline" in path:
+            reads.append(path)
+            return iter([said(ME, 2)] if len(reads) == 1 else [said(ME, 2), said("alice", 3)])
+        return iter([dict(item(labeled=True), number=5)])
+
+    calls = []
+
+    def gh(*args, data=None):
+        calls.append(args)
+        if args[-1].endswith("/issues/5"):
+            return dict(item(labeled=True), number=5)
+
+    monkeypatch.setattr(db, "pages", pages)
+    monkeypatch.setattr(db, "gh", gh)
+    assert db.check("o/r", ME, NOW, dry=False) == []
+    assert not [a for a in calls if "DELETE" in a]
 
 
 def test_a_failed_label_change_is_reported_not_counted_as_done(monkeypatch):
@@ -98,6 +128,8 @@ def test_a_failed_label_change_is_reported_not_counted_as_done(monkeypatch):
 
     def gh(*args, data=None):
         path = args[-1]
+        if path.endswith(("/8", "/9")):
+            return stuck
         if path.endswith("/7/labels"):
             raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 403: Resource not accessible")
         if "/8/labels/" in path:
