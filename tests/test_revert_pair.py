@@ -199,3 +199,20 @@ def test_a_comparison_git_cannot_start_keeps_the_revert_checked(monkeypatch):
 
     monkeypatch.setattr(recent.repo, "git", no_room)
     assert recent.reverts_in_run(cs, root) == {}
+
+
+def test_a_file_name_like_a_pattern_is_compared_as_that_file():
+    # "a[1].py" read as a pattern also matches "a1.py", which changed in between: the exact undo would look inexact.
+    root = project([("Start", {"a[1].py": "X = 1\n", "a1.py": "Y = 1\n"}),
+                    ("Change X", {"a[1].py": "X = 2\n"}),
+                    ("Change Y", {"a1.py": "Y = 2\n"})])
+
+    def git(*args):
+        return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+    a = git("rev-parse", "HEAD~1")
+    git("revert", "--no-edit", a)
+    cs = recent.commits(root, 10)
+    for commit in cs:
+        commit["code"] = ["a1.py"] if commit["subject"] == "Change Y" else ["a[1].py"]
+    assert recent.reverts_in_run(cs, root) == {cs[0]["sha"]: a}
