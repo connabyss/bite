@@ -53,6 +53,7 @@ import trawl_teammate  # noqa: E402  (lives next to this file)
 import siege_house  # noqa: E402  (lives next to this file)
 import hunt_status  # noqa: E402  (lives next to this file)
 import wake  # noqa: E402  (lives next to this file)
+import explain_back  # noqa: E402  (lives next to this file)
 
 HERE = Path(__file__).resolve().parent
 API = "https://api.github.com"
@@ -79,7 +80,7 @@ DEFAULTS = {
     # so a verdict about code that was just fixed is weighed again within about a minute (0 turns it off)
     "watch_seconds": 60,
     "jobs": {"explain": True, "digest": True, "label": True, "referee": True, "idea": True, "shelf": False, "teammate": False,
-             "trawl_teammate": False, "siege": True, "hunt": False, "wake": False},
+             "trawl_teammate": False, "siege": True, "hunt": False, "wake": False, "explain_back": False},
     "dry_run": True,
     # the starter shelf runs on the first pass at or after this hour, PC time, with up to shelf_tries model
     # answers per repo per day; it keeps fresh copies of the repos here to check ideas against
@@ -101,6 +102,9 @@ DEFAULTS = {
     # wake.py: workflows to start when GitHub's timer skipped them, as {"repo", "workflow", "every_minutes"};
     # needs the app installed there with Actions: write
     "wake": [],
+    # explain_back.py: a stranger's read (local model) of the pages a pull request changes, from the ship gate's
+    # text on each repo's gate-shots branch. Repos not in "repos" get only this job (the app must be installed).
+    "explain_back_repos": [],
     # only the model the other jobs already keep loaded: asking another one makes LM Studio swap it out on a
     # 12 GB card, and every other job fails until it's back (seen on the first night)
     "siege_models": ["openai/gpt-oss-20b"],
@@ -487,7 +491,8 @@ REF_CALLS = ("fix it", "skip it", "maintainer decides")
 CARD = "<!-- night-clerk -->"
 CUT = "<!-- night-clerk:cut -->"
 MOVED = "<!-- night-clerk:moved -->\n<sub>Night Clerk moved this note into its one comment on this page.</sub>"
-CARD_ORDER = ("<!-- night-clerk:pf-teammate -->", "<!-- night-clerk:trawl-teammate -->", REF_MARK, MARK)
+CARD_ORDER = ("<!-- night-clerk:pf-teammate -->", "<!-- night-clerk:trawl-teammate -->", REF_MARK, MARK,
+              explain_back.MARK)
 
 
 def card_sections(body):
@@ -674,7 +679,8 @@ class Clerk:
             return
         self.retry_retirements()
         for repo in self.cfg["repos"]:
-            for job in ("explain", "label", "referee", "idea", "shelf", "teammate", "trawl_teammate", "siege", "hunt"):
+            for job in ("explain", "label", "referee", "idea", "shelf", "teammate", "trawl_teammate", "siege", "hunt",
+                        "explain_back"):
                 if self.cfg["jobs"].get(job):
                     try:
                         getattr(self, f"{job}_all")(repo)
@@ -1070,6 +1076,10 @@ class Clerk:
         pf_teammate.run(self, repo)
 
     # the Siege house models (siege_house.py): local models attack Past Forever's Siege, one loop each a day
+    # explain it back (explain_back.py): a stranger's read of the pages a pull request changes
+    def explain_back_all(self, repo):
+        explain_back.run(self, repo, clean=clean)
+
     def siege_all(self, repo):
         siege_house.run(self, repo)
 
@@ -1149,6 +1159,14 @@ def run_repos(cfg, brain, state, now, log, token_for=None, quick=False):
             log(f"~ {repo} stopped this pass: {e}. Trying again next pass.")
             forget(repo)  # it may have been the token: ask for a fresh one next time
         if getattr(gh, "rejected", False):  # a 401 the jobs caught and logged themselves
+            forget(repo)
+    if quick or not cfg["jobs"].get("explain_back"):
+        return
+    for repo in [r for r in cfg.get("explain_back_repos", []) if r not in cfg["repos"]]:  # this job only
+        try:
+            Clerk({**cfg, "repos": [repo]}, token_for(cfg, repo), brain, state, now, log).explain_back_all(repo)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            log(f"~ explain-back skipped {repo} this pass: {e}")
             forget(repo)
 
 

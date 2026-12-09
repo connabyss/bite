@@ -190,3 +190,17 @@ GitHub's timer did start counts, so nothing runs twice.
 - `every_minutes` is at least 10. Set it a little above the workflow's own schedule (32 for a half-hourly one), so
   GitHub's timer goes first when it works.
 - Off switch: a file named `WAKE_OFF` next to the bot, or `"wake": false` in `jobs`.
+
+## Explain it back (job `explain_back`)
+
+The ship gate (`.github/workflows/ship-gate.yml` in each repo) screenshots every page a pull request changes and
+leaves the page text on that repo's `gate-shots` branch. This job has the local model read that text like a
+stranger who doesn't code: what is this page, what does it want me to do, which words would lose me? Then,
+separately, it compares that blind read with what the pull request says it's for. The answer goes in Night Clerk's
+one comment as an "Explain it back" section, refreshed on each new commit.
+
+- Repos: `explain_back_repos` in night_clerk.json. A repo there that isn't in `repos` gets only this job. The app
+  must be installed on it (Pull requests: write).
+- Only same-repo branches: the gate publishes text only for those.
+- Jargon the model names is kept only if the words are really on the page.
+- Free: LM Studio only. Off switch: a file named `EXPLAIN_BACK_OFF` next to the bot, or `"explain_back": false` in `jobs`.
