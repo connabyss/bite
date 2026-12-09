@@ -258,7 +258,9 @@ COLLECT_JS = r"""
     const b = el.getBoundingClientRect();
     // a picture that didn't load shrinks to its alt text, so it's kept whatever its size
     const broken = el.tagName === 'IMG' && !!(el.currentSrc || el.src) && !(el.complete && el.naturalWidth);
-    if (opac(el) < 0.05 || b.width === 0 || !broken && (b.width < 80 || b.height < 24)) continue;
+    // a broken picture with empty alt and no size can be 0 px wide: it still counts unless it isn't drawn at all
+    if (opac(el) < 0.05 || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden'
+        || !broken && (b.width < 80 || b.height < 24)) continue;
     out.images.push({url: (el.currentSrc || el.src || '').toString(), natural: el.naturalWidth || 0,
                      src: (el.currentSrc || el.src || el.getAttribute('href') || el.tagName.toLowerCase()).toString().split('?')[0],
                      alt: el.getAttribute('alt') || '', broken, rect: [b.left + sx, b.top + sy, b.width, b.height]});
@@ -718,6 +720,7 @@ def cmd_selftest(args):
         "two faint styles on one element add up": lambda f: f["check"] == "contrast" and "pale" in f["sel"] and f["count"] == 2
             and f["example"].startswith("Paler"),
         "a picture that didn't load": lambda f: f["check"] == "unchecked" and "missing-picture" in f["target"],
+        "a picture that didn't load, with no alt and no size": lambda f: f["check"] == "unchecked" and "gone-quiet" in f["target"],
         "art caption hard to read (12-09 catch)": lambda f: f["check"] == "contrast" and "caption_old.jpg" in f["target"],
     }
     ok = True
