@@ -44,7 +44,9 @@ def blocks(body):
         while i < len(lines):
             line = lines[i].rstrip("\r")
             i += 1
-            close = line.strip()
+            close = line.rstrip()
+            if len(close) - len(close.lstrip(" ")) <= 3:  # four spaces in is code, not a fence
+                close = close.lstrip(" ")
             if close and set(close) == {mark[0]} and len(close) >= len(mark):
                 out.append("".join(x + "\n" for x in got))
                 break
@@ -250,7 +252,16 @@ def run(gh_for, items, st, owner, never, dry_run, log, stopped):
 def leftovers(st):
     """When the shift ends with suggestion commits still waiting on CI: one line each for Claude, and the watch ends
     (an expired handoff writes nothing to a branch)."""
-    out = [f"{r['repo']}#{r['pr']}: the shift ended while CodeRabbit's suggestions at `{r['head'][:7]}` were still "
-           "waiting on CI (Claude, check it)" for r in st.get("suggest_watch") or []]
+    out, keep = [], []
+    for r in st.get("suggest_watch") or []:
+        if r.get("phase") == "restore":
+            out.append(f"{r['repo']}#{r['pr']}: CodeRabbit's suggestions turned CI red at `{r['red'][:7]}` and the shift "
+                       f"ended mid put-back: {', '.join(r['files'])} still to put back (Claude, do it)")
+            keep.append(r)  # the old contents stay saved for Claude; nothing more is written
+        else:
+            out.append(f"{r['repo']}#{r['pr']}: the shift ended while CodeRabbit's suggestions at `{r['head'][:7]}` "
+                       "were still waiting on CI (Claude, check it)")
     st["suggest_watch"] = []
+    if keep:
+        st.setdefault("suggest_unfinished", []).extend(keep)
     return out

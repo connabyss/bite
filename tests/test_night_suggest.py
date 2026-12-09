@@ -170,3 +170,50 @@ def test_when_the_shift_ends_a_waiting_suggestion_goes_to_claude_untouched():
     shift(gh, st, [])
     lines = ns.leftovers(st)
     assert "shift ended" in lines[0] and not st["suggest_watch"] and len(gh.puts) == 1
+
+
+def test_a_closing_fence_indented_four_spaces_is_code_not_the_end():
+    body = "```suggestion\nx = 1\n    ```\n  ```"
+    assert ns.suggestions([note(body)], SHA)[0]["text"] == "x = 1\n    ```\n"
+
+
+class TwoFiles(Fake):
+    """Suggestions in two files; the second file's read can fail."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.files, self.break_y = {"x.py": "a = 1\nb = []\n", "y.py": "c = 1\n"}, True
+
+    def get(self, path):
+        if "/contents/" in path:
+            name = path.split("/contents/")[1].split("?")[0]
+            if name == "y.py" and self.break_y:
+                raise OSError("GitHub hiccup")
+            return {"content": base64.b64encode(self.files[name].encode()).decode(), "sha": "blob1"}
+        return super().get(path)
+
+    def pages(self, path, limit=10):
+        return [note("```suggestion\nb = set()\n```", line=2), note("```suggestion\nc = 2\n```", line=1, path="y.py")]
+
+    def call(self, method, path, data):
+        got = super().call(method, "/repos/connabyss/bite/contents/x.py", {**data, "branch": "fix"})
+        self.files[path.split("/contents/")[1]] = self.file
+        return got
+
+
+def test_a_file_that_landed_stays_watched_when_the_next_one_fails():
+    gh, st = TwoFiles(conclusion="failure"), {}
+    shift(gh, st, [])
+    rec = st["suggest_watch"][0]
+    assert list(rec["files"]) == ["x.py"], "the commit that landed must be recorded"
+    shift(gh, st, [])
+    assert gh.files["x.py"] == "a = 1\nb = []\n" and not st["suggest_watch"]
+
+
+def test_a_shift_that_ends_mid_put_back_says_what_is_left_and_keeps_it():
+    gh, st = Fake(conclusion="failure"), {}
+    shift(gh, st, [])
+    shift(gh, st, [], stopped=lambda: True)
+    lines = ns.leftovers(st)
+    assert "still to put back" in lines[0] and "x.py" in lines[0] and not st["suggest_watch"]
+    assert st["suggest_unfinished"][0]["files"]["x.py"]["old"], "the old contents stay saved"
