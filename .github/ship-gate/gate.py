@@ -255,10 +255,13 @@ COLLECT_JS = r"""
     out.taps.push({text: label(el) || el.tagName.toLowerCase(), sel: path(el), w: Math.round(b.width * 10) / 10, h: Math.round(b.height * 10) / 10});
   }
   for (const el of document.querySelectorAll('img,canvas,svg image,video,object[type^="image"]')) {
-    const b = el.getBoundingClientRect(); if (b.width < 80 || b.height < 24 || opac(el) < 0.05) continue;
+    const b = el.getBoundingClientRect();
+    // a picture that didn't load shrinks to its alt text, so it's kept whatever its size
+    const broken = el.tagName === 'IMG' && !!(el.currentSrc || el.src) && !(el.complete && el.naturalWidth);
+    if (opac(el) < 0.05 || b.width === 0 || !broken && (b.width < 80 || b.height < 24)) continue;
     out.images.push({url: (el.currentSrc || el.src || '').toString(), natural: el.naturalWidth || 0,
                      src: (el.currentSrc || el.src || el.getAttribute('href') || el.tagName.toLowerCase()).toString().split('?')[0],
-                     alt: el.getAttribute('alt') || '', rect: [b.left + sx, b.top + sy, b.width, b.height]});
+                     alt: el.getAttribute('alt') || '', broken, rect: [b.left + sx, b.top + sy, b.width, b.height]});
   }
   out.first_screen_text = firstScreen.join(' ').slice(0, 3000);
   out.headings = [...document.querySelectorAll('h1,h2,h3')].map(h => h.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 30);
@@ -393,6 +396,11 @@ def look(page, url, vp, cfg):
     except Exception:
         page.goto(url, wait_until="load", timeout=45000)
     page.wait_for_timeout(1500)
+    # lazy pictures below the first screen would be empty in the full-page shot (and look broken): load them all now
+    page.evaluate("""() => Promise.race([new Promise(r => setTimeout(r, 10000)), Promise.all([...document.images].map(i => {
+        if (i.loading === 'lazy') i.loading = 'eager';
+        return i.complete ? null : new Promise(r => { i.addEventListener('load', r); i.addEventListener('error', r); });
+    }))])""")
     t0 = time.time()
     data = page.evaluate(COLLECT_JS, cfg)
     print(f"  {vp}: read the page in {time.time() - t0:.1f}s ({len(data['texts'])} text runs)", flush=True)
@@ -429,9 +437,17 @@ def look(page, url, vp, cfg):
         failing = [(r, t) for t in pick if (r := text_contrast(bgpx, bg.size, t)) is not None and r < need]
         if failing:
             r, t = min(failing, key=lambda x: x[0])
-            add("contrast", t["text"][:50], f"contrast {r:.1f}:1, needs {need}:1", sel, t["text"][:50])
-            groups[("contrast", sel)]["count"] = len(failing)
-            groups[("contrast", sel)]["score"] = round(r, 2)  # lower is worse; a drop counts as new (see diff)
+            # several style groups can share one selector: add their failing runs up and keep the worst one
+            k = ("contrast", sel or t["text"][:50])
+            prev = groups.get(k)
+            if prev is None:
+                add("contrast", t["text"][:50], f"contrast {r:.1f}:1, needs {need}:1", sel, t["text"][:50])
+                groups[k]["count"] = len(failing)
+                groups[k]["score"] = round(r, 2)  # lower is worse; a drop counts as new (see diff)
+            else:
+                prev["count"] += len(failing)
+                if r < prev.get("score", 99):
+                    prev.update(detail=f"contrast {r:.1f}:1, needs {need}:1", example=t["text"][:50], score=round(r, 2))
     min_tap = cfg["min_tap"][vp]
     for t in data["taps"]:
         if t["w"] < min_tap or t["h"] < min_tap:
@@ -446,6 +462,9 @@ def look(page, url, vp, cfg):
     for t in data["tiny"]:
         add("tiny", t["text"][:50], f'{t["size"]} px text, min {cfg["min_font_px"]}', t["sel"], t["text"][:50])
     for im in data["images"]:
+        if im.get("broken"):  # an empty box has no text to read, so it would pass; a picture that didn't load fails
+            add("unchecked", im.get("src") or "picture", "picture didn't load", im.get("src") or "picture")
+            continue
         x, y, iw, ih = (v * SCALE for v in im["rect"])
         box = (int(max(0, x)), int(max(0, y)), int(min(img.width, x + iw)), int(min(img.height, y + ih)))
         if box[2] - box[0] < 40 or box[3] - box[1] < 20:
@@ -567,13 +586,17 @@ def fingerprint(root, rel):
         if f.suffix.lower() not in (".html", ".htm", ".md", ".css", ".svg") or f != src and f.suffix.lower() != ".css":
             continue
         text = data.decode("utf-8", "replace")
-        for ref in re.findall(r'(?:src|href)\s*=\s*["\']([^"\'#?]+)|\]\(([^)\s#?]+)|url\(["\']?([^)"\'#?]+)', text):
-            ref = next(r for r in ref if r) if any(ref) else ""
+        refs = [next((r for r in m if r), "") for m in re.findall(
+            r'(?:src|href)\s*=\s*["\']([^"\'#?]+)|\]\(([^)\s#?]+)|url\(["\']?([^)"\'#?]+)', text)]
+        for sset in re.findall(r'srcset\s*=\s*["\']([^"\']+)', text):  # "a.jpg 1x, b.jpg 2x": every candidate counts
+            refs += [c.strip().split()[0].split("#")[0].split("?")[0] for c in sset.split(",") if c.strip()]
+        for ref in refs:
             raw = re.match(r"https://raw\.githubusercontent\.com/[^/]+/[^/]+/[^/]+/(.+)", ref)
             if raw:  # the README's own pictures are shown from the tree under test (same_commit_urls), so hash them
                 ref = "/" + raw.group(1)
             if not ref or re.match(r"^[a-z][a-z0-9+.-]*:|^//", ref, re.I):
                 continue
+            ref = urllib.parse.unquote(ref)  # my%20caption.png is the file "my caption.png"
             t = (root / ref.lstrip("/")) if ref.startswith("/") else (f.parent / ref)
             try:
                 t = t.resolve()
@@ -691,6 +714,9 @@ def cmd_selftest(args):
         "cut-off text": lambda f: f["check"] == "overflow" and f["detail"] == "text is cut off",
         "crowded phone screen": lambda f: f["check"] == "crowded",
         "tiny text": lambda f: f["check"] == "tiny" and f["example"].startswith("Fine print"),
+        "two faint styles on one element add up": lambda f: f["check"] == "contrast" and "pale" in f["sel"] and f["count"] == 2
+            and f["example"].startswith("Paler"),
+        "a picture that didn't load": lambda f: f["check"] == "unchecked" and "missing-picture" in f["target"],
         "art caption hard to read (12-09 catch)": lambda f: f["check"] == "contrast" and "caption_old.jpg" in f["target"],
     }
     ok = True
@@ -751,11 +777,20 @@ def cmd_selftest(args):
     before = fingerprint(touched, "bad.html")
     (touched / "caption_old.jpg").write_bytes(b"changed")
     moved = before != fingerprint(touched, "bad.html") and fingerprint(fx, "bad.html") == fingerprint(fx, "bad.html")
-    (touched / "readme.md").write_text("![a](https://raw.githubusercontent.com/o/r/main/caption_clean.png)", encoding="utf-8")
+    (touched / "my caption.png").write_bytes(b"one")
+    (touched / "readme.md").write_text("![a](https://raw.githubusercontent.com/o/r/main/caption_clean.png) ![b](my%20caption.png)", encoding="utf-8")
     before = fingerprint(touched, "readme.md")
     (touched / "caption_clean.png").write_bytes(b"changed")
     moved &= before != fingerprint(touched, "readme.md")
-    print(f"{'ok  ' if moved else 'MISS'} changing a picture a page shows counts as changing the page")
+    before = fingerprint(touched, "readme.md")
+    (touched / "my caption.png").write_bytes(b"two")
+    moved &= before != fingerprint(touched, "readme.md")
+    (touched / "big.jpg").write_bytes(b"one")
+    (touched / "pic.html").write_text('<img srcset="small.jpg 1x, big.jpg 2x">', encoding="utf-8")
+    before = fingerprint(touched, "pic.html")
+    (touched / "big.jpg").write_bytes(b"two")
+    moved &= before != fingerprint(touched, "pic.html")
+    print(f"{'ok  ' if moved else 'MISS'} changing a picture a page shows counts as changing the page (srcset too)")
     ok &= moved
     ok &= more
     return 0 if ok else 1
