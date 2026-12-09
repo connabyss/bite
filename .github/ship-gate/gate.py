@@ -111,12 +111,21 @@ Helvetica,Arial,sans-serif;word-wrap:break-word}
 """
 
 
-def same_commit_urls(html, repo, sha):
+def same_commit_urls(html, repo, sha, upstream=None):
     """Pictures the README pulls from this repo's main branch are shown as they are in the commit under test, so a
-    pull request that changes one is judged on its new version."""
+    pull request that changes one is judged on its new version. On a fork's pull request the README still points at
+    the upstream repo's main, so those links go to the fork's commit too."""
     if not repo or not sha:
         return html
-    return html.replace(f"https://raw.githubusercontent.com/{repo}/main/", f"https://raw.githubusercontent.com/{repo}/{sha}/")
+    for owner in dict.fromkeys(filter(None, (repo, upstream))):
+        html = html.replace(f"https://raw.githubusercontent.com/{owner}/main/", f"https://raw.githubusercontent.com/{repo}/{sha}/")
+    return html
+
+
+def markdown_base(repo, sha, rel_path):
+    """Where a README's relative links point: its own folder in the commit under test."""
+    rel = Path(rel_path).parent.as_posix()
+    return f"https://raw.githubusercontent.com/{repo}/{sha}/" + ("" if rel in ("", ".") else rel + "/")
 
 
 def render_markdown(md_path, repo, sha, rel_path="README.md"):
@@ -136,11 +145,9 @@ def render_markdown(md_path, repo, sha, rel_path="README.md"):
         import markdown
         print(f"  GitHub's markdown API failed ({e}); using a local render", flush=True)
         body = markdown.markdown(text, extensions=["tables", "fenced_code"])
-    body = same_commit_urls(body, repo, sha)
-    rel = Path(rel_path).parent.as_posix()
-    base = f"https://raw.githubusercontent.com/{repo}/{sha}/"
+    body = same_commit_urls(body, repo, sha, os.environ.get("GITHUB_REPOSITORY"))
     return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
-            f'initial-scale=1"><base href="{base}{"" if rel in ("", ".") else rel + "/"}"><title>{Path(md_path).name}'
+            f'initial-scale=1"><base href="{markdown_base(repo, sha, rel_path)}"><title>{Path(md_path).name}'
             f'</title><style>{GITHUB_CSS}</style></head><body><article class="markdown-body">{body}</article>'
             f'</body></html>')
 
@@ -174,7 +181,10 @@ COLLECT_JS = r"""
   const opac = (el) => { let o = 1; for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
       const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return 0;
       o *= parseFloat(cs.opacity); } return o; };
-  const color = (c) => { const m = (c || '').match(/rgba?\(([^)]+)\)/); if (!m) return null;
+  const cv = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+  const color = (c) => { const m = (c || '').match(/^rgba?\(([^)]+)\)/); if (!m) {  // oklch(), lab(), color(): let the browser paint it
+      if (!c || !cv) return null; cv.clearRect(0, 0, 1, 1); cv.fillStyle = 'rgba(0,0,0,0)'; cv.fillStyle = c; cv.fillRect(0, 0, 1, 1);
+      const d = cv.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; }
       const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(parseFloat); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
   const path = (el) => { const parts = []; for (let e = el; e && e.nodeType === 1 && parts.length < 4; e = e.parentElement) {
       let s = e.tagName.toLowerCase(); if (e.id) { parts.unshift(s + '#' + e.id); break; }
@@ -211,7 +221,7 @@ COLLECT_JS = r"""
   }
   for (const el of document.querySelectorAll('body *')) {
     const cs = getComputedStyle(el); if (!el.firstChild || cs.display === 'none') continue;
-    const hasText = [...el.childNodes].some(c => c.nodeType === 3 && c.textContent.trim());
+    const hasText = el !== document.body && (el.textContent || '').trim();  // text in a child span can be clipped too
     if (!hasText) continue;
     const cut = (el.scrollWidth > el.clientWidth + 1 && ['hidden', 'clip'].includes(cs.overflowX) && el.clientWidth > 0)
              || (el.scrollHeight > el.clientHeight + 2 && ['hidden', 'clip'].includes(cs.overflowY) && el.clientHeight > 0);
@@ -232,7 +242,7 @@ COLLECT_JS = r"""
     if (kids.length && !(el.textContent || '').trim() && kids.every(k => k.tagName === 'IMG' && k.getAttribute('alt') === '')) continue;  // invisible spacer
     for (const k of kids) { const q = k.getBoundingClientRect(); if (q.width && q.height) {
       const l = Math.min(b.left, q.left), t = Math.min(b.top, q.top), r = Math.max(b.right, q.right), bo = Math.max(b.bottom, q.bottom);
-      b = {left: l, top: t, width: r - l, height: bo - t}; } }
+      b = {left: l, top: t, right: r, bottom: bo, width: r - l, height: bo - t}; } }
     if (b.width < 0.5 && b.height < 0.5) continue;
     if (opac(el) < 0.05) continue;
     const cs = getComputedStyle(el);
@@ -255,7 +265,7 @@ COLLECT_JS = r"""
 }
 """
 
-HIDE_TEXT_CSS = """*{color:transparent!important;-webkit-text-fill-color:transparent!important;caret-color:transparent!important;
+HIDE_TEXT_CSS = """*{-webkit-text-fill-color:transparent!important;caret-color:transparent!important;
 text-decoration-color:transparent!important}svg text,svg tspan{fill:transparent!important;stroke:transparent!important}"""
 
 # ---------------------------------------------------------------------------------------------- pixel checks
@@ -290,11 +300,15 @@ def ocr_words(img):
         p = Path(td) / "i.png"
         up.save(p)
         try:
-            out = subprocess.run(["tesseract", str(p), "-", "--psm", "11", "tsv"], capture_output=True, text=True,
-                                 timeout=45, env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
+            done = subprocess.run(["tesseract", str(p), "-", "--psm", "11", "tsv"], capture_output=True, text=True,
+                                  timeout=45, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
         except subprocess.TimeoutExpired:
             print("    (OCR gave up on a very busy picture after 45 s)", flush=True)
             return None
+    if done.returncode:
+        print(f"    (OCR failed: {done.stderr.strip()[:120]})", flush=True)
+        return None
+    out = done.stdout
     words = []
     for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         if r.get("level") != "5" or not (r.get("text") or "").strip():
@@ -415,6 +429,7 @@ def look(page, url, vp, cfg):
             r, t = min(failing, key=lambda x: x[0])
             add("contrast", t["text"][:50], f"contrast {r:.1f}:1, needs {need}:1", sel, t["text"][:50])
             groups[("contrast", sel)]["count"] = len(failing)
+            groups[("contrast", sel)]["score"] = round(r, 2)  # lower is worse; a drop counts as new (see diff)
     min_tap = cfg["min_tap"][vp]
     for t in data["taps"]:
         if t["w"] < min_tap or t["h"] < min_tap:
@@ -569,11 +584,12 @@ def key(page, f):
 
 def cmd_diff(args):
     head = json.loads((Path(args.head) / "findings.json").read_text(encoding="utf-8"))
-    base_counts, base_prints = {}, {}
+    base_counts, base_prints, base_scores = {}, {}, {}
     bp = Path(args.base) / "findings.json" if args.base else None
     if bp and bp.exists():
         base = json.loads(bp.read_text(encoding="utf-8"))
         base_counts = {key(p, f): f.get("count", 1) for p, e in base["pages"].items() for f in e["findings"]}
+        base_scores = {key(p, f): f["score"] for p, e in base["pages"].items() for f in e["findings"] if "score" in f}
         base_prints = {p: e.get("fingerprint") for p, e in base["pages"].items()}
     base_pages = base["pages"] if base_counts or base_prints else {}
     # a base page that couldn't be checked gives nothing to compare with: its problems count as older, and we say so
@@ -595,7 +611,8 @@ def cmd_diff(args):
             # the same kind of problem as before is old, unless the pull request adds more of it; a page whose files
             # this pull request didn't change can't have new problems (live content just wobbles run to run)
             same_page = bool(e.get("fingerprint")) and base_prints.get(p) == e.get("fingerprint") or p in base_broken
-            (old if same_page or k in base_counts and f.get("count", 1) <= base_counts[k] else new).append((p, f))
+            worse = "score" in f and k in base_scores and f["score"] < base_scores[k] - 0.2  # same text, fainter now
+            (old if same_page or k in base_counts and f.get("count", 1) <= base_counts[k] and not worse else new).append((p, f))
     shots = args.shots_url.rstrip("/") + "/" if args.shots_url else ""
     L = ["## Ship gate", ""]
     if errors:
@@ -671,10 +688,16 @@ def cmd_selftest(args):
     print(f"{'ok  ' if not good else 'FAIL'} good page: {len(good)} problem(s)")
     for f in good:
         print("     ", f)
-    ok &= not good and not res["bad"].get("error") and not res["good"].get("error")
+    ok &= not good and not any(res[n].get("error") or res[n].get("skipped") for n in ("bad", "good"))
     u = same_commit_urls('<img src="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://x.org/main/b.png">', "o/r", "abc")
     hit = "o/r/abc/a.png" in u and "x.org/main/b.png" in u
     print(f"{'ok  ' if hit else 'MISS'} README pictures from main are shown as in the commit under test")
+    ok &= hit
+    fork = same_commit_urls('<img src="https://raw.githubusercontent.com/up/r/main/a.svg">', "fan/r", "abc", "up/r")
+    base_ok = markdown_base("o/r", "abc", "README.md") == "https://raw.githubusercontent.com/o/r/abc/" \
+        and markdown_base("o/r", "abc", "docs/i18n/README.es.md") == "https://raw.githubusercontent.com/o/r/abc/docs/i18n/"
+    hit = "fan/r/abc/a.svg" in fork and base_ok
+    print(f"{'ok  ' if hit else 'MISS'} fork PRs show their own pictures, and README links resolve from the README's folder")
     ok &= hit
     d = Path(tempfile.mkdtemp(prefix="gate-diff-"))
     f = {"check": "tiny", "viewport": "phone", "target": "p.fine", "detail": "", "count": 1}
@@ -686,6 +709,23 @@ def cmd_selftest(args):
     for name, count in (("base", 1), ("head", 2)):
         (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"fingerprint": "same", "findings": [{**f, "count": count}]}}}), encoding="utf-8")
     calm = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 0
+    for name, score in (("base", 4.0), ("head", 2.0)):
+        (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"findings": [{**f, "check": "contrast", "score": score}]}}}), encoding="utf-8")
+    fainter = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 1
+    print(f"{'ok  ' if fainter else 'MISS'} the same text getting fainter counts as new")
+    ok &= fainter
+    (d / "head" / "findings.json").write_text(json.dumps({"pages": {"p": {"findings": [], "error": "could not check it: boom"}}}), encoding="utf-8")
+    broke = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 1 \
+        and "could not be checked" in (d / "head" / "summary.md").read_text(encoding="utf-8")
+    real_look = globals()["look"]
+    globals()["look"] = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        cmd_run(argparse.Namespace(root=str(fx), out=str(d / "err"), config=str(out / "cfg.json"), repo="x/y", sha="HEAD"))
+    finally:
+        globals()["look"] = real_look
+    broke &= "boom" in json.loads((d / "err" / "findings.json").read_text(encoding="utf-8"))["pages"]["good"].get("error", "")
+    print(f"{'ok  ' if broke else 'MISS'} a page that can't be checked fails the gate")
+    ok &= broke
     print(f"{'ok  ' if calm else 'FAIL'} a page the pull request didn't change has no new problems")
     ok &= calm
     fx = Path(__file__).parent / "fixtures"
