@@ -39,7 +39,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from PIL import Image, ImageFilter
+try:
+    from PIL import Image, ImageFilter
+except ImportError:  # the parts that need no pictures (fingerprint, diff, README links) still load for the repo's tests
+    Image = ImageFilter = None
 
 HERE = Path(__file__).resolve().parent
 VIEWPORTS = {"phone": (390, 844), "desktop": (1280, 800)}
