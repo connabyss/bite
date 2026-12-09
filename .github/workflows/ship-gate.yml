@@ -47,16 +47,12 @@ jobs:
           persist-credentials: false
       # "head" is GitHub's trial merge of this PR into today's base branch, so the fair "before" is that merge's
       # first parent: the base branch as it is now (the event's base.sha can be days old and drag in others' changes)
-      - name: Find the base the trial merge sits on
+      - name: Lay out the base the trial merge sits on
         id: base
         if: github.event_name == 'pull_request'
-        run: echo "sha=$(git -C head rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          ref: ${{ steps.base.outputs.sha }}
-          path: base
-          persist-credentials: false
+        run: |
+          git -C head worktree add -q --detach "$GITHUB_WORKSPACE/base" HEAD^1
+          echo "sha=$(git -C base rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with: { python-version: "3.12" }
       - name: Install the browser and OCR
