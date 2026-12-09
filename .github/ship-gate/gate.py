@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -111,24 +112,24 @@ Helvetica,Arial,sans-serif;word-wrap:break-word}
 """
 
 
-def same_commit_urls(html, repo, sha, upstream=None):
-    """Pictures the README pulls from this repo's main branch are shown as they are in the commit under test, so a
-    pull request that changes one is judged on its new version. On a fork's pull request the README still points at
-    the upstream repo's main, so those links go to the fork's commit too."""
-    if not repo or not sha:
+def same_commit_urls(html, repo, tree, upstream=None):
+    """Pictures the README pulls from this repo's main branch are shown from the tree under test (the checkout the
+    gate is looking at, so a pull request that changes one is judged on its new version, and base fixes made since it
+    branched are in too). On a fork's pull request the README still points at upstream main; those go there too."""
+    if not repo or not tree:
         return html
     for owner in dict.fromkeys(filter(None, (repo, upstream))):
-        html = html.replace(f"https://raw.githubusercontent.com/{owner}/main/", f"https://raw.githubusercontent.com/{repo}/{sha}/")
+        html = html.replace(f"https://raw.githubusercontent.com/{owner}/main/", tree)
     return html
 
 
-def markdown_base(repo, sha, rel_path):
-    """Where a README's relative links point: its own folder in the commit under test."""
+def markdown_base(tree, rel_path):
+    """Where a README's relative links point: its own folder in the tree under test."""
     rel = Path(rel_path).parent.as_posix()
-    return f"https://raw.githubusercontent.com/{repo}/{sha}/" + ("" if rel in ("", ".") else rel + "/")
+    return tree + ("" if rel in ("", ".") else rel + "/")
 
 
-def render_markdown(md_path, repo, sha, rel_path="README.md"):
+def render_markdown(md_path, repo, sha, rel_path="README.md", root=None):
     """Render a README the way GitHub does (GitHub's own markdown API), with GitHub-like styling."""
     text = Path(md_path).read_text(encoding="utf-8")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -145,9 +146,10 @@ def render_markdown(md_path, repo, sha, rel_path="README.md"):
         import markdown
         print(f"  GitHub's markdown API failed ({e}); using a local render", flush=True)
         body = markdown.markdown(text, extensions=["tables", "fenced_code"])
-    body = same_commit_urls(body, repo, sha, os.environ.get("GITHUB_REPOSITORY"))
+    tree = Path(root).resolve().as_uri() + "/" if root else f"https://raw.githubusercontent.com/{repo}/{sha}/"
+    body = same_commit_urls(body, repo, tree, os.environ.get("GITHUB_REPOSITORY"))
     return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
-            f'initial-scale=1"><base href="{markdown_base(repo, sha, rel_path)}"><title>{Path(md_path).name}'
+            f'initial-scale=1"><base href="{markdown_base(tree, rel_path)}"><title>{Path(md_path).name}'
             f'</title><style>{GITHUB_CSS}</style></head><body><article class="markdown-body">{body}</article>'
             f'</body></html>')
 
@@ -452,9 +454,14 @@ def look(page, url, vp, cfg):
         work, css_per_px = crop, 1 / SCALE
         if im.get("url") and im.get("natural", 0) > crop.width:  # the picture's own pixels give OCR its best chance
             try:
-                resp = page.request.get(im["url"], timeout=30000)
-                if resp.ok:
-                    nat = Image.open(io.BytesIO(resp.body())).convert("RGB")
+                if im["url"].startswith("file:"):  # README pictures come from the checkout
+                    from urllib.request import url2pathname
+                    body = Path(url2pathname(urllib.parse.urlparse(im["url"]).path)).read_bytes()
+                else:
+                    resp = page.request.get(im["url"], timeout=30000)
+                    body = resp.body() if resp.ok else None
+                if body:
+                    nat = Image.open(io.BytesIO(body)).convert("RGB")
                     work, css_per_px = nat, im["rect"][2] / nat.width
             except Exception:
                 pass
@@ -504,7 +511,7 @@ def cmd_run(args):
                     if not (root / spec["markdown"]).exists():
                         entry["skipped"] = "file not in this version"
                         continue
-                    html = render_markdown(root / spec["markdown"], args.repo, args.sha or "HEAD", spec["markdown"])
+                    html = render_markdown(root / spec["markdown"], args.repo, args.sha or "HEAD", spec["markdown"], root)
                     f = work / f"{name}.html"
                     f.write_text(html, encoding="utf-8")
                     url = f.as_uri()
@@ -562,6 +569,9 @@ def fingerprint(root, rel):
         text = data.decode("utf-8", "replace")
         for ref in re.findall(r'(?:src|href)\s*=\s*["\']([^"\'#?]+)|\]\(([^)\s#?]+)|url\(["\']?([^)"\'#?]+)', text):
             ref = next(r for r in ref if r) if any(ref) else ""
+            raw = re.match(r"https://raw\.githubusercontent\.com/[^/]+/[^/]+/[^/]+/(.+)", ref)
+            if raw:  # the README's own pictures are shown from the tree under test (same_commit_urls), so hash them
+                ref = "/" + raw.group(1)
             if not ref or re.match(r"^[a-z][a-z0-9+.-]*:|^//", ref, re.I):
                 continue
             t = (root / ref.lstrip("/")) if ref.startswith("/") else (f.parent / ref)
@@ -606,6 +616,9 @@ def cmd_diff(args):
             errors.append((p, e["error"]))
         for f in e["findings"]:
             if f.get("ignored"):
+                continue
+            if f["check"] == "unchecked":  # an unfinished check is never "old": nobody knows what it would find
+                errors.append((p, f'{f["target"]} ({f["viewport"]}): {f["detail"]}'))
                 continue
             k = key(p, f)
             # the same kind of problem as before is old, unless the pull request adds more of it; a page whose files
@@ -689,13 +702,13 @@ def cmd_selftest(args):
     for f in good:
         print("     ", f)
     ok &= not good and not any(res[n].get("error") or res[n].get("skipped") for n in ("bad", "good"))
-    u = same_commit_urls('<img src="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://x.org/main/b.png">', "o/r", "abc")
+    u = same_commit_urls('<img src="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://x.org/main/b.png">', "o/r", "o/r/abc/")
     hit = "o/r/abc/a.png" in u and "x.org/main/b.png" in u
-    print(f"{'ok  ' if hit else 'MISS'} README pictures from main are shown as in the commit under test")
+    print(f"{'ok  ' if hit else 'MISS'} README pictures from main are shown from the tree under test")
     ok &= hit
-    fork = same_commit_urls('<img src="https://raw.githubusercontent.com/up/r/main/a.svg">', "fan/r", "abc", "up/r")
-    base_ok = markdown_base("o/r", "abc", "README.md") == "https://raw.githubusercontent.com/o/r/abc/" \
-        and markdown_base("o/r", "abc", "docs/i18n/README.es.md") == "https://raw.githubusercontent.com/o/r/abc/docs/i18n/"
+    fork = same_commit_urls('<img src="https://raw.githubusercontent.com/up/r/main/a.svg">', "fan/r", "fan/r/abc/", "up/r")
+    base_ok = markdown_base("file:///t/", "README.md") == "file:///t/" \
+        and markdown_base("file:///t/", "docs/i18n/README.es.md") == "file:///t/docs/i18n/"
     hit = "fan/r/abc/a.svg" in fork and base_ok
     print(f"{'ok  ' if hit else 'MISS'} fork PRs show their own pictures, and README links resolve from the README's folder")
     ok &= hit
@@ -724,7 +737,11 @@ def cmd_selftest(args):
     finally:
         globals()["look"] = real_look
     broke &= "boom" in json.loads((d / "err" / "findings.json").read_text(encoding="utf-8"))["pages"]["good"].get("error", "")
-    print(f"{'ok  ' if broke else 'MISS'} a page that can't be checked fails the gate")
+    for name in ("base", "head"):
+        (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"fingerprint": "same", "findings": [
+            {**f, "check": "unchecked", "target": "text in picture a.png"}] if name == "head" else []}}}), encoding="utf-8")
+    broke &= cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 1
+    print(f"{'ok  ' if broke else 'MISS'} a page or picture that can't be checked fails the gate")
     ok &= broke
     print(f"{'ok  ' if calm else 'FAIL'} a page the pull request didn't change has no new problems")
     ok &= calm
@@ -734,6 +751,10 @@ def cmd_selftest(args):
     before = fingerprint(touched, "bad.html")
     (touched / "caption_old.jpg").write_bytes(b"changed")
     moved = before != fingerprint(touched, "bad.html") and fingerprint(fx, "bad.html") == fingerprint(fx, "bad.html")
+    (touched / "readme.md").write_text("![a](https://raw.githubusercontent.com/o/r/main/caption_clean.png)", encoding="utf-8")
+    before = fingerprint(touched, "readme.md")
+    (touched / "caption_clean.png").write_bytes(b"changed")
+    moved &= before != fingerprint(touched, "readme.md")
     print(f"{'ok  ' if moved else 'MISS'} changing a picture a page shows counts as changing the page")
     ok &= moved
     ok &= more
