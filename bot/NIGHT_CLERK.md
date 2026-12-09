@@ -42,7 +42,7 @@ Welcoming newcomers stays with `welcome.yml`. Each repo gets its own ledger issu
    https://github.com/settings/apps/new?name=night-clerk-bite&description=Keeps%20the%20ledger%20after%20hours.%20A%20bot%20on%20CH%27s%20PC.&url=https://github.com/connabyss/bite/blob/main/bot/NIGHT_CLERK.md&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read&metadata=read
 2. On the app's page: note the **App ID**, then **Generate a private key**. A .pem file downloads.
 3. **Install App**, pick **Only select repositories**, choose `connabyss/bite`, `connabyss/trawl` and `connabyss/past-forever`.
-4. Put `night_clerk.py`, `starter_shelf.py`, `pf_teammate.py`, `trawl_teammate.py`, `siege_house.py`, `hunt_status.py`, `wake.py`, `hiring.py`, `ch_sim.py`, `scout.py`, `explain_back.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
+4. Put `night_clerk.py`, `starter_shelf.py`, `pf_teammate.py`, `trawl_teammate.py`, `siege_house.py`, `hunt_status.py`, `wake.py`, `hiring.py`, `ch_sim.py`, `scout.py`, `explain_back.py`, `night_shift.py`, the .pem (renamed `night-clerk.private-key.pem`) and `night_clerk.json` (copy of
    `night_clerk.example.json` with the App ID) in one folder, e.g. `Desktop\night-clerk`.
 5. Start LM Studio's server with the model (StartQwen.bat does it), then `python night_clerk.py`.
 6. After the first digest opens **The Night Ledger** issue, pin it once on GitHub.
@@ -239,7 +239,8 @@ checked, plus an `until` time. While the handoff lasts, each full pass does thre
 2. **Holds the door**: one honest holding reply on each open item labeled `doorbell` in `holding_reply_repos`
    that has none yet and wasn't answered by the owner last.
 3. **Writes it down**: every merge and reply goes in `night_clerk.log` and in one comment it keeps editing on the
-   handoff issue, so Claude reads what happened when it's back.
+   handoff issue, so Claude reads what happened when it's back. If that comment can't be updated, the lines wait and go out with
+   the next pass.
 
 The handoff is `night_shift.json` next to the bot, or, so Claude can leave it from the cloud, the owner's newest
 comment on the issue in `"night_shift_issue": {"repo": "...", "number": N}` that holds the line
@@ -251,10 +252,11 @@ comment on the issue in `"night_shift_issue": {"repo": "...", "number": N}` that
  "holding_reply_repos": ["connabyss/bite"]}
 ```
 
-Only a comment by the repo's owner counts; anyone else's is ignored. A handoff past `until` does nothing.
+Only a comment by the repo's owner counts; anyone else's is ignored. A handoff past `until` does nothing, and the off switch and `until` are checked again right before each merge or
+reply, so stopping it stops the next write. Repo names are compared without case, like GitHub does.
 
 - Turn it on: give the Night Clerk app **Contents: write** (the merge needs it; the other jobs still ask for read
-  only), set `"night_shift": true` in `jobs` and `night_shift_issue`, and go live (`"dry_run": false`). In dry run
+  only) and **Checks: read** (to see every check), accept the new permissions on the installation, then set `"night_shift": true` in `jobs` and `night_shift_issue`, and go live (`"dry_run": false`). In dry run
   it logs what it would merge and touches nothing.
 - Off switch: a file named `NIGHT_SHIFT_OFF` next to the bot, or `"night_shift": false` in `jobs`.
 

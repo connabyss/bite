@@ -25,6 +25,7 @@ log says so.
 """
 import json
 import re
+import time
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,7 +36,7 @@ HANDOFF_FILE = "night_shift.json"
 HANDOFF_MARK = "<!-- night-shift:handoff -->"
 LOG_MARK = "<!-- night-shift:log -->"
 HOLD_MARK = "<!-- night-shift:holding -->"
-NEVER = {"connabyss/connabyss.github.io"}  # merging there deploys the site: always CH's call
+NEVER = {"connabyss/connabyss.github.io"}  # merging there deploys the site: always CH's call (names kept lower case)
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
 GREEN = {"success", "skipped", "neutral"}
@@ -60,15 +61,19 @@ def parse_handoff(text):
         until = stamp(data["until"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+    merge, holding = data.get("merge"), data.get("holding_reply_repos")
+    if not isinstance(merge, list) or not isinstance(holding or [], list):
+        return None  # "merge": 375 or a string: not a handoff anyone meant
     items = []
-    for it in data.get("merge") or []:
+    for it in merge:
         try:
-            repo, pr, sha = str(it["repo"]), int(it["pr"]), str(it["sha"]).lower()
+            # GitHub reads owner/name without case: keep them lower case so the site ban can't be spelled around
+            repo, pr, sha = str(it["repo"]).lower(), int(it["pr"]), str(it["sha"]).lower()
         except (KeyError, TypeError, ValueError):
             continue
         if REPO.fullmatch(repo) and SHA.fullmatch(sha) and pr > 0:
             items.append({"repo": repo, "pr": pr, "sha": sha, "coderabbit": it.get("coderabbit", True) is not False})
-    holds = [r for r in data.get("holding_reply_repos") or [] if isinstance(r, str) and REPO.fullmatch(r)]
+    holds = [r.lower() for r in holding or [] if isinstance(r, str) and REPO.fullmatch(r)]
     return {"until": until, "merge": items, "holding_reply_repos": holds}
 
 
@@ -102,6 +107,7 @@ class MergeOnly:
         return self.gh.pages(path, limit)
 
     def merge(self, repo, pr, sha):
+        repo = repo.lower()
         if self.allowed.get((repo, pr)) != sha or repo in NEVER:
             raise PermissionError(f"night shift may not merge {repo}#{pr} at {sha[:7]}")
         return self.gh.call("PUT", f"/repos/{repo}/pulls/{pr}/merge", {"merge_method": "squash", "sha": sha})
@@ -109,7 +115,7 @@ class MergeOnly:
 
 def ready(gh, item):
     """(True, "") when every box is checked, else (False, the first box that isn't)."""
-    repo, pr, sha = item["repo"], item["pr"], item["sha"]
+    repo, pr, sha = item["repo"].lower(), item["pr"], item["sha"]
     if repo in NEVER:
         return False, "site repo: a merge there deploys, so it's always CH's call"
     p = gh.get(f"/repos/{repo}/pulls/{pr}")
@@ -121,7 +127,13 @@ def ready(gh, item):
         return False, "new commits since Claude checked it"
     if p.get("mergeable_state") != "clean":
         return False, f"GitHub says {p.get('mergeable_state')!r}, not clean"
-    runs = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100").get("check_runs") or []
+    runs, page = [], 1
+    while True:  # every check, not just the first 100: a red one on page 2 still counts
+        got = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}")
+        runs += got.get("check_runs") or []
+        if len(runs) >= int(got.get("total_count") or 0) or not got.get("check_runs") or page >= 10:
+            break
+        page += 1
     if not runs:
         return False, "no checks ran"
     waiting = [r.get("name") for r in runs if r.get("status") != "completed" or r.get("conclusion") not in GREEN]
@@ -135,22 +147,29 @@ def ready(gh, item):
     return True, ""
 
 
-def hold(gh, repo, dry_run, log):
-    """One holding reply on each open doorbell item that has none and wasn't answered by the owner last."""
+def hold(gh, repo, dry_run, log, stopped=lambda: False):
+    """One holding reply on each open doorbell item that has none and wasn't answered by the owner last. One item
+    failing doesn't lose the replies already posted: they're returned for the log."""
     owner, done = repo.split("/")[0].lower(), []
     for item in gh.pages(f"/repos/{repo}/issues?state=open&labels=doorbell", limit=2):
         number = item["number"]
-        comments = gh.pages(f"/repos/{repo}/issues/{number}/comments")
-        if any(HOLD_MARK in (c.get("body") or "") for c in comments):
-            continue
-        if comments and (comments[-1].get("user") or {}).get("login", "").lower() == owner:
-            continue  # already answered
-        if dry_run:
-            log(f"night shift (dry run): would post a holding reply on {repo}#{number}")
-        else:
+        try:
+            comments = gh.pages(f"/repos/{repo}/issues/{number}/comments")
+            # only a bot's marker counts: anyone can paste the marker into a comment
+            if any(HOLD_MARK in (c.get("body") or "") and (c.get("user") or {}).get("type") == "Bot" for c in comments):
+                continue
+            if comments and (comments[-1].get("user") or {}).get("login", "").lower() == owner:
+                continue  # already answered
+            if stopped():
+                break
+            if dry_run:
+                log(f"night shift (dry run): would post a holding reply on {repo}#{number}")
+                continue
             gh.gh.call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": f"{HOLDING}\n\n{HOLD_MARK}"})
             log(f"night shift: holding reply on {repo}#{number}")
-        done.append(f"holding reply on {repo}#{number}")
+            done.append(f"holding reply on {repo}#{number}")
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            log(f"~ night shift: holding reply skipped on {repo}#{number} this pass: {e}")
     return done
 
 
@@ -172,21 +191,28 @@ def write_log(cfg, gh_for, lines, now, dry_run):
                    {"body": f"**Night shift log** (what ran while Claude was out)\n\n{new}\n\n{LOG_MARK}"})
 
 
-def run(cfg, state, now, log, token_for):
-    """One pass. token_for(repo) gives a GitHub client with PERMISSIONS for that repo."""
+def run(cfg, state, now, log, token_for, clock=time.time):
+    """One pass. token_for(repo) gives a GitHub client with PERMISSIONS for that repo. The off switch and the
+    handoff's end are checked again, with a fresh clock, right before every write: stopping it stops new writes."""
     if not cfg.get("jobs", {}).get("night_shift") or (HERE / OFF).exists():
         return []
     dry_run = bool(cfg.get("dry_run", True))
-    st = state.setdefault("night_shift", {"merged": [], "said": {}})
+    st = state.setdefault("night_shift", {})
+    for key, empty in (("merged", []), ("said", {}), ("pending", [])):
+        st.setdefault(key, empty)
     try:
         handoff = read_handoff(cfg, token_for)
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
         log(f"~ night shift: couldn't read the handoff: {e}")
         return []
-    if not handoff or now > handoff["until"]:
+    if not handoff or max(now, clock()) > handoff["until"]:
         return []  # no handoff, or it ran out: Claude is back (or should be), and Claude does the merging
     allowed = {(i["repo"], i["pr"]): i["sha"] for i in handoff["merge"]}
-    lines = []
+
+    def stopped():
+        return (HERE / OFF).exists() or max(now, clock()) > handoff["until"]
+
+    lines = st["pending"]  # log lines a failed log update left behind come first
     for item in handoff["merge"]:
         key = f"{item['repo']}#{item['pr']}@{item['sha']}"
         if key in st["merged"]:
@@ -202,6 +228,9 @@ def run(cfg, state, now, log, token_for):
             if dry_run:
                 log(f"night shift (dry run): would merge {item['repo']}#{item['pr']} at {item['sha'][:7]}")
                 continue
+            if stopped():
+                log("night shift: stopped (off switch, or the handoff ran out) before the next merge")
+                break
             gh.merge(item["repo"], item["pr"], item["sha"])
             st["merged"].append(key)
             log(f"night shift: merged {item['repo']}#{item['pr']} at {item['sha'][:7]}")
@@ -210,11 +239,13 @@ def run(cfg, state, now, log, token_for):
             log(f"~ night shift: {item['repo']}#{item['pr']} skipped this pass: {e}")
     for repo in handoff["holding_reply_repos"]:
         try:
-            lines += hold(MergeOnly(token_for(repo), {}), repo, dry_run, log)
+            lines += hold(MergeOnly(token_for(repo), {}), repo, dry_run, log, stopped)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             log(f"~ night shift: holding replies skipped on {repo} this pass: {e}")
     try:
         write_log(cfg, lambda r: MergeOnly(token_for(r), {}), lines, now, dry_run)
+        st["pending"] = []
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
-        log(f"~ night shift: couldn't update the log comment: {e}")
+        st["pending"] = lines  # kept, and sent with the next pass's lines, so the issue log ends up complete
+        log(f"~ night shift: couldn't update the log comment, will retry: {e}")
     return lines

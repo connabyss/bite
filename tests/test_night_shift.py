@@ -57,7 +57,8 @@ def handoff(tmp_path, items=(ITEM,), until=NOW + 3600, holds=()):
 def go(gh, tmp_path, monkeypatch, dry_run=False, state=None):
     monkeypatch.setattr(ns, "HERE", tmp_path)
     logs, state = [], {} if state is None else state
-    ns.run({"jobs": {"night_shift": True}, "dry_run": dry_run}, state, NOW, logs.append, lambda repo: gh)
+    ns.run({"jobs": {"night_shift": True}, "dry_run": dry_run}, state, NOW, logs.append, lambda repo: gh,
+           clock=lambda: NOW)
     return logs, state
 
 
@@ -156,7 +157,7 @@ def test_night_clerks_own_client_still_refuses_merges_without_the_shifts_rule(mo
 def test_a_doorbell_item_gets_one_holding_reply(tmp_path, monkeypatch):
     handoff(tmp_path, items=[], holds=["connabyss/bite"])
     gh = GH(doorbell=[{"number": 7}, {"number": 8}, {"number": 9}],
-            comments={8: [{"body": f"x {ns.HOLD_MARK}", "user": {"login": "night-clerk-bite[bot]"}}],
+            comments={8: [{"body": f"x {ns.HOLD_MARK}", "user": {"login": "night-clerk-bite[bot]", "type": "Bot"}}],
                       9: [{"body": "on it", "user": {"login": "connabyss"}}]})
     go(gh, tmp_path, monkeypatch)
     posts = [c for c in gh.calls if c[0] == "POST"]
@@ -181,3 +182,84 @@ def test_a_malformed_handoff_is_dropped_not_guessed():
     assert ns.parse_handoff(json.dumps({"merge": [ITEM]})) is None  # no until
     got = ns.parse_handoff(json.dumps({"until": ns.iso(NOW), "merge": [{**ITEM, "sha": "short"}, ITEM]}))
     assert [i["sha"] for i in got["merge"]] == [SHA]
+
+
+def test_a_handoff_with_the_wrong_shapes_is_dropped_not_crashed_on():
+    for bad in ({"merge": 375}, {"merge": "x"}, {"merge": [], "holding_reply_repos": "connabyss/bite"}):
+        assert ns.parse_handoff(json.dumps({"until": ns.iso(NOW + 60), **bad})) is None
+
+
+def test_the_site_ban_holds_in_any_letter_case(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[{**ITEM, "repo": "ConnaByss/Connabyss.GitHub.io"}])
+    gh = GH()
+    logs, _ = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == [] and any("site repo" in x for x in logs)
+    with pytest.raises(PermissionError):
+        ns.MergeOnly(gh, {("connabyss/connabyss.github.io", 375): SHA}).merge("CONNABYSS/connabyss.github.io", 375, SHA)
+
+
+def test_it_stops_before_the_next_write_once_the_handoff_runs_out(tmp_path, monkeypatch):
+    # two ready PRs; the clock passes `until` after the first merge: the second must wait for Claude
+    handoff(tmp_path, items=[ITEM, {**ITEM, "pr": 376}], until=NOW + 60)
+    gh = GH()
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    ticks = iter([NOW, NOW, NOW + 120, NOW + 120, NOW + 120])
+    logs = []
+    ns.run({"jobs": {"night_shift": True}, "dry_run": False}, {}, NOW, logs.append, lambda r: gh,
+           clock=lambda: next(ticks, NOW + 120))
+    assert len(merges(gh)) == 1 and any("stopped" in x for x in logs)
+
+
+def test_every_page_of_checks_counts(tmp_path, monkeypatch):
+    class Paged(GH):
+        def get(self, path):
+            if "/check-runs" in path:
+                page = int(path.rsplit("page=", 1)[1])
+                runs = ([{"name": f"ok{i}", "status": "completed", "conclusion": "success"} for i in range(100)]
+                        if page == 1 else [{"name": "late", "status": "completed", "conclusion": "failure"}])
+                return {"total_count": 101, "check_runs": runs}
+            return self.pr
+
+    handoff(tmp_path)
+    gh = Paged()
+    logs, _ = go(gh, tmp_path, monkeypatch)
+    assert merges(gh) == [] and any("not green yet: late" in x for x in logs)
+
+
+def test_a_pasted_marker_from_a_person_does_not_count_as_the_reply(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[], holds=["connabyss/bite"])
+    gh = GH(doorbell=[{"number": 7}],
+            comments={7: [{"body": f"sneaky {ns.HOLD_MARK}", "user": {"login": "stranger", "type": "User"}}]})
+    go(gh, tmp_path, monkeypatch)
+    assert [c[1] for c in gh.calls if c[0] == "POST"] == ["/repos/connabyss/bite/issues/7/comments"]
+
+
+def test_one_failed_item_keeps_the_replies_already_posted():
+    class Flaky(GH):
+        def pages(self, path, limit=10):
+            if path.endswith("/8/comments"):
+                raise urllib.error.URLError("down")
+            return super().pages(path, limit)
+
+    gh = Flaky(doorbell=[{"number": 7}, {"number": 8}])
+    done = ns.hold(ns.MergeOnly(gh, {}), "connabyss/bite", False, lambda m: None)
+    assert done == ["holding reply on connabyss/bite#7"]
+
+
+def test_log_lines_wait_for_the_next_pass_when_the_issue_update_fails(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh = GH()
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    cfg = {"jobs": {"night_shift": True}, "dry_run": False, "night_shift_issue": {"repo": "connabyss/bite", "number": 5}}
+    state = {}
+
+    def broken(*a, **k):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(ns, "write_log", broken)
+    ns.run(cfg, state, NOW, lambda m: None, lambda r: gh, clock=lambda: NOW)
+    assert state["night_shift"]["pending"] == [f"merged connabyss/bite#375 at `{SHA[:7]}`"]
+    sent = []
+    monkeypatch.setattr(ns, "write_log", lambda cfg, gh_for, lines, now, dry: sent.append(list(lines)))
+    ns.run(cfg, state, NOW, lambda m: None, lambda r: gh, clock=lambda: NOW)
+    assert sent == [[f"merged connabyss/bite#375 at `{SHA[:7]}`"]] and state["night_shift"]["pending"] == []
