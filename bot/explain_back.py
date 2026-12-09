@@ -149,7 +149,8 @@ def run(clerk, repo, opener=urllib.request.urlopen, clean=None):
             clerk.log(f"~ explain-back: no usable answer for {key}; next pass")
             continue
         clerk.post_or_edit(repo, n, body(sha, reads, match, clean), mark=MARK)
-        done[key] = sha
+        if len(reads) == len(text["pages"]) and match:  # a page or the comparison that came back empty gets
+            done[key] = sha                               # another try next pass
         clerk.log(f"explain-back: {key} at {sha[:7]}: " + ", ".join(
             f"{p} {'clear' if r['clear'] else 'unclear'}" for p, r in reads.items()))
 

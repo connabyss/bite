@@ -93,3 +93,18 @@ def test_a_clear_page_that_matches_says_so_without_a_missing_line():
     eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(TEXT))
     body = c.posted[0][2]
     assert "**room**: clear" in body and "**matches**." in body and "Still missing" not in body
+
+
+def test_a_page_the_model_left_blank_is_tried_again_next_pass():
+    c = Clerk()
+    c.brain = Brain(read={"what_it_is": "", "what_to_do": "", "jargon": [], "confusing": [], "clear": False})
+    two = {**TEXT, "pages": {**TEXT["pages"], "home": TEXT["pages"]["room"]}}
+    reads = iter([{"what_it_is": "a page", "what_to_do": "look", "jargon": [], "confusing": [], "clear": True},
+                  {"what_it_is": "", "what_to_do": "", "jargon": [], "confusing": [], "clear": False}])
+    c.brain.local = lambda system, user, schema: ({"match": "yes", "missing": ""} if "match" in schema["properties"]
+                                                  else next(reads, {"what_it_is": "a page", "what_to_do": "look",
+                                                                    "jargon": [], "confusing": [], "clear": True}))
+    eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(two))
+    assert len(c.posted) == 1 and "connabyss/connabyss.github.io#7" not in c.state["explain_back"]
+    eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(two))
+    assert len(c.posted) == 2 and c.state["explain_back"]["connabyss/connabyss.github.io#7"] == "abc1234def"

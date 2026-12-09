@@ -108,7 +108,15 @@ Helvetica,Arial,sans-serif;word-wrap:break-word}
 """
 
 
-def render_markdown(md_path, repo, sha):
+def same_commit_urls(html, repo, sha):
+    """Pictures the README pulls from this repo's main branch are shown as they are in the commit under test, so a
+    pull request that changes one is judged on its new version."""
+    if not repo or not sha:
+        return html
+    return html.replace(f"https://raw.githubusercontent.com/{repo}/main/", f"https://raw.githubusercontent.com/{repo}/{sha}/")
+
+
+def render_markdown(md_path, repo, sha, rel_path="README.md"):
     """Render a README the way GitHub does (GitHub's own markdown API), with GitHub-like styling."""
     text = Path(md_path).read_text(encoding="utf-8")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -125,7 +133,8 @@ def render_markdown(md_path, repo, sha):
         import markdown
         print(f"  GitHub's markdown API failed ({e}); using a local render", flush=True)
         body = markdown.markdown(text, extensions=["tables", "fenced_code"])
-    rel = Path(md_path).parent.as_posix()
+    body = same_commit_urls(body, repo, sha)
+    rel = Path(rel_path).parent.as_posix()
     base = f"https://raw.githubusercontent.com/{repo}/{sha}/"
     return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
             f'initial-scale=1"><base href="{base}{"" if rel in ("", ".") else rel + "/"}"><title>{Path(md_path).name}'
@@ -469,7 +478,7 @@ def cmd_run(args):
                     if not (root / spec["markdown"]).exists():
                         entry["skipped"] = "file not in this version"
                         continue
-                    html = render_markdown(root / spec["markdown"], args.repo, args.sha or "HEAD")
+                    html = render_markdown(root / spec["markdown"], args.repo, args.sha or "HEAD", spec["markdown"])
                     f = work / f"{name}.html"
                     f.write_text(html, encoding="utf-8")
                     url = f.as_uri()
@@ -496,8 +505,8 @@ def cmd_run(args):
                     img.save(out / "shots" / f"{name}-{vp}-full.png", compress_level=1)
                     first = img.crop((0, 0, img.width, min(img.height, VIEWPORTS[vp][1] * SCALE)))
                     first.convert("RGB").save(out / "shots" / f"{name}-{vp}.jpg", quality=80)
-            except Exception as e:  # one broken page never hides the others
-                entry["skipped"] = f"could not open: {type(e).__name__}: {str(e)[:200]}"
+            except Exception as e:  # one broken page never hides the others, but it fails the gate (see diff)
+                entry["error"] = f"could not check it: {type(e).__name__}: {str(e)[:200]}"
         browser.close()
     httpd.shutdown()
     (out / "findings.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
@@ -512,21 +521,29 @@ def key(page, f):
 
 def cmd_diff(args):
     head = json.loads((Path(args.head) / "findings.json").read_text(encoding="utf-8"))
-    base_keys = set()
+    base_counts = {}
     bp = Path(args.base) / "findings.json" if args.base else None
     if bp and bp.exists():
         base = json.loads(bp.read_text(encoding="utf-8"))
-        base_keys = {key(p, f) for p, e in base["pages"].items() for f in e["findings"]}
-    new, old, skipped = [], [], []
+        base_counts = {key(p, f): f.get("count", 1) for p, e in base["pages"].items() for f in e["findings"]}
+    new, old, skipped, errors = [], [], [], []
     for p, e in head["pages"].items():
         if e.get("skipped"):
             skipped.append((p, e["skipped"]))
+        if e.get("error"):
+            errors.append((p, e["error"]))
         for f in e["findings"]:
             if f.get("ignored"):
                 continue
-            (old if key(p, f) in base_keys else new).append((p, f))
+            k = key(p, f)
+            # the same kind of problem as before is old, unless the pull request adds more of it
+            (old if k in base_counts and f.get("count", 1) <= base_counts[k] else new).append((p, f))
     shots = args.shots_url.rstrip("/") + "/" if args.shots_url else ""
     L = ["## Ship gate", ""]
+    if errors:
+        L.append(f"**{len(errors)} page(s) could not be checked**, so the gate can't say they're fine: "
+                 + "; ".join(f"{p}: {why}" for p, why in errors))
+        L.append("")
     L.append(f"**{len(new)} new problem(s)** this pull request adds." if new else "**No new problems.** Nothing this pull request adds failed a check.")
     if old:
         L.append(f"{len(old)} older problem(s) were already on the base branch (listed below, not blocking).")
@@ -560,7 +577,7 @@ def cmd_diff(args):
     Path(args.head, "summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     Path(args.head, "new.json").write_text(json.dumps([{"page": p, **f} for p, f in new], indent=1), encoding="utf-8")
     print("\n".join(L))
-    return 1 if new else 0
+    return 1 if new or errors else 0
 
 # ---------------------------------------------------------------------------------------------- selftest
 
@@ -594,7 +611,19 @@ def cmd_selftest(args):
     print(f"{'ok  ' if not good else 'FAIL'} good page: {len(good)} problem(s)")
     for f in good:
         print("     ", f)
-    ok &= not good and not res["bad"]["skipped"] and not res["good"]["skipped"]
+    ok &= not good and not res["bad"].get("error") and not res["good"].get("error")
+    u = same_commit_urls('<img src="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://x.org/main/b.png">', "o/r", "abc")
+    hit = "o/r/abc/a.png" in u and "x.org/main/b.png" in u
+    print(f"{'ok  ' if hit else 'MISS'} README pictures from main are shown as in the commit under test")
+    ok &= hit
+    d = Path(tempfile.mkdtemp(prefix="gate-diff-"))
+    f = {"check": "tiny", "viewport": "phone", "target": "p.fine", "detail": "", "count": 1}
+    for name, count in (("base", 1), ("head", 2)):
+        (d / name).mkdir()
+        (d / name / "findings.json").write_text(json.dumps({"pages": {"p": {"findings": [{**f, "count": count}]}}}), encoding="utf-8")
+    more = cmd_diff(argparse.Namespace(head=str(d / "head"), base=str(d / "base"), shots_url="")) == 1
+    print(f"{'ok  ' if more else 'MISS'} one more of an old problem counts as new")
+    ok &= more
     return 0 if ok else 1
 
 

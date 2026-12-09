@@ -13,6 +13,8 @@ on:
       - "docs/**.gif"
       - "**.png"
       - "**.svg"
+      - "**.html"
+      - "**.css"
       - ".github/ship-gate.json"
       - ".github/ship-gate/**"
       - ".github/workflows/ship-gate.yml"
