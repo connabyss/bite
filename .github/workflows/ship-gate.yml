@@ -137,9 +137,11 @@ jobs:
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           # start empty only when the branch truly isn't there; a failed fetch stops here so other PRs' folders survive
           set +e; git ls-remote --exit-code --heads origin gate-shots > /dev/null; there=$?; set -e
+          seen=""  # the branch tip this run started from; the push below only lands if nobody moved it since
           if [ "$there" = 0 ]; then
             git fetch -q --depth 1 origin gate-shots || { echo "::error::couldn't fetch gate-shots; not publishing"; exit 1; }
             git checkout -q FETCH_HEAD -- . || { echo "::error::couldn't read gate-shots; not publishing"; exit 1; }
+            seen=$(git rev-parse FETCH_HEAD)
           elif [ "$there" != 2 ]; then
             echo "::error::couldn't reach the gate-shots branch; not publishing"; exit 1
           fi
@@ -159,5 +161,5 @@ jobs:
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898828+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Ship gate screenshots for #$PR"
-          git push -q -f origin HEAD:gate-shots
+          git push -q --force-with-lease="gate-shots:$seen" origin HEAD:gate-shots
           cat "pr-$PR/summary.md" >> "$GITHUB_STEP_SUMMARY"
