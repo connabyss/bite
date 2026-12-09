@@ -1,5 +1,5 @@
 """The doorbell: a `doorbell` label on every issue and pull request where someone other than the maintainer did
-something (opened it, commented, pushed, reviewed, reopened) and the maintainer hasn't acted since. It comes off
+something (opened it, commented, reviewed, force-pushed, reopened) and the maintainer hasn't acted since. It comes off
 by itself once the maintainer comments, reviews, labels, closes or merges, or takes the label off by hand.
 
 So "what needs me?" is one search: is:open label:doorbell. No AI and no posts: it only adds and removes one
