@@ -360,3 +360,27 @@ def test_the_log_is_only_ever_night_clerks_own_comment(tmp_path, monkeypatch):
     ns.write_log({"night_shift_issue": {"repo": "connabyss/bite", "number": 5}}, lambda r: ns.MergeOnly(gh, {}),
                  ["merged x"], NOW, False)
     assert [(c[0], c[1]) for c in gh.calls] == [("POST", "/repos/connabyss/bite/issues/5/comments")]
+
+
+def test_night_clerk_wires_the_normal_token_to_issue_work_and_renews_it_after_a_401(monkeypatch):
+    made, seen = [], {}
+
+    class Client:
+        def __init__(self, perms):
+            self.perms, self.rejected = perms, False
+
+    def make(cfg, repo, permissions=None):
+        made.append(permissions)
+        return Client(permissions)
+
+    def fake_run(cfg, state, now, log, token_for, clock=None, issue_token_for=None):
+        seen["merge"], seen["issues"] = token_for("connabyss/bite"), issue_token_for("connabyss/bite")
+        seen["issue_for"] = issue_token_for
+
+    monkeypatch.setattr(night_clerk.night_shift, "run", fake_run)
+    tokens = {}
+    night_clerk.run_night_shift({}, {}, NOW, lambda m: None, tokens, make=make)
+    assert seen["merge"].perms == ns.PERMISSIONS and seen["merge"].extra_rules
+    assert seen["issues"].perms is None and not hasattr(seen["issues"], "extra_rules")
+    seen["issues"].rejected = True  # GitHub said 401
+    assert seen["issue_for"]("connabyss/bite") is not seen["issues"] and len(made) == 3
