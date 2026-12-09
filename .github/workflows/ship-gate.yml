@@ -43,11 +43,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: head
+          fetch-depth: 2
           persist-credentials: false
+      # "head" is GitHub's trial merge of this PR into today's base branch, so the fair "before" is that merge's
+      # first parent: the base branch as it is now (the event's base.sha can be days old and drag in others' changes)
+      - name: Find the base the trial merge sits on
+        id: base
+        if: github.event_name == 'pull_request'
+        run: echo "sha=$(git -C head rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: github.event_name == 'pull_request'
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ steps.base.outputs.sha }}
           path: base
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -69,7 +76,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.pull_request.base.sha }}
+          SHA: ${{ steps.base.outputs.sha }}
         run: |
           python head/.github/ship-gate/gate.py run --root base --config head/.github/ship-gate.json \
             --out base-out --repo "$GITHUB_REPOSITORY" --sha "$SHA"
