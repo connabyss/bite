@@ -588,6 +588,7 @@ def fingerprint(root, rel):
         text = data.decode("utf-8", "replace")
         refs = [next((r for r in m if r), "") for m in re.findall(
             r'(?:src|href)\s*=\s*["\']([^"\'#?]+)|\]\(([^)\s#?]+)|url\(["\']?([^)"\'#?]+)', text)]
+        refs += re.findall(r'@import\s+["\']([^"\'#?]+)', text)  # @import "palette.css"; (url() is caught above)
         for sset in re.findall(r'srcset\s*=\s*["\']([^"\']+)', text):  # "a.jpg 1x, b.jpg 2x": every candidate counts
             refs += [c.strip().split()[0].split("#")[0].split("?")[0] for c in sset.split(",") if c.strip()]
         for ref in refs:
@@ -791,7 +792,26 @@ def cmd_selftest(args):
     (touched / "big.jpg").write_bytes(b"two")
     moved &= before != fingerprint(touched, "pic.html")
     print(f"{'ok  ' if moved else 'MISS'} changing a picture a page shows counts as changing the page (srcset too)")
+    (touched / "theme.css").write_text('@import "palette.css";', encoding="utf-8")
+    (touched / "palette.css").write_text("p{color:#111}", encoding="utf-8")
+    (touched / "css.html").write_text('<link rel="stylesheet" href="theme.css">', encoding="utf-8")
+    before = fingerprint(touched, "css.html")
+    (touched / "palette.css").write_text("p{color:#eee}", encoding="utf-8")
+    moved &= before != fingerprint(touched, "css.html")
+    print(f"{'ok  ' if moved else 'MISS'} a page's CSS @import counts as part of the page")
     ok &= moved
+    # OCR that times out or fails must come back as "couldn't check", never as a clean picture
+    real_run, honest = subprocess.run, True
+    pic = Image.open(fx / "caption_old.jpg").convert("RGB")
+    try:
+        for fake in (lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("tesseract", 45)),
+                     lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom")):
+            subprocess.run = fake
+            honest &= image_text(pic) is None
+    finally:
+        subprocess.run = real_run
+    print(f"{'ok  ' if honest else 'MISS'} OCR that times out or fails means the picture isn't checked")
+    ok &= honest
     ok &= more
     return 0 if ok else 1
 

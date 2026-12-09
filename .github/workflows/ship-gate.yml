@@ -137,8 +137,12 @@ jobs:
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           # start empty only when the branch truly isn't there; a failed fetch stops here so other PRs' folders survive
           set +e; git ls-remote --exit-code --heads origin gate-shots > /dev/null; there=$?; set -e
-          if [ "$there" = 0 ]; then git fetch -q --depth 1 origin gate-shots && git checkout -q FETCH_HEAD -- .
-          elif [ "$there" != 2 ]; then echo "::error::couldn't reach the gate-shots branch; not publishing"; exit 1; fi
+          if [ "$there" = 0 ]; then
+            git fetch -q --depth 1 origin gate-shots || { echo "::error::couldn't fetch gate-shots; not publishing"; exit 1; }
+            git checkout -q FETCH_HEAD -- . || { echo "::error::couldn't read gate-shots; not publishing"; exit 1; }
+          elif [ "$there" != 2 ]; then
+            echo "::error::couldn't reach the gate-shots branch; not publishing"; exit 1
+          fi
           open=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].number')
           for d in pr-*; do [ -d "$d" ] || continue; n=${d#pr-}; echo "$open" | grep -qx "$n" || rm -rf "$d"; done
           rm -rf "pr-$PR" && mkdir "pr-$PR"
