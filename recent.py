@@ -971,6 +971,7 @@ def reverts_in_run(cs: list) -> dict:
     A pull request can hold a commit and its revert, and the merge keeps neither. Each commit was still checked on
     its own, so the revert re-added the test its target removed and was flagged as a test that noticed nothing
     (issue #339). The revert is skipped; its target is already reported as "reverted on purpose" by came_back.
+    In A, B (reverts A), C (reverts B), only B is paired: C restores A's code, so C is still checked.
     """
     by_sha = {c["sha"]: c for c in cs}
     out = {}
@@ -979,8 +980,13 @@ def reverts_in_run(cs: list) -> dict:
         if not m:
             continue
         target = next((x for sha, x in by_sha.items() if sha.startswith(m.group(1))), None)
-        if target and target is not c and set(c.get("code") or []) == set(target.get("code") or []):
-            out[c["sha"]] = target["sha"]
+        if not target or target is c or set(c.get("code") or []) != set(target.get("code") or []):
+            continue
+        # A revert of a revert puts its target's target back, so that code does reach the merge: it stays
+        # checked. Only a revert of a commit that is not itself a revert nets out.
+        if REVERTS.search(target.get("body") or ""):
+            continue
+        out[c["sha"]] = target["sha"]
     return out
 
 

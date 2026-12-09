@@ -78,3 +78,38 @@ def test_a_short_target_sha_is_resolved():
     cs = [{"sha": "b" * 40, "body": "This reverts commit " + "a" * 12, "code": ["shop.py"]},
           {"sha": "a" * 40, "body": "", "code": ["shop.py"]}]
     assert recent.reverts_in_run(cs) == {"b" * 40: "a" * 40}
+
+
+def test_a_revert_of_a_revert_stays_checked():
+    # A, B (reverts A), D (a test-only commit), C (reverts B). C puts A's code back, so it reaches the merge:
+    # B nets out against A, but C must stay in the free checks, or a test D added could fail at HEAD unseen.
+    root = project([("Start", {"shop.py": "def total(p):\n    return sum(p)\n",
+                               "tests/test_shop.py": "def test_total():\n    assert 1 + 1 == 2\n"}),
+                    ("Round totals", {"shop.py": "def total(p):\n    return round(sum(p), 2)\n"})])
+
+    def git(*args):
+        return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+    a = git("rev-parse", "HEAD")
+    git("revert", "--no-edit", a)
+    b = git("rev-parse", "HEAD")
+    (root / "tests" / "test_more.py").write_text("def test_more():\n    assert 2 + 2 == 4\n", encoding="utf-8", newline="\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "Test more")
+    git("revert", "--no-edit", b)
+    c = git("rev-parse", "HEAD")
+
+    cs = recent.commits(root, 10)
+    for commit in cs:
+        commit["code"] = ["tests/test_more.py"] if commit["subject"] == "Test more" else ["shop.py"]
+    pairs = recent.reverts_in_run(cs)
+    assert pairs == {b: a}
+    assert c not in pairs
+
+
+def test_a_revert_of_a_revert_from_outside_the_run_is_not_paired():
+    # B reverts something merged earlier; C reverts B. Neither nets out against a commit in this run.
+    cs = [{"sha": "c" * 40, "body": "This reverts commit " + "b" * 40 + ".", "code": ["shop.py"]},
+          {"sha": "b" * 40, "body": "This reverts commit " + "f" * 40 + ".", "code": ["shop.py"]}]
+    assert recent.reverts_in_run(cs) == {}
+
