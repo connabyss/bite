@@ -250,3 +250,13 @@ def test_hiring_post_never_shows_an_empty_line_for_a_seat_without_what_or_catch(
     assert "**The gap today:** no record of where each image/sound came from" in body
     assert "What it does:** \n" not in body and "What it does" not in body and "none known" not in body
     assert "**The exceptional move:** One CREDITS page." in body
+
+
+def test_hiring_vote_prompt_falls_back_to_the_note_when_a_seat_has_no_what(monkeypatch):
+    s = dict(seat(11), note="no record of where each image/sound came from", move="One CREDITS page.")
+    s.pop("what", None)
+    monkeypatch.setattr(hiring, "fetch", lambda *a: {"seats": [s]})
+    asked = []
+    monkeypatch.setattr(hiring.ch_sim, "vote", lambda cfg, text: (asked.append(text), (None, ""))[1])
+    hiring.run(FakeClerk(FakeGH()), "connabyss/bite")
+    assert asked and "no record of where each image/sound came from" in asked[0], asked
