@@ -60,10 +60,11 @@ jobs:
           issues=$(gh api -X GET search/issues -f q="repo:$REPO author:$AUTHOR is:issue" --jq .total_count)
           prs=$(gh api -X GET search/issues -f q="repo:$REPO author:$AUTHOR is:pull-request" --jq .total_count)
           if [ $((issues + prs)) -gt 1 ]; then echo "@$AUTHOR has been here before."; exit 0; fi
-          # a re-run of this job replays the same event: never greet (or ask) twice
-          if gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" --jq '.[].body' | grep -qF "$ASK_MARK"; then
-            echo "#$NUMBER: already greeted"; exit 0
-          fi
+          # a re-run of this job replays the same event: never greet (or ask) twice. Only the bot's own comments
+          # count (anyone can paste the marker), and a failed lookup stops here (set -e) instead of posting again.
+          said=$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+          if grep -qF "$ASK_MARK" <<<"$said"; then echo "#$NUMBER: already greeted"; exit 0; fi
           body="Hi @$AUTHOR, thanks for opening your first issue on Bite! 🐾 I'll take a look soon.
 
           Questions and ideas are welcome in [Discussions]($DISCUSS) too.

@@ -41,6 +41,10 @@ def test_first_issue_hello_asks_the_optional_question_once():
     assert "Skipping it is totally fine." in FLOW  # optional, never pushy
     # a re-run replays the same issues event: the marker already on the issue stops a second hello
     assert 'grep -qF "$ASK_MARK"' in ISSUE_JOB and ISSUE_JOB.index("$ASK_MARK") < ISSUE_JOB.index('body="Hi @')
+    # only the bot's own comments count, and the lookup is a plain assignment so set -e stops a failed read
+    assert 'said=$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments' in ISSUE_JOB
+    assert 'select(.user.login == "github-actions[bot]")' in ISSUE_JOB
+    assert 'grep -qF "$ASK_MARK" <<<"$said"' in ISSUE_JOB
 
 
 def test_the_owner_and_bots_are_never_welcomed_on_issues():
