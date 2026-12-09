@@ -104,7 +104,7 @@ def test_ocr_that_times_out_or_fails_means_the_picture_isnt_checked(monkeypatch)
 
 
 def _browser_ready():
-    if not shutil.which("tesseract"):
+    if gate.Image is None or not shutil.which("tesseract"):  # the self-test opens pictures with Pillow
         return False
     try:
         from playwright.sync_api import sync_playwright
