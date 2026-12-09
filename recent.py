@@ -965,13 +965,32 @@ def came_back(root: Path, c: dict) -> str:
     return "reverted since" if re.search(r"(?i)\brevert", c["undone_by"]["subject"]) else "undone since"
 
 
-def reverts_in_run(cs: list) -> dict:
+def nets_out(root: Path, revert: str, target: str) -> bool:
+    """The files the two commits touch are, after the revert, exactly what they were before the target.
+
+    A "Revert ..." commit keeps git's body even when someone edits it further (git revert --no-commit, or a
+    conflict resolved by hand), and such an extra edit does reach the merge. Only an exact undo nets out.
+    """
+    files = set()
+    for sha in (target, revert):
+        names = repo.git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha)
+        if names is None:
+            return False
+        files.update(n for n in names.split("\0") if n)
+    if not files:
+        return False
+    # --quiet: exit 0 (no output, not None) when nothing differs. No parent, or any difference: not an exact undo.
+    return repo.git(root, "diff", "--quiet", f"{target}^", revert, "--", *sorted(files)) is not None
+
+
+def reverts_in_run(cs: list, root: Path | None = None) -> dict:
     """{sha: the sha of the commit it reverts} for reverts whose target this run also checks, over the same files.
 
     A pull request can hold a commit and its revert, and the merge keeps neither. Each commit was still checked on
     its own, so the revert re-added the test its target removed and was flagged as a test that noticed nothing
     (issue #339). The revert is skipped; its target is already reported as "reverted on purpose" by came_back.
     In A, B (reverts A), C (reverts B), only B is paired: C restores A's code, so C is still checked.
+    With root, the revert must also be an exact undo (see nets_out): one that changes anything more stays checked.
     """
     by_sha = {c["sha"]: c for c in cs}
     out = {}
@@ -985,6 +1004,8 @@ def reverts_in_run(cs: list) -> dict:
         # A revert of a revert puts its target's target back, so that code does reach the merge: it stays
         # checked. Only a revert of a commit that is not itself a revert nets out.
         if REVERTS.search(target.get("body") or ""):
+            continue
+        if root is not None and not nets_out(root, c["sha"], target["sha"]):
             continue
         out[c["sha"]] = target["sha"]
     return out
@@ -3621,7 +3642,7 @@ def main(argv=None):
             write_comment(root, [], none="No commit claims a fix about data, money, logins, security, crashes or leaks.")
             return 0
     cs.sort(key=lambda c: -c["score"])
-    pairs = reverts_in_run(cs)  # a commit and its revert in one pull request net out (issue #339)
+    pairs = reverts_in_run(cs, root)  # a commit and its exact revert in one pull request net out (issue #339)
     for c in cs:
         if c["sha"] in pairs:
             c["undo"], c["reverts"] = "reverts a commit in this run", pairs[c["sha"]]

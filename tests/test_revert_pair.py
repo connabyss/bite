@@ -44,7 +44,7 @@ def test_a_revert_of_a_commit_in_the_run_is_paired():
     cs = recent.commits(root, 10)
     for c in cs:
         c["code"] = ["shop.py", "tests/test_shop.py"]
-    pairs = recent.reverts_in_run(cs)
+    pairs = recent.reverts_in_run(cs, root)
     revert, target = cs[0], cs[1]
     assert revert["subject"].startswith("Revert")
     assert pairs == {revert["sha"]: target["sha"]}
@@ -102,7 +102,7 @@ def test_a_revert_of_a_revert_stays_checked():
     cs = recent.commits(root, 10)
     for commit in cs:
         commit["code"] = ["tests/test_more.py"] if commit["subject"] == "Test more" else ["shop.py"]
-    pairs = recent.reverts_in_run(cs)
+    pairs = recent.reverts_in_run(cs, root)
     assert pairs == {b: a}
     assert c not in pairs
 
@@ -112,4 +112,43 @@ def test_a_revert_of_a_revert_from_outside_the_run_is_not_paired():
     cs = [{"sha": "c" * 40, "body": "This reverts commit " + "b" * 40 + ".", "code": ["shop.py"]},
           {"sha": "b" * 40, "body": "This reverts commit " + "f" * 40 + ".", "code": ["shop.py"]}]
     assert recent.reverts_in_run(cs) == {}
+
+
+def test_a_revert_with_an_extra_edit_stays_checked():
+    # git revert --no-commit, one more line, then commit: the body still says "This reverts commit <sha>" and the
+    # files match, but the extra line reaches the merge, so the commit must not be skipped.
+    root = project([("Start", {"shop.py": "def total(p):\n    return sum(p)\n",
+                               "tests/test_shop.py": "def test_total():\n    assert 1 + 1 == 2\n"}),
+                    ("Round totals", {"shop.py": "def total(p):\n    return round(sum(p), 2)\n"})])
+
+    def git(*args):
+        return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+    target = git("rev-parse", "HEAD")
+    git("revert", "--no-commit", target)
+    (root / "shop.py").write_text("def total(p):\n    return sum(p) + 1\n", encoding="utf-8", newline="\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", f'Revert "Round totals"\n\nThis reverts commit {target}.')
+
+    cs = recent.commits(root, 10)
+    for commit in cs:
+        commit["code"] = ["shop.py"]
+    assert recent.REVERTS.search(cs[0]["body"])
+    assert recent.reverts_in_run(cs, root) == {}
+    assert not recent.nets_out(root, cs[0]["sha"], target)
+
+
+def test_an_exact_revert_nets_out_and_a_first_commit_does_not():
+    root = project([("Start", {"shop.py": "def total(p):\n    return sum(p)\n"}),
+                    ("Round totals", {"shop.py": "def total(p):\n    return round(sum(p), 2)\n"})])
+
+    def git(*args):
+        return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+    target = git("rev-parse", "HEAD")
+    first = git("rev-parse", "HEAD^")
+    git("revert", "--no-edit", target)
+    revert = git("rev-parse", "HEAD")
+    assert recent.nets_out(root, revert, target)
+    assert not recent.nets_out(root, revert, first)  # the first commit has no parent to compare with
 
