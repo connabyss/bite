@@ -145,9 +145,21 @@ def commands(body):
     return {"run": run, "expect": expect}
 
 
-def shell():
-    """bash by its full path: on Windows a bare "bash" finds System32's WSL launcher before Git's bash."""
-    return shutil.which("bash") or "bash"
+def shell(windows=os.name == "nt", which=shutil.which):
+    """bash by its full path. On Windows that is Git's bash, found next to git itself: System32's bash.exe is the
+    WSL launcher, and it can come first on PATH."""
+    if windows:
+        git = which("git")
+        if git:
+            root = Path(git).resolve().parent.parent  # ...\Git\cmd\git.exe -> ...\Git
+            for c in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+                if c.exists():
+                    return str(c)
+        found = which("bash")
+        if found and "system32" not in found.lower():
+            return found
+        raise SystemExit("~ no Git bash found (System32's bash.exe is WSL, which can't run the quick start)")
+    return which("bash") or "bash"
 
 
 def shown(command):

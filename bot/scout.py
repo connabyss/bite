@@ -89,6 +89,11 @@ def attempt(clone, url, model, entry):
     return program, False, out
 
 
+def fence(text):
+    """A code fence longer than any run of backticks in the text, so model-written text can't close it early."""
+    return "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", text or "")), default=0))
+
+
 def match_words(entry):
     """How many terms were checked, said honestly: the scout asks for at most 40."""
     listed, checked = len(terms(entry)), len(terms(entry)[:40])
@@ -110,7 +115,8 @@ def issue_body(entry, program, out, who):
     return (MARK.format(a=a) + f"\n[{a}](https://oeis.org/{a}) was added to the OEIS this week: "
             f"*{entry.get('name', '')}*\n\nThe research scout had {who} write a Trawl program for it, then ran it. "
             f"Its output matches {match_words(entry)} the OEIS lists, in order.\n\n"
-            f"```\n{program.strip()}\n```\n\nWhat `python -m trawl run` printed:\n\n```\n{out.strip()[:3000]}\n```\n\n"
+            f"{fence(program)}\n{program.strip()}\n{fence(program)}\n\nWhat `python -m trawl run` printed:\n\n"
+            f"{fence(out)}\n{out.strip()[:3000]}\n{fence(out)}\n\n"
             "Want it in `examples/`? Check that the program follows the definition (not just the numbers), tidy it, "
             "and open a pull request. Nothing was posted to the OEIS: any note there is a person's call."
             "\n\n<sub>Posted by Night Clerk's research scout on the maintainer's PC. A local model wrote the "

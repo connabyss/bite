@@ -74,8 +74,42 @@ def test_the_real_readme_has_a_quick_start():
 def test_smoke_runs_bash_by_its_full_path():
     import os
     import shutil
-    if shutil.which("bash"):
+    if shutil.which("bash") and os.name != "nt":
         assert os.path.isabs(seats.shell()), "a bare 'bash' on Windows starts WSL instead of Git's bash"
+
+
+def test_windows_takes_gits_bash_even_when_system32_comes_first():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        git = Path(d) / "Git"
+        (git / "cmd").mkdir(parents=True)
+        (git / "bin").mkdir()
+        (git / "cmd" / "git.exe").write_text("")
+        (git / "bin" / "bash.exe").write_text("")
+        paths = {"git": str(git / "cmd" / "git.exe"), "bash": r"C:\Windows\System32\bash.exe"}
+        got = seats.shell(windows=True, which=paths.get)
+        assert Path(got) == (git / "bin" / "bash.exe").resolve()
+    try:
+        seats.shell(windows=True, which={"bash": r"C:\Windows\System32\bash.exe"}.get)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("the WSL launcher must never run the smoke")
+
+
+def test_the_smoke_script_runs_with_shell():
+    calls = []
+    saved = seats.subprocess.run, seats.shell
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+    seats.subprocess.run = lambda cmd, **k: calls.append(cmd) or Done()
+    seats.shell = lambda: "/the/real/bash"
+    try:
+        seats.run_script("true", 5)
+    finally:
+        seats.subprocess.run, seats.shell = saved
+    assert calls[0][0] == "/the/real/bash"
 
 
 ISSUES = [

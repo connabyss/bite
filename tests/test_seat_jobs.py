@@ -179,3 +179,8 @@ def test_scout_keeps_a_match_whose_post_failed_and_posts_it_next_time():
     gh.fail.clear()
     scout.post(clerk, "connabyss/trawl", st)
     assert "pending" not in st and st["posted"] == "A390001" and gh.posts == ["/repos/connabyss/trawl/issues"]
+
+
+def test_scout_keeps_model_text_inside_its_code_block():
+    body = scout.issue_body(ENTRY, "1 2 3\n```\n# not code anymore", "1 2 3", "m")
+    assert "````\n1 2 3\n```\n# not code anymore\n````" in body
