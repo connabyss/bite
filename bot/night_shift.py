@@ -225,7 +225,7 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         gh = token_for(f["repo"])
         return night_fix.fix(f, verdict, gh, gh.token, cfg, ask or no_model, log, stopped, st)
 
-    def testable(repo):  # a model test fix: needs the repo's test command AND model_fix on (off by default)
+    def testable(repo):  # a model fix (tests or CodeRabbit notes): the repo's test command AND model_fix on (off by default)
         got = (cfg.get("night_fix") or {}).get(repo) or {}
         return bool(got.get("test") and got.get("model_fix"))
 
@@ -237,6 +237,10 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         log(f"~ night shift: fix watch skipped this pass: {e}")
     lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable)
     night_sort.issues(cfg, st, now, log, issues, stopped)  # bot-raised issues, for the ping
+    try:  # what's Claude's turn, kept in one edited comment on the handoff issue for the next session
+        night_sort.claude_queue(cfg, st, now, log, issues, stopped)
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        log(f"~ night shift: the list for Claude skipped this pass: {e}")
     try:  # the fast lane: a PR only CH can move, waiting over an hour, gets one @mention now
         night_sort.nudge(cfg, st, now, log, issues, owner, stopped)
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:

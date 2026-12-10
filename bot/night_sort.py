@@ -29,8 +29,15 @@ Claude session) or ch (only CH can: secrets, permissions, a deploy, a decision).
 logs, the handoff) are skipped. Any that has been open over issue_alert_hours (6) goes at the top of the ping,
 linked. A repo it can't read is named in the ping, never skipped quietly.
 
+The 12-10 upgrade: CodeRabbit now writes findings into the review body with no thread, so unanswered notes hold a
+merge (coderabbit_notes). Commit statuses count beside check runs, "changes requested" holds, a push waits
+quiet_minutes, and a PR into another branch is held: the same rules as the night-shift kit (connabyss/night-shift),
+kept in step on purpose. Every hold names who acts (ch / claude / author): only CH's own calls reach his phone,
+Claude's turn is one edited comment on the handoff issue, and an outside PR waiting on us gets one holding reply.
+
 No model in this file: plain code decides every bucket. Off: jobs.night_sort false, or the night shift's off switch.
 """
+import html
 import json
 import re
 import urllib.error
@@ -58,7 +65,17 @@ KEEP_DAYS = 3  # events kept for the ping
 ROBOT_LABELS = {"good first issue", "help wanted", "bot-autofix", "pf-bot", "trawl-bot"}
 CH_LABELS = {"needs ch", "waiting on ch", "decision", "hold"}
 CH_WORDS = re.compile(r"\b(secrets?|tokens?|permissions?|billing|deploy|release|password|sudo|sign[- ]in|approve)\b", re.I)
-STANDING = re.compile(r"\b(ledger|live log|handoff|night shift log)\b", re.I)
+STANDING = re.compile(r"\b(ledger|live log|handoff|night shift log|night shift report)\b", re.I)
+# CodeRabbit's newer layout writes its findings into the review body, one <li> each, with no thread to resolve
+FINDING = re.compile(r"<li>(.*?)<!-- cr-comment:v1:([0-9a-f]+) -->", re.S)
+OLD_LAYOUT = re.compile(r"(?:Outside diff range|Nitpick|Duplicate) comments \((\d+)\)")
+TAG = re.compile(r"<[^>]+>")
+PROMPT = re.compile(r"```\n(.*?)\n```", re.S)
+QUIET_MINUTES = 20  # after a push: a Claude thread may still be working on it, and CodeRabbit's full review lands
+# what CH does about each kind of hold, said first in his ping (the reason follows)
+ACTS = (("site repo", "Merge or close it yourself (a merge deploys)"), ("labeled", "Lift the label or close it"),
+        ("needs CH's OK", "OK it in your own words"), ("that's a release", "Plan the release"),
+        ("first CI run", "Approve its first CI run"))
 SITE_REPOS = ("connabyss/connabyss.github.io",)
 ISSUE_PAGES = 10  # 1,000 open issues and PRs per repo
 
@@ -92,12 +109,62 @@ def ch_files(files):
     return ""
 
 
-def check_state(runs, total):
-    """("green" | "red" | "waiting", names of red checks). A listing it couldn't read to the end is waiting."""
-    if not runs or len(runs) < total or any(r.get("status") != "completed" for r in runs):
+def check_state(runs, total, statuses=()):
+    """("green" | "red" | "waiting", names of red checks), from check runs and commit statuses (the older kind,
+    which some services still post: the check-runs list never shows them). A listing it couldn't read to the end
+    is waiting."""
+    if not runs or len(runs) < total or any(r.get("status") != "completed" for r in runs) \
+            or any(s.get("state") == "pending" for s in statuses):
         return "waiting", []
-    red = sorted({r.get("name", "?") for r in runs if r.get("conclusion") not in GREEN})
+    red = sorted({r.get("name", "?") for r in runs if r.get("conclusion") not in GREEN}
+                 | {s.get("context", "?") for s in statuses if s.get("state") != "success"})
     return ("red", red) if red else ("green", [])
+
+
+def asked_for_changes(reviews):
+    """Who still has "changes requested" on it: each reviewer's latest review that's a verdict (a plain comment
+    doesn't lift one). The same rule as the night-shift kit's latest_reviews."""
+    last = {}
+    for r in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
+        if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            last[(r.get("user") or {}).get("login", "")] = r.get("state")
+    return sorted(who for who, state in last.items() if state == "CHANGES_REQUESTED")
+
+
+def coderabbit_notes(reviews, comments, answerers):
+    """CodeRabbit findings nobody answered: [{"id", "title", "file", "prompt"}].
+
+    CodeRabbit now writes its findings into the review body (bite PR 395 had 8 and not one thread), so "no open
+    thread" no longer means "nothing open". Each review's findings count until someone in answerers (the owner, our
+    bots, or an outside PR's author) comments after that review: the repos' rule is that every bot comment is fixed
+    or answered, and plain code can't tell fixed, so it waits for the answer. The older layout's
+    "Nitpick comments (N)" sections count too, as one finding each. Night shift comments don't count as answers."""
+    said = [stamp(c.get("created_at")) for c in comments
+            if ((c.get("user") or {}).get("login") or "").lower() in answerers
+            and "<!-- night-shift:" not in (c.get("body") or "")]
+    out = []
+    for r in reviews:
+        if (r.get("user") or {}).get("login") != night_suggest.BOT:
+            continue
+        when, body = stamp(r.get("submitted_at")), r.get("body") or ""
+        if any(t > when for t in said):
+            continue
+        for item, fid in FINDING.findall(body):
+            strong = re.search(r"<strong>(.*?)</strong>", item, re.S)
+            code = re.search(r"<code>(.*?)</code>", item, re.S)
+            prompt = PROMPT.search(item)
+            out.append({"id": fid, "title": html.unescape(TAG.sub("", strong.group(1))).strip() if strong
+                        else "a finding", "file": html.unescape(TAG.sub("", code.group(1))).strip() if code else "",
+                        "prompt": prompt.group(1).strip()[:2000] if prompt else ""})
+        for n in OLD_LAYOUT.findall(TAG.sub("", body)):
+            out += [{"id": f"{r.get('id')}-{k}", "title": "a nitpick or outside-diff note", "file": "", "prompt": ""}
+                    for k in range(int(n))]
+    return list({x["id"]: x for x in out}.values())
+
+
+def act(why):
+    """The one thing CH does about a hold, said first in his ping."""
+    return next((a for key, a in ACTS if key in why), "Decide")
 
 
 def open_threads(threads):
@@ -106,10 +173,15 @@ def open_threads(threads):
     return [t for t in threads if not t.get("isResolved")]
 
 
-def sort(f, cfg):
+def sort(f, cfg, now=None):
     """One pull request's bucket from its facts. Pure, so the tests can walk every rule.
-    Returns {"bucket": merge|fix|wait|hold, "why": plain words, "fix": suggest|lint|test|update|None,
-    "needs": "ch"|"author"|None}."""
+    Returns {"bucket": merge|fix|wait|hold, "why": plain words, "fix": suggest|notes|lint|test|update|None,
+    "needs": "ch"|"claude"|"author"|None}.
+
+    needs says who has to move it. "ch" is only what CH alone may do (the site, a hold label, his files, a
+    release, a first-time contributor's first CI run): those reach his phone. "claude" is what the next Claude
+    session handles (a conflict on ours, a red check no machine fixes, review notes, an outside PR ready for its
+    review). "author" is an outside contributor's turn."""
     def out(bucket, why, fix=None, needs=None):
         return {"bucket": bucket, "why": why, "fix": fix, "needs": needs}
 
@@ -123,21 +195,34 @@ def sort(f, cfg):
     reason = ch_files(f["files"])
     if reason:
         return out("hold", reason, needs="ch")
+    default = f.get("default_branch") or "main"
+    if f.get("base", default) != default:
+        return out("hold", f"targets {f['base']}, not {default}", needs="author" if not f["ours"] else "claude")
+    asked = f.get("changes_requested") or []
+    if asked:
+        return out("hold", f"@{asked[0]} asked for changes", needs="author" if not f["ours"] else "claude")
     if f["mergeable_state"] == "dirty":
-        return out("hold", "merge conflict with main", needs="author" if not f["ours"] else "ch")
+        return out("hold", "merge conflict with main", needs="author" if not f["ours"] else "claude")
     state, red = f["checks"]
+    notes = f.get("notes") or []
+    said = f"CodeRabbit left {len(notes)} note{'s' if len(notes) > 1 else ''} nobody has answered yet"
     if not f["ours"]:
+        if f.get("ci_approval"):
+            return out("hold", "first-time contributor: GitHub waits for a maintainer to approve the first CI run",
+                       needs="ch")
         if state == "red":
             return out("hold", f"outside contributor: {red[0]} is red", needs="author")
         if state == "waiting":
             return out("wait", "CI still running")
         if not f["coderabbit"]:
             return out("wait", "waiting for CodeRabbit to review the newest commit" if f.get("stale_review")
-                   else "waiting for CodeRabbit's review")
+                       else "waiting for CodeRabbit's review")
         if f["threads"]:
             return out("hold", "outside contributor: an open review comment", needs="author")
+        if notes:
+            return out("hold", f"outside contributor: {said}", needs="author")
         if not cfg.get("auto_merge_outside"):
-            return out("hold", "outside contributor, all green: needs a review before it merges", needs="ch")
+            return out("hold", "outside contributor, all green: ready for its review", needs="claude")
     if state == "waiting":
         return out("wait", "CI still running")
     if f["suggestions"]:
@@ -147,16 +232,24 @@ def sort(f, cfg):
             return out("fix", f"{red[0]} is red", "lint")
         if f["ours"] and any(TEST.search(n) for n in red) and f.get("testable"):
             return out("fix", f"{red[0]} is red", "test")
-        return out("hold", f"{red[0]} is red", needs="ch")
+        return out("hold", f"{red[0]} is red", needs="claude")
     if not f["coderabbit"]:
         return out("wait", "waiting for CodeRabbit to review the newest commit" if f.get("stale_review")
                    else "waiting for CodeRabbit's review")
     if f["threads"]:
-        return out("hold", "an open review comment with no exact suggestion", needs="ch")
+        return out("hold", "an open review comment with no exact suggestion", needs="claude")
+    if notes:
+        if f["ours"] and f.get("testable") and any(n["prompt"] for n in notes):
+            return out("fix", said, "notes")
+        return out("hold", f"{said}: fix or answer them", needs="claude")
     if f["behind"] > 0:
         if f["ours"]:
             return out("fix", f"{f['behind']} commit(s) behind main", "update")
         return out("hold", f"outside contributor, {f['behind']} commit(s) behind main", needs="author")
+    quiet = cfg.get("quiet_minutes", QUIET_MINUTES)
+    if now is not None and f.get("pushed") and now - f["pushed"] < float(quiet) * 60:
+        return out("wait", f"last push {int((now - f['pushed']) // 60)} min ago; waits {quiet} in case someone's "
+                   "still on it")
     if f["mergeable_state"] != "clean":
         return out("wait", f"GitHub says {f['mergeable_state']!r}, not clean")
     return out("merge", "every box checked")
@@ -179,7 +272,10 @@ def facts(gh, repo, p, owner, never, testable):
     pr, sha = p["number"], p["head"]["sha"]
     full = gh.get(f"/repos/{repo}/pulls/{pr}")  # the list leaves out mergeable_state
     runs, total = check_runs(gh, repo, sha)
+    statuses = (gh.get(f"/repos/{repo}/commits/{sha}/status") or {}).get("statuses") or []
     reviews = gh.pages(f"/repos/{repo}/pulls/{pr}/reviews")
+    talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
+    author = ((full.get("user") or {}).get("login") or "").lower()
     # CodeRabbit reviews once per PR (no incremental reviews), so a later push needs a fresh "@coderabbitai review"
     coderabbit = any((r.get("user") or {}).get("login") == night_suggest.BOT and r.get("commit_id") == sha
                      for r in reviews)
@@ -190,20 +286,29 @@ def facts(gh, repo, p, owner, never, testable):
     threads = open_threads(nodes)
     open_ids = {c.get("databaseId") for t in threads for c in ((t.get("comments") or {}).get("nodes") or [])}
     is_ours = ours(full, repo, owner)
+    answerers = {owner, author} | {b.lower() for b in night_suggest.OUR_BOTS}
+    ci_approval = False
+    if not is_ours and not runs:  # a first-time contributor's workflows sit unrun until a maintainer approves
+        got = gh.get(f"/repos/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=1") or {}
+        ci_approval = int(got.get("total_count") or 0) > 0
+    commit = gh.get(f"/repos/{repo}/commits/{sha}") or {}
+    pushed = stamp((((commit.get("commit") or {}).get("committer") or {}).get("date")))
     sugs = []
     if is_ours and threads:  # an exact suggestion still on an open thread, pointing at the head commit
         comments = [c for c in gh.pages(f"/repos/{repo}/pulls/{pr}/comments") if c.get("id") in open_ids]
         sugs = night_suggest.suggestions(comments, sha)
     base = (full.get("base") or {}).get("ref", "main")
+    default = (((full.get("base") or {}).get("repo") or {}).get("default_branch")) or "main"
     behind = int((gh.get(f"/repos/{repo}/compare/{base}...{sha}") or {}).get("behind_by") or 0)
     return {"repo": repo, "pr": pr, "sha": sha, "title": full.get("title", ""), "url": full.get("html_url", ""),
             "opened": stamp(full.get("created_at") or p.get("created_at")),
             "author": (full.get("user") or {}).get("login", ""), "never": repo.lower() in never,
             "draft": bool(full.get("draft")), "labels": [x.get("name", "") for x in full.get("labels") or []],
             "files": gh.pages(f"/repos/{repo}/pulls/{pr}/files", 30), "mergeable_state": full.get("mergeable_state"),
-            "checks": check_state(runs, total), "coderabbit": coderabbit, "threads": threads, "suggestions": sugs,
+            "checks": check_state(runs, total, statuses), "coderabbit": coderabbit, "threads": threads, "suggestions": sugs,
             "behind": behind, "ours": is_ours, "stale_review": stale, "branch": (full.get("head") or {}).get("ref", ""), "base": base,
-            "testable": testable}
+            "testable": testable, "default_branch": default, "changes_requested": asked_for_changes(reviews),
+            "notes": coderabbit_notes(reviews, talk, answerers), "ci_approval": ci_approval, "pushed": pushed}
 
 
 def ask_review(gh, f, dry_run, log, stopped):
@@ -222,8 +327,13 @@ def ask_review(gh, f, dry_run, log, stopped):
 def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
     """One comment on an outside pull request that needs its author, edited in place; never twice for one commit."""
     repo, pr = f["repo"], f["pr"]
+    notes = "".join(f"\n- {n['title']}" + (f" (`{n['file']}`)" if n["file"] else "")
+                    for n in (f.get("notes") or [])[:5] if "CodeRabbit" in verdict["why"])
+    if notes:
+        notes = ("\n\nCodeRabbit's notes are in its review above:" + notes + "\n\nPush a fix or reply saying why "
+                 "not; either one counts.")
     body = (f"Hi @{f['author']}! Quick heads-up from the maintainer's night shift bot: {verdict['why']} on "
-            f"`{f['sha'][:7]}`. Nothing is merged while that's open. Once it's sorted, a person reviews it.\n\n"
+            f"`{f['sha'][:7]}`. Nothing is merged while that's open. Once it's sorted, a person reviews it.{notes}\n\n"
             f"<sub>Plain code on the maintainer's PC, no AI judging your code.</sub>\n\n{SORT_MARK} {f['sha']}")
     mine = [c for c in gh.pages(f"/repos/{repo}/issues/{pr}/comments") if SORT_MARK in (c.get("body") or "")
             and (c.get("user") or {}).get("type") == "Bot"]
@@ -239,6 +349,37 @@ def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
     else:
         gh.call("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
     log(f"night shift: told the author of {repo}#{pr}: {verdict['why']}")
+    return True
+
+
+HELLO_MARK = "<!-- night-shift:hello -->"
+HELLO = {
+    "claude": ("Thanks for this! Everything is green and CodeRabbit has had its look, so it's in line for a "
+               "maintainer review. Nothing for you to do right now; the answer comes here."),
+    "ch": ("Thanks for this! GitHub asks a maintainer to approve the first CI run for a new contributor, so the "
+           "checks haven't started yet. That's on our side, nothing for you to do; the maintainer gets a ping."),
+}
+
+
+def outside_hello(gh, f, verdict, dry_run, log, stopped=lambda: False):
+    """An outside pull request that's waiting on us, not on its author, gets one short holding reply, so nobody
+    meets silence. One per pull request for each kind of wait (a new push doesn't repeat it); never on ours."""
+    text = HELLO.get(verdict.get("needs"))
+    if f["ours"] or not text or verdict["bucket"] != "hold":
+        return False
+    repo, pr = f["repo"], f["pr"]
+    mark = f"{HELLO_MARK} {verdict['needs']}"
+    if any(mark in (c.get("body") or "") for c in gh.pages(f"/repos/{repo}/issues/{pr}/comments")):
+        return False
+    if dry_run:
+        log(f"night shift (dry run): would post a holding reply on {repo}#{pr}: {verdict['why']}")
+        return False
+    if stopped():
+        return False
+    gh.call("POST", f"/repos/{repo}/issues/{pr}/comments",
+            {"body": f"Hi @{f['author']}! {text}\n\n<sub>The maintainer's night shift bot: plain code, no AI judging "
+                     f"your code.</sub>\n\n{mark}"})
+    log(f"night shift: holding reply on {repo}#{pr} ({verdict['why']})")
     return True
 
 
@@ -299,7 +440,7 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                 return lines
             try:
                 f = facts(gh, repo, p, owner, never, testable(repo))
-                v = sort(f, cfg)
+                v = sort(f, cfg, now)
                 board.append({**{k: f.get(k) for k in ("repo", "pr", "title", "url", "author", "sha", "opened", "draft")},
                               **v})
                 if v["bucket"] == "merge" and not merged:
@@ -315,7 +456,7 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                 elif v["bucket"] == "fix" and f"{repo}#{f['pr']}@{f['sha']}:{v['fix']}" in st.get("fix_tried", []):
                     # tried at this exact commit and the tests said no: a person looks, no retry every pass
                     board[-1].update(bucket="hold", why=f"the night shift tried a {v['fix']} fix and the tests "
-                                     "said no", needs="ch")
+                                     "said no", needs="claude")
                 elif v["bucket"] == "fix" and f["ours"] and not in_flight:
                     # one fix in flight per repo: an update or a pushed fix moves main's line for the rest
                     if dry_run:
@@ -332,6 +473,9 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                             del tried[:-200]
                 elif v["needs"] == "author" and cfg.get("outside_comments", True) and not f["ours"]:
                     outside_note(gh, f, v, dry_run, log, stopped)
+                elif v["needs"] in ("ch", "claude") and cfg.get("outside_comments", True) and not f["ours"] \
+                        and v["bucket"] == "hold":
+                    outside_hello(gh, f, v, dry_run, log, stopped)
                 elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green":
                     ask_review(gh, f, dry_run, log, stopped)
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
@@ -477,6 +621,51 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False):
     return out
 
 
+# ---------------------------------------------------------------- the list for Claude
+
+QUEUE_MARK = "<!-- night-shift:claude-queue -->"
+
+
+def queue_body(board, now):
+    """What the next Claude session should pick up, oldest first. Pure."""
+    items = sorted((b for b in board if b.get("bucket") == "hold" and b.get("needs") == "claude"),
+                   key=lambda b: b.get("opened") or 0)
+    out = ["**For the next Claude session** (the night shift can't move these; CH isn't needed for them)", ""]
+    out += [f"- {link(b)} {b.get('title', '')}: {b['why']}" for b in items] or ["- nothing right now"]
+    out += ["", f"<sub>Updated in place by the night shift, {iso(now)}. A comment from the owner after a CodeRabbit "
+            "review counts as the answer to its notes.</sub>", "", QUEUE_MARK]
+    return "\n".join(out)
+
+
+def claude_queue(cfg, st, now, log, gh_for, stopped=lambda: False):
+    """Keep one bot comment on the handoff issue listing what's Claude's turn, edited only when the list changes
+    (an edit never notifies anyone). Returns True when it wrote."""
+    where = cfg.get("night_shift_issue") or cfg.get("ping_issue") or {}
+    repo, number = str(where.get("repo", "")).lower(), int(where.get("number") or 0)
+    board = (st.get("sorted") or {}).get("board")
+    if not repo or number <= 0 or board is None:
+        return False
+    body = queue_body(board, now)
+    key = "\n".join(x for x in body.splitlines() if not x.startswith("<sub>Updated"))
+    if st.get("claude_queue") == key:
+        return False
+    if cfg.get("dry_run", True):
+        log(f"night shift (dry run): would update the Claude list on {repo}#{number}:\n{body}")
+        return False
+    if stopped():
+        return False
+    gh = gh_for(repo)
+    mine = [c for c in gh.pages(f"/repos/{repo}/issues/{number}/comments") if QUEUE_MARK in (c.get("body") or "")
+            and (c.get("user") or {}).get("type") == "Bot"]
+    if mine:
+        gh.call("PATCH", f"/repos/{repo}/issues/comments/{mine[-1]['id']}", {"body": body})
+    else:
+        gh.call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
+    st["claude_queue"] = key
+    log(f"night shift: updated the list for Claude on {repo}#{number}")
+    return True
+
+
 # ---------------------------------------------------------------- the 10 PM ping
 
 def local(now, cfg):
@@ -499,6 +688,7 @@ def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, aler
                  key=lambda b: ("ch", "claude", "robot").index(b["bucket"]))
     needs = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "ch"]
     author = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "author"]
+    claude = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "claude"]
     held = [b for b in board if b["bucket"] == "hold" and not b.get("needs")]
     waiting = [b for b in board if b["bucket"] in ("wait", "fix")]
     merged = [e for e in events if e["kind"] == "merged"]
@@ -506,7 +696,8 @@ def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, aler
     failed = [e for e in events if e["kind"] == "fix_failed"]
     out = [f"@{owner} **Where you're needed** · {when}", ""]
     if needs:
-        out += [f"**Needs you ({len(needs)})**", ""] + [f"- {link(b)} {b['title']}: {b['why']}" for b in needs] + [""]
+        out += [f"**Needs you ({len(needs)})**", ""] + [f"- **{act(b['why'])}**: {link(b)} {b['title']} ({b['why']})"
+                                                        for b in needs] + [""]
     else:
         out += ["**Nothing needs you tonight.**", ""]
     if old or unread:
@@ -521,11 +712,13 @@ def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, aler
     if via_public:
         out += ["<sub>Read through GitHub's public API (the Night Clerk app isn't installed there): "
                 + ", ".join(via_public) + "</sub>", ""]
-    tally = f"Merged {len(merged)} · fixed {len(fixed)} · holding {len(needs) + len(author) + len(held)}"
+    tally = (f"Merged {len(merged)} · fixed {len(fixed)} · holding {len(needs) + len(author) + len(claude) + len(held)}"
+             f" (yours {len(needs)}, Claude's {len(claude)}, contributors' {len(author)})")
     out += [tally, ""]
     sections = (("Merged since last ping", merged, lambda e: f"- {link(e)} {e['title']}"),
                 ("Fixed by the night shift", fixed, lambda e: f"- {link(e)} {e['note']}"),
                 ("Tried a fix, tests said no (nothing pushed)", failed, lambda e: f"- {link(e)} {e['note']}"),
+                ("For the next Claude session", claude, lambda b: f"- {link(b)} {b['title']}: {b['why']}"),
                 ("Waiting on the contributor", author, lambda b: f"- {link(b)} {b['why']}"),
                 ("Held", held, lambda b: f"- {link(b)} {b['why']}"),
                 ("In progress", waiting, lambda b: f"- {link(b)} {b['why']}"))
