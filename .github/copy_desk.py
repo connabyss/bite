@@ -436,15 +436,24 @@ def target(event_name, ev):
     return None
 
 
-def sticky(gh, number):
+def notes(gh, number):
+    """Every Copy Desk note on this issue or PR, oldest first (two runs at once can each post one)."""
+    out = []
     for page in range(1, 11):
         got = gh.call("GET", f"/repos/{gh.repo}/issues/{number}/comments?per_page=100&page={page}") or []
-        for c in got:
-            if MARK in (c.get("body") or "") and c["user"]["login"] == "github-actions[bot]":
-                return c
+        out += [c for c in got if MARK in (c.get("body") or "") and c["user"]["login"] == "github-actions[bot]"]
         if len(got) < 100:
-            return None
-    return None
+            break
+    return sorted(out, key=lambda c: c["id"])
+
+
+def note_state(c):
+    m = STATE_RE.search(c.get("body") or "")
+    try:
+        got = json.loads(m.group(1)) if m else {}
+    except ValueError:
+        got = {}
+    return got if isinstance(got, dict) else {}
 
 
 def render(state):
@@ -460,30 +469,56 @@ def render(state):
 
 
 def update_note(gh, number, key, label, url, flags):
-    c = sticky(gh, number)
+    """One note per issue or PR. If two runs at once each posted one, the oldest keeps both lists and the
+    rest are deleted."""
+    found = notes(gh, number)
     state = {}
-    if c:
-        m = STATE_RE.search(c["body"])
-        try:
-            state = json.loads(m.group(1)) if m else {}
-        except ValueError:
-            state = {}
+    for c in found:
+        state.update(note_state(c))
     if flags:
         state[key] = {"label": label, "url": url, "flags": flags}
     else:
         state.pop(key, None)
+    keep, extra = (found[0], found[1:]) if found else (None, [])
+    for c in extra:
+        gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
     if not state:
-        if c:
-            gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
+        if keep:
+            gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{keep['id']}")
             print("note: all clear, deleted")
         return
     body = render(state)
-    if c and c["body"] != body:
-        gh.call("PATCH", f"/repos/{gh.repo}/issues/comments/{c['id']}", {"body": body})
+    if keep and keep["body"] != body:
+        gh.call("PATCH", f"/repos/{gh.repo}/issues/comments/{keep['id']}", {"body": body})
         print("note: updated")
-    elif not c:
+    elif not keep:
         gh.call("POST", f"/repos/{gh.repo}/issues/{number}/comments", {"body": body})
         print("note: posted")
+        again = notes(gh, number)
+        if len(again) > 1:  # another run posted at the same moment: fold into the oldest
+            merged = {}
+            for c in again:
+                merged.update(note_state(c))
+            gh.call("PATCH", f"/repos/{gh.repo}/issues/comments/{again[0]['id']}", {"body": render(merged)})
+            for c in again[1:]:
+                gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
+            print("note: folded a twin into one")
+
+
+def fix_live(gh, api_path, put, exists):
+    """Fix the text as it is NOW, not as the event saw it, so a newer edit by its author is never undone:
+    read it, fix it, read it again just before writing, and start over if it moved. Returns (text, fixed)."""
+    for _ in range(3):
+        cur = (gh.call("GET", api_path) or {}).get("body") or ""
+        new, fixed = clean(cur, exists, gh.repo)
+        if not fixed:
+            return cur, {}
+        if ((gh.call("GET", api_path) or {}).get("body") or "") != cur:
+            continue
+        gh.call("PUT" if put else "PATCH", api_path, {"body": new})
+        return new, fixed
+    print("text kept changing under us; left it for the next edit's run")
+    return cur, {}
 
 
 def ledger_add(gh, rows, now):
@@ -560,13 +595,16 @@ def run_event():
     if MARK in text:
         return 0
     gh = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"])
-    new, fixed = clean(text, gh.exists, gh.repo)
     now = datetime.now(timezone.utc)
+    try:
+        new, fixed = fix_live(gh, api_path, name == "pull_request_review", gh.exists)
+    except urllib.error.HTTPError as e:
+        if e.code != 403:
+            raise
+        # events on a fork's pull request (e.g. CH reviewing it) only get a read-only token: nothing to do
+        print("read-only token here (a fork's pull request?): can't fix or note, leaving it")
+        return 0
     if fixed:
-        if name == "pull_request_review":
-            gh.call("PUT", api_path, {"body": new})
-        else:
-            gh.call("PATCH", api_path, {field: new})
         print("fixed:", fixed)
         ledger_add(gh, [{"at": f"{now:%Y-%m-%dT%H:%M:%SZ}", "kind": k, "n": v, "url": url, "author": author}
                         for k, v in fixed.items()], now)
@@ -575,7 +613,12 @@ def run_event():
                        not (ev.get("pull_request") or {}).get("draft"), links=gh.link_status)
     key = f"{kind}:{url.rsplit('#', 1)[-1] if '#' in url else number}"
     label = {"pull request": "PR description", "issue": "issue text"}.get(kind, kind)
-    update_note(gh, number, key, label, url, flags)
+    try:
+        update_note(gh, number, key, label, url, flags)
+    except urllib.error.HTTPError as e:
+        if e.code != 403:
+            raise
+        print("read-only token here: couldn't keep the note")
     return 0
 
 

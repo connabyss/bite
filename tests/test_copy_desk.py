@@ -209,19 +209,65 @@ class FakeGH:
 
     def call(self, method, path, body=None):
         self.calls.append((method, path, body))
+        cid = path.rsplit("/", 1)[-1]
         if method == "GET":
-            return self.comments
+            return list(self.comments)
         if method == "POST":
             self.comments.append({"id": 99, "user": {"login": "github-actions[bot]"}, "body": body["body"]})
         if method == "PATCH":
-            self.comments[0]["body"] = body["body"]
+            next(c for c in self.comments if str(c["id"]) == cid)["body"] = body["body"]
+        if method == "DELETE":
+            self.comments[:] = [c for c in self.comments if str(c["id"]) != cid]
         return {}
+
+
+def note(cid, key, flag):
+    return {"id": cid, "user": {"login": "github-actions[bot]"},
+            "body": cd.render({key: {"label": "comment", "url": "u", "flags": [flag]}})}
+
+
+def test_twin_notes_from_two_runs_at_once_fold_into_the_oldest():
+    gh = FakeGH([note(7, "a", "dead link: x (404)"), note(9, "b", "robot leftovers: NaN")])
+    cd.update_note(gh, 5, "c", "comment", "u3", ["sounds Claude-coded: 4 em-dashes"])
+    assert [c["id"] for c in gh.comments] == [7]
+    state = json.loads(cd.STATE_RE.search(gh.comments[0]["body"]).group(1))
+    assert set(state) == {"a", "b", "c"}
+
+
+class LiveText:
+    """A comment whose text its author changes while the desk is reading it."""
+    repo = "connabyss/bite"
+
+    def __init__(self, reads):
+        self.reads, self.writes = list(reads), []
+
+    def call(self, method, path, body=None):
+        if method == "GET":
+            return {"body": self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]}
+        self.writes.append((method, body))
+        return {}
+
+
+def test_fix_live_never_undoes_a_newer_edit():
+    # the event saw "colour"; by the time the desk wrote, CH had added a sentence
+    gh = LiveText(["the colour", "the colour plus a new sentence", "the colour plus a new sentence"])
+    text, fixed = cd.fix_live(gh, "api", False, lambda n: True)
+    assert gh.writes == [("PATCH", {"body": "the color plus a new sentence"})]
+    assert fixed == {"spelling": 1} and text == "the color plus a new sentence"
+
+
+def test_fix_live_writes_nothing_when_clean_and_uses_put_for_reviews():
+    gh = LiveText(["all good"])
+    assert cd.fix_live(gh, "api", True, lambda n: True) == ("all good", {}) and gh.writes == []
+    gh = LiveText(["grey"])
+    cd.fix_live(gh, "api", True, lambda n: True)
+    assert gh.writes == [("PUT", {"body": "gray"})]
 
 
 def test_note_is_posted_once_updated_in_place_and_deleted_when_clear():
     gh = FakeGH([])
     cd.update_note(gh, 5, "pull request:5", "PR description", "u1", ["no 3-line lesson"])
-    assert [c[0] for c in gh.calls] == ["GET", "POST"]
+    assert [c[0] for c in gh.calls] == ["GET", "POST", "GET"]
     body = gh.comments[0]["body"]
     assert cd.MARK in body and "no 3-line lesson" in body and "found 1 thing " in body
     cd.update_note(gh, 5, "comment:issuecomment-7", "comment", "u2", ["dead link: x (404)"])
@@ -237,6 +283,23 @@ def test_nothing_to_say_posts_nothing():
     gh = FakeGH([])
     cd.update_note(gh, 5, "k", "issue text", "u", [])
     assert [c[0] for c in gh.calls] == ["GET"]
+
+
+def test_a_read_only_token_on_a_fork_pr_is_a_quiet_skip(tmp_path, monkeypatch):
+    ev = {"action": "submitted", "pull_request": {"number": 2},
+          "review": {"id": 1, "user": {"login": "connabyss"}, "body": "grey", "html_url": "h"}}
+    p = tmp_path / "ev.json"
+    p.write_text(json.dumps(ev), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_review")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(p))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "connabyss/bite")
+
+    def read_only(self, method, path, body=None):
+        if method == "GET":
+            return {"body": "grey"}
+        raise cd.urllib.error.HTTPError(path, 403, "Resource not accessible by integration", {}, None)
+    monkeypatch.setattr(cd.GitHub, "call", read_only)
+    assert cd.run_event() == 0
 
 
 def test_outside_contributors_are_never_touched(tmp_path, monkeypatch):
