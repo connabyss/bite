@@ -464,7 +464,10 @@ def shift(gh, cfg, now, log=print):
         v = sort(f, cfg, now)
         b = {"pr": f["pr"], "title": f["title"], "url": f["url"], "sha": f["sha"], **v}
         if v["bucket"] == "merge":
+            # one open call per pull request: a new head with the same change keeps the first call, so one merge
+            # can never count as two agreements
             known = {(c["pr"], c["sha"]) for c in state["calls"]}
+            known |= {(c["pr"], f["sha"]) for c in state["calls"] if c["result"] == "pending" and c["pr"] == f["pr"]}
             if mode[0] == "earned" and merges < cfg["max_merges"]:
                 if cfg["dry_run"] or issue is None:
                     log(f"dry run: would merge #{f['pr']} at {f['sha'][:7]}")
