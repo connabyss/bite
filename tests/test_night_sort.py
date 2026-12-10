@@ -701,3 +701,80 @@ def test_model_test_fixes_stay_off_unless_the_repo_turns_them_on(tmp_path):
                   lambda *a: asked.append(a), print, lambda: False, {}, r) is None
     assert r.cmds == [] and asked == []  # nothing cloned, nothing run, no model asked
     assert nf.allowed([".pytest.ini"], "test", {".pytest.ini"})  # the hidden pytest config is the judge's too
+
+
+def test_issue_sort_asks_for_all_ten_pages():
+    asked = []
+
+    class Counting(Issues):
+        def pages(self, path, limit=10):
+            asked.append(limit)
+            return super().pages(path, limit)
+    so.issues({**CFG, "issue_sort_repos": [REPO]}, {}, NOW, print, lambda r: Counting({REPO: []}))
+    assert asked == [10]
+
+
+def test_git_commit_output_stays_in_the_pc_log(tmp_path):
+    class NoCommit(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "commit" in cmd:
+                self.cmds.append(cmd)
+                return 1, "MARKER-commit-output"
+            return super().__call__(cmd, cwd, timeout, env)
+    logs = []
+    got = nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+                 None, logs.append, lambda: False, {}, NoCommit(files={"bite.py": "y = 1\n"}))
+    assert got["kind"] == "fix_failed" and "MARKER" not in got["line"] and any("MARKER" in x for x in logs)
+
+
+def test_the_last_failed_undo_keeps_git_output_off_github(tmp_path):
+    after = "f" * 40
+    rec = {"repo": REPO, "pr": 1, "branch": "b", "before": SHA, "after": after, "kind": "lint", "why": "w",
+           "title": "t", "url": "u", "undo_tries": nf.UNDO_TRIES - 1}
+    gh = GH({1: pr(1, sha=after)})
+    gh.get = lambda path, old=gh.get: ({"total_count": 1, "check_runs": [{"name": "tests", "status": "completed",
+                                                                           "conclusion": "failure"}]}
+                                       if "/check-runs" in path else old(path))
+
+    class Refused(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "push" in cmd:
+                self.cmds.append(cmd)
+                return 1, "MARKER-push-output"
+            return super().__call__(cmd, cwd, timeout, env)
+    st = {"fix_watch": [rec]}
+    lines = nf.watch(gh, lambda r: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path},
+                     Refused(sha=after))
+    assert st["fix_watch"] == [] and "revert it" in lines[0]
+    assert "MARKER" not in str(lines) and "MARKER" not in str(st.get("events"))
+
+
+def test_a_failed_or_cut_short_change_list_pushes_nothing(tmp_path):
+    for status in ((1, ""), (0, " M a.py\n" * 1000)):
+        class Status(Runner):
+            def __call__(self, cmd, cwd, timeout, env=None, status=status):
+                if isinstance(cmd, list) and "status" in cmd:
+                    self.cmds.append(cmd)
+                    return status
+                return super().__call__(cmd, cwd, timeout, env)
+        r = Status(files={"bite.py": "y = 1\n"})
+        with pytest.raises(OSError):
+            nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok",
+                   {**FIXCFG, "night_fix_dir": tmp_path}, None, print, lambda: False, {}, r)
+        assert pushes(r) == []
+
+
+def test_the_models_own_words_never_reach_the_commit_message(tmp_path):
+    r = Runner(suite=(1, 0), files={"bite.py": "y = 1\n"})
+    got = nf.fix(fix_facts(checks=("red", ["tests"])), {"fix": "test"}, GH({}), "tok",
+                 {**FIXCFG, "night_fix_dir": tmp_path},
+                 lambda *a: {"why": "MARKER-model", "edits": [{"path": "bite.py", "find": "y = 1", "replace": "y = 2"}]},
+                 print, lambda: False, {}, r)
+    assert got["kind"] == "pushed" and "MARKER" not in got["line"] and "MARKER" not in str(r.cmds)
+
+
+def test_a_pull_request_retargeted_after_the_sort_is_not_merged():
+    gh = GH({1: pr(1, base={"ref": "release"})})
+    f = {**facts(), "bucket": "merge"}
+    assert so.merge(gh, f, False, print, lambda: False) is False and gh.calls == []
+    assert so.merge(GH({1: pr(1)}), f, False, print, lambda: False) is True  # control: same base and head

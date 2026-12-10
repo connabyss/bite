@@ -243,6 +243,10 @@ def merge(gh, f, dry_run, log, stopped):
         return False
     if stopped():
         return False
+    now = gh.get(f"/repos/{f['repo']}/pulls/{f['pr']}")  # retargeted since the sort? its checks were for another base
+    if (now.get("base") or {}).get("ref") != f["base"] or (now.get("head") or {}).get("sha") != f["sha"]:
+        log(f"~ night shift: {f['repo']}#{f['pr']} changed base or head since it was sorted; not merged this pass")
+        return False
     gh.call("PUT", f"/repos/{f['repo']}/pulls/{f['pr']}/merge", {"merge_method": "squash", "sha": f["sha"]})
     log(f"night shift: merged {f['repo']}#{f['pr']} at {f['sha'][:7]} (sorted it itself)")
     return True

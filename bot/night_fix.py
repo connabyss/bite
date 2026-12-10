@@ -38,6 +38,7 @@ TEST_SETUP = re.compile(r"(^|/)(conftest\.py|\.?pytest\.ini|pyproject\.toml|setu
 # keys that never reach the code under test
 SECRET_ENV = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)", re.I)
 MAX_TRIES = 2
+OUTPUT_KEEP = 6000  # characters of a command's output run() keeps (its end)
 PROTECTED_BRANCHES = {"main", "master"}
 EDIT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "edits"], "properties": {
     "why": {"type": "string"},
@@ -70,7 +71,7 @@ def run(cmd, cwd, timeout, env=None):
         kill_tree(p)
         p.communicate()
         return 124, f"(stopped after {timeout} s)"
-    return p.returncode, (out or "")[-6000:]
+    return p.returncode, (out or "")[-OUTPUT_KEEP:]
 
 
 def kill_tree(p):
@@ -128,8 +129,12 @@ class Sandbox:
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def changed(self):
+        """Every changed path, or OSError: a failed or possibly cut-short listing (run() keeps only the output's
+        end) must never pass the path check as "nothing changed"."""
         code, out = self.git("status", "--porcelain", "--untracked-files=all")
-        return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()] if not code else []
+        if code or len(out) >= OUTPUT_KEEP - 100:
+            raise OSError("couldn't list every changed file, so nothing is pushed")
+        return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()]
 
     def read(self, path):
         return (self.dir / path).read_text(encoding="utf-8")
@@ -191,7 +196,10 @@ def model_fix(box, f, cfg_repo, ask, log, first_output):
             return False, f"the local model had no usable edit (try {n})"
         code, output = suite(box, cfg_repo)
         if code == 0:
-            return True, why
+            # the model's own words stay in the PC's log: they may echo test output, and the commit message and
+            # the reports are public
+            log(f"night shift: model fix on {f['repo']}#{f['pr']} passed the suite; its note: {why}")
+            return True, "the local model's edit passed the full test suite"
         log(f"night shift: model fix try {n} on {f['repo']}#{f['pr']} still fails the tests")
     return False, f"the tests still fail after {MAX_TRIES} tries"
 
@@ -252,7 +260,7 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
                     "so it was dropped"}
         if stopped():
             return None
-        box.git("add", "-A")
+        box.git("add", "-A", "--", *box.changed())  # only the paths that passed the check above
         email = cfg.get("bot_email", "night-clerk-bite[bot]@users.noreply.github.com")
         code, out = box.git("-c", f"user.name={cfg.get('bot_login', 'night-clerk-bite[bot]')}", "-c",
                             f"user.email={email}", "commit", "--quiet", "-m",
