@@ -56,6 +56,28 @@ def test_reminder_with_no_reports_and_everyone_written():
     assert "2 people have written in" in text and "@" not in text.split(ff.MARK)[1]
 
 
+def test_main_reacts_even_when_someone_else_already_put_eyes_on_a_report():
+    # the sweep itself, with GitHub faked: mallory's eyes on alice's report must not stand in for the bot's
+    import os
+    calls = []
+    issue = dict(ISSUE, number=7, user={"login": "connabyss"}, created_at="2026-12-16T00:00:00Z")
+    report = dict(c("alice"), id=99, html_url="u", reactions={"eyes": 1})
+    data = {"repos/r/issues?state=open&labels=feedback": [issue], "repos/r/issues/7/comments": [report],
+            "repos/r/issues/comments/99/reactions": [{"user": {"login": "mallory"}, "content": "eyes"}]}
+    old = (ff.pages, ff.gh, dict(os.environ))
+    ff.pages = lambda path: iter(data[path])
+    ff.gh = lambda *a, data=None: calls.append((a, data))
+    os.environ.update(GITHUB_REPOSITORY="r", FEEDBACK_NOW="2026-12-17T00:00:00Z")
+    os.environ.pop("FEEDBACK_OFF", None)
+    try:
+        ff.main()
+    finally:
+        ff.pages, ff.gh = old[0], old[1]
+        os.environ.clear()
+        os.environ.update(old[2])
+    assert calls == [(("-X", "POST", "repos/r/issues/comments/99/reactions"), {"content": "eyes"})]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
