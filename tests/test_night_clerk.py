@@ -961,8 +961,10 @@ def test_weekly_idea_catches_up_when_the_pc_was_off_on_monday():
 
 def test_weekly_idea_never_repeats_an_earlier_week():
     # 12-10: bite's ledger got "Clarify 'no tests found' error" in W49 and again in W50, and PF the same idea reworded
-    old = {"body": "**Idea of the week** · 2027-W02\n\n**Say which file failed**\n\nHelps.\n\nWhere to look: x"}
-    gh = IdeaGitHub(issues=[issue(5)], comments={42: [old]})
+    old = {"user": {"login": "night-clerk-bite[bot]"},
+           "body": "**Idea of the week** · 2027-W02\n\n**Say which file failed**\n\nHelps.\n\nWhere to look: x"}
+    fake = {"user": {"login": "someone"}, "body": "**Idea of the week** · 2027-W01\n\n**Add a quiz**\n\nx"}
+    gh = IdeaGitHub(issues=[issue(5)], comments={42: [fake, old]})
     brain = RefBrain()  # answers "Say which file failed" every time
     lines = []
     c = nc.Clerk({**nc.DEFAULTS, "dry_run": False, "utc_offset_hours": 0, "jobs": IDEA, "repos": ["connabyss/bite"]},
@@ -972,6 +974,27 @@ def test_weekly_idea_never_repeats_an_earlier_week():
     assert gh.writes == []  # a repeat is never posted
     assert "Say which file failed" in brain.calls[0][2] and "pick something different" in brain.calls[0][2]
     assert len(brain.calls) == 3 and "no idea this week" in lines[-1]  # three tries, then the week is skipped
+    assert "Add a quiz" not in brain.calls[0][2]  # only the bot's own comments count as past ideas
+
+
+def test_weekly_idea_repeat_count_starts_over_each_week():
+    # two refusals at the end of one week must not eat the next week's tries
+    old = {"user": {"login": "night-clerk-bite[bot]"},
+           "body": "**Idea of the week** · 2027-W02\n\n**Say which file failed**\n\nHelps."}
+    gh = IdeaGitHub(issues=[issue(5)], comments={42: [old]})
+    st = state(ledger_issue=42)
+    st["idea_repeats"] = {"week": "2027-W02", "n": 2}
+    lines = []
+    nc.Clerk({**nc.DEFAULTS, "dry_run": False, "utc_offset_hours": 0, "jobs": IDEA, "repos": ["connabyss/bite"]},
+             gh, RefBrain(), st, NOW + 3 * 86400 + 2 * 3600, log=lines.append).run()
+    assert "trying again next pass" in lines[-1] and st["idea_repeats"] == {"week": "2027-W03", "n": 1}
+
+
+def test_idea_title_regex_stays_fast_on_a_broken_comment():
+    import time
+    start = time.perf_counter()
+    assert not nc.IDEA_TITLE.search("**Idea of the week** · W\n" + "\n" * 20000)
+    assert time.perf_counter() - start < 0.2
     assert nc.idea_repeats("Clarify non-zero product equals zero", ["Clarify zero product explanation"])
     assert not nc.idea_repeats("Clarify loop detection description", ["Clarify undefined word error"])
 
