@@ -351,7 +351,7 @@ class Runner:
         if args[0] == "rev-parse":
             return 0, self.sha + "\n" if not any(a == "commit" for c in self.cmds for a in c) else "f" * 40 + "\n"
         if args[0] == "status":
-            return 0, "".join(f" M {n}\n" for n in self.files if (Path(cwd) / n).read_text(encoding="utf-8") != self.files[n])
+            return 0, "".join(f" M {n}\0" for n in self.files if (Path(cwd) / n).read_text(encoding="utf-8") != self.files[n])
         return 0, ""
 
 
@@ -750,7 +750,7 @@ def test_the_last_failed_undo_keeps_git_output_off_github(tmp_path):
 
 
 def test_a_failed_or_cut_short_change_list_pushes_nothing(tmp_path):
-    for status in ((1, ""), (0, " M a.py\n" * 1000)):
+    for status in ((1, ""), (0, " M a.py\0" * 1000)):
         class Status(Runner):
             def __call__(self, cmd, cwd, timeout, env=None, status=status):
                 if isinstance(cmd, list) and "status" in cmd:
@@ -778,3 +778,44 @@ def test_a_pull_request_retargeted_after_the_sort_is_not_merged():
     f = {**facts(), "bucket": "merge"}
     assert so.merge(gh, f, False, print, lambda: False) is False and gh.calls == []
     assert so.merge(GH({1: pr(1)}), f, False, print, lambda: False) is True  # control: same base and head
+
+
+def test_the_off_switch_flipped_during_the_merge_reread_stops_the_merge():
+    switch = {"off": False}
+
+    class Flipping(GH):
+        def get(self, path):
+            switch["off"] = True
+            return super().get(path)
+    gh = Flipping({1: pr(1)})
+    assert so.merge(gh, {**facts(), "bucket": "merge"}, False, print, lambda: switch["off"]) is False
+    assert gh.calls == []
+
+
+def test_a_non_ascii_or_renamed_file_is_staged_by_its_real_name(tmp_path):
+    class Status(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "status" in cmd:
+                return 0, " M caf\u00e9.py\0R  new.py\0old.py\0"
+            return super().__call__(cmd, cwd, timeout, env)
+    box = nf.Sandbox.__new__(nf.Sandbox)
+    box.runner, box.token, box.dir = Status(), "tok", tmp_path
+    assert box.changed() == ["caf\u00e9.py", "new.py", "old.py"]
+
+
+def test_the_watch_reads_every_page_of_check_runs(tmp_path):
+    after = "f" * 40
+    st = {"fix_watch": [{"repo": REPO, "pr": 1, "branch": "b", "before": SHA, "after": after, "kind": "lint",
+                         "why": "w", "title": "t", "url": "u"}]}
+    gh = GH({1: pr(1, sha=after)})
+    ok = {"name": "x", "status": "completed", "conclusion": "success"}
+    bad = {"name": "tests", "status": "completed", "conclusion": "failure"}
+
+    def get(path, old=gh.get):
+        if "/check-runs" in path:
+            return {"total_count": 101, "check_runs": [ok] * 100 if path.endswith("&page=1") else [bad]}
+        return old(path)
+    gh.get = get
+    r = Runner(sha=after)
+    lines = nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
+    assert len(pushes(r)) == 1 and "undone" in lines[0]  # the red run on page 2 counts

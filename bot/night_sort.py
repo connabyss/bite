@@ -160,18 +160,23 @@ def sort(f, cfg):
     return out("merge", "every box checked")
 
 
-def facts(gh, repo, p, owner, never, testable):
-    """Everything sort() needs about one pull request, read from GitHub."""
-    pr, sha = p["number"], p["head"]["sha"]
-    full = gh.get(f"/repos/{repo}/pulls/{pr}")  # the list leaves out mergeable_state
+def check_runs(gh, repo, sha):
+    """Every check run on a commit (up to 1,000) and GitHub's total. Shared with night_fix.py's watch."""
     runs, total, page = [], 0, 1
     while True:
         got = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}") or {}
         runs += got.get("check_runs") or []
         total = max(total, int(got.get("total_count") or 0))
         if len(runs) >= total or not got.get("check_runs") or page >= 10:
-            break
+            return runs, total
         page += 1
+
+
+def facts(gh, repo, p, owner, never, testable):
+    """Everything sort() needs about one pull request, read from GitHub."""
+    pr, sha = p["number"], p["head"]["sha"]
+    full = gh.get(f"/repos/{repo}/pulls/{pr}")  # the list leaves out mergeable_state
+    runs, total = check_runs(gh, repo, sha)
     reviews = gh.pages(f"/repos/{repo}/pulls/{pr}/reviews")
     # CodeRabbit reviews once per PR (no incremental reviews), so a later push needs a fresh "@coderabbitai review"
     coderabbit = any((r.get("user") or {}).get("login") == night_suggest.BOT and r.get("commit_id") == sha
@@ -246,6 +251,8 @@ def merge(gh, f, dry_run, log, stopped):
     now = gh.get(f"/repos/{f['repo']}/pulls/{f['pr']}")  # retargeted since the sort? its checks were for another base
     if (now.get("base") or {}).get("ref") != f["base"] or (now.get("head") or {}).get("sha") != f["sha"]:
         log(f"~ night shift: {f['repo']}#{f['pr']} changed base or head since it was sorted; not merged this pass")
+        return False
+    if stopped():  # the switch may have gone on while that read waited
         return False
     gh.call("PUT", f"/repos/{f['repo']}/pulls/{f['pr']}/merge", {"merge_method": "squash", "sha": f["sha"]})
     log(f"night shift: merged {f['repo']}#{f['pr']} at {f['sha'][:7]} (sorted it itself)")

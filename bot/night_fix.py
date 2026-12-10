@@ -131,10 +131,17 @@ class Sandbox:
     def changed(self):
         """Every changed path, or OSError: a failed or possibly cut-short listing (run() keeps only the output's
         end) must never pass the path check as "nothing changed"."""
-        code, out = self.git("status", "--porcelain", "--untracked-files=all")
+        code, out = self.git("status", "--porcelain", "-z", "--untracked-files=all")
         if code or len(out) >= OUTPUT_KEEP - 100:
             raise OSError("couldn't list every changed file, so nothing is pushed")
-        return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()]
+        paths, records = [], out.split("\0")
+        while records:  # -z: raw paths (no quoting), a rename's old path in the next record
+            rec = records.pop(0)
+            if len(rec) > 3:
+                paths.append(rec[3:])
+                if rec[0] in "RC" and records:
+                    paths.append(records.pop(0))
+        return paths
 
     def read(self, path):
         return (self.dir / path).read_text(encoding="utf-8")
@@ -260,7 +267,11 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
                     "so it was dropped"}
         if stopped():
             return None
-        box.git("add", "-A", "--", *box.changed())  # only the paths that passed the check above
+        # only the paths that passed the check above, taken literally (no wildcards)
+        code, out = box.git("--literal-pathspecs", "add", "-A", "--", *box.changed())
+        if code:
+            log(f"~ night shift: {repo}#{pr} git add failed: {out[-500:]}")
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't stage the {kind} fix (see the PC's log)"}
         email = cfg.get("bot_email", "night-clerk-bite[bot]@users.noreply.github.com")
         code, out = box.git("-c", f"user.name={cfg.get('bot_login', 'night-clerk-bite[bot]')}", "-c",
                             f"user.email={email}", "commit", "--quiet", "-m",
@@ -306,8 +317,7 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
             if p.get("state") != "open" or head != rec["after"]:
                 st["fix_watch"].remove(rec)  # merged, closed, never pushed, or pushed past: nothing of ours to undo
                 continue
-            got = gh.get(f"/repos/{repo}/commits/{head}/check-runs?per_page=100") or {}
-            state, red = night_sort.check_state(got.get("check_runs") or [], int(got.get("total_count") or 0))
+            state, red = night_sort.check_state(*night_sort.check_runs(gh, repo, head))
             if state == "waiting":
                 continue
             if state == "green":
