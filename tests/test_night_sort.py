@@ -439,6 +439,7 @@ def test_a_pushed_fix_that_turns_ci_red_is_reverted(tmp_path):
     r = Runner(sha=after)
     lines = nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
     assert any("revert" in c for c in r.cmds if isinstance(c, list)) and len(pushes(r)) == 1
+    assert f"--force-with-lease=refs/heads/b:{after}" in pushes(r)[0]  # the undo lands only on our own fix
     assert "undone" in lines[0] and st["events"][0]["kind"] == "fix_failed" and st["fix_watch"] == []
 
 
@@ -630,3 +631,33 @@ def test_a_graphql_401_marks_the_client_rejected(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         gh.graphql(so.THREADS, {"owner": "a", "name": "b", "pr": 1})
     assert gh.rejected
+
+
+def test_a_failed_push_keeps_the_watch_and_the_off_switch_right_before_the_push_stops_it(tmp_path):
+    class Refused(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "push" in cmd:
+                self.cmds.append(cmd)
+                return 1, "error: secret-looking output ghp_x"
+            return super().__call__(cmd, cwd, timeout, env)
+    st = {}
+    got = nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+                 None, print, lambda: False, st, Refused(files={"bite.py": "y = 1\n"}))
+    assert got["kind"] == "fix_failed" and len(st["fix_watch"]) == 1  # the push may have landed: watch decides
+    assert "ghp_x" not in got["line"]  # git's output stays in the PC's log, never in a GitHub post
+    calls = {"n": 0}
+
+    def flips():  # off only at the third look (after the commit): the last check before the push must catch it
+        calls["n"] += 1
+        return calls["n"] > 2
+    r, st2 = Runner(files={"bite.py": "y = 1\n"}), {}
+    assert nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+                  None, print, flips, st2, r) is None
+    assert pushes(r) == [] and not st2.get("fix_watch")
+
+
+def test_failed_suite_output_stays_off_github(tmp_path):
+    r = Runner(suite=(1,), files={"bite.py": "y = 1\n"})
+    got = nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+                 None, print, lambda: False, {}, r)
+    assert "assert 1 == 2" not in got["line"] and "PC's log" in got["line"]

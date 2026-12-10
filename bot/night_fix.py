@@ -240,10 +240,10 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
                 return {"kind": "fix_failed", "line": f"{repo}#{pr}: tried a test fix, {why if not ok else 'it touched ' + bad}; nothing pushed"}
         else:
             code, output = suite(box, cfg_repo)
-            if code:
-                last = output.strip().splitlines()[-1][:160] if output.strip() else "no output"
+            if code:  # the suite's output stays in the PC's log: it never goes to GitHub, where anyone reads it
+                log(f"night shift: {repo}#{pr} suite output:\n{output[-2000:]}")
                 return {"kind": "fix_failed", "line": f"{repo}#{pr}: {why}, but the full test suite failed "
-                        f"({last}); nothing pushed"}
+                        "(output in the PC's log); nothing pushed"}
         bad = allowed(box.changed(), kind, {x["filename"] for x in f["files"]})
         if bad:  # the suite itself may have rewritten a file (a regenerated expected output): never pushed
             return {"kind": "fix_failed", "line": f"{repo}#{pr}: after the tests, the {kind} fix had touched {bad}, "
@@ -256,18 +256,23 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
                             f"user.email={email}", "commit", "--quiet", "-m",
                             f"Night shift: {why or kind} ({kind} fix, full test suite passed)")
         if code:
-            return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't commit the {kind} fix: {out[-200:]}"}
+            log(f"~ night shift: {repo}#{pr} commit failed: {out[-500:]}")
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't commit the {kind} fix (see the PC's log)"}
         code, new = box.git("rev-parse", "HEAD")
         new = new.strip()
         # written down before the push, so a failed push or a later error in this pass can't lose the undo
         rec = {"repo": repo, "pr": pr, "branch": f["branch"], "before": f["sha"], "after": new, "kind": kind,
                "why": why, "title": f.get("title", ""), "url": f.get("url", "")}
+        if stopped():  # last look at the off switch, right before the write
+            return None
         st.setdefault("fix_watch", []).append(rec)
         code2, out = box.git(*push_args(f["branch"], f["sha"]))
         if code2:
-            st["fix_watch"].remove(rec)
-            return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix passed the tests but the push was "
-                    f"refused (someone pushed first?): {out[-200:]}"}
+            # kept: a push can land even when git reports a failure (a lost reply). The watch reads the head next
+            # pass and drops the record if our commit isn't there, or undoes it if CI turns red.
+            log(f"~ night shift: {repo}#{pr} push failed or wasn't confirmed: {out[-500:]}")
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix passed the tests but the push "
+                    "failed or wasn't confirmed (someone pushed first?); the watch checks the branch next pass"}
     log(f"night shift: pushed a {kind} fix to {repo}#{pr} ({new[:7]}), full suite passed here")
     return {"kind": "pushed", "line": f"pushed a {kind} fix to {repo}#{pr} at `{new[:7]}` ({why}); full test "
             "suite passed on the PC, CI judges next"}
@@ -317,11 +322,12 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
             else:
                 rec["undo_tries"] = rec.get("undo_tries", 0) + 1
                 if rec["undo_tries"] < UNDO_TRIES:
-                    log(f"~ night shift: undoing the fix on {repo}#{pr} failed, will retry: {out2[-120:]}")
+                    log(f"~ night shift: undoing the fix on {repo}#{pr} failed, will retry: {out2[-500:]}")
                     continue
                 st["fix_watch"].remove(rec)
-                note = (f"the {rec['kind']} fix turned CI red and {UNDO_TRIES} undo tries failed ({out2[-120:]}): "
-                        "Claude or CH, revert it")
+                log(f"~ night shift: last undo try on {repo}#{pr}: {out2[-500:]}")
+                note = (f"the {rec['kind']} fix turned CI red and {UNDO_TRIES} undo tries failed (see the PC's "
+                        "log): Claude or CH, revert it")
             events.append(("fix_failed", f, note))
             lines.append(f"{repo}#{pr}: {note}")
             log(f"night shift: {repo}#{pr}: {note}")
