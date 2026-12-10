@@ -1,0 +1,270 @@
+"""Night shift, part four: tries a fix on one of our own pull requests in a sandbox, and pushes it only if the full
+test suite passes there. The tests judge, never the model.
+
+night_sort.py hands over one pull request and the kind of fix it needs:
+
+- update: it's behind main. GitHub merges main into the branch (pinned to the head it saw); CI judges the result.
+- suggest: CodeRabbit left exact ```suggestion blocks on open threads. They go in as written (night_suggest.apply).
+- lint: only lint checks are red. The repo's own lint fixer runs (night_fix[repo]["lint"], e.g. `ruff check --fix .`).
+- test: a test check is red. The full suite runs once to get the failures, the local model proposes small
+  find-and-replace edits to the pull request's own non-test files, and the full suite runs again. Two tries at most.
+
+Every sandbox fix: a fresh shallow clone of the branch in its own temp folder, the head checked against the commit
+the sort saw, the fix, a check that it only touched files it may touch (never tests/ for a test fix, never an
+expected output, never a file only CH may OK), then the repo's full test command (night_fix[repo]["test"]). It
+passes: one commit, pushed as a plain fast-forward (someone pushed in between = rejected, nothing lost). It fails:
+nothing is pushed, and the night shift log and the ping say what was tried. A pushed fix is watched: CI green, kept;
+CI red, a revert commit puts it back. The token never touches disk: git gets it as a one-off header.
+
+Only our own pull requests come here (night_sort.ours): an outside contributor's code is never run on this PC.
+"""
+import base64
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import night_sort
+import night_suggest
+
+NEVER_TOUCH = re.compile(r"(^|/)(\.github/|CLAUDE\.md$|\.coderabbit\.yaml$|releases/)|\.out$")
+TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[a-z]+$|[^/]*\.test\.[a-z]+$)")
+MAX_TRIES = 2
+EDIT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "edits"], "properties": {
+    "why": {"type": "string"},
+    "edits": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                         "required": ["path", "find", "replace"], "properties": {
+                                             "path": {"type": "string"}, "find": {"type": "string"},
+                                             "replace": {"type": "string"}}}}}}
+FIX_SYSTEM = ("You fix a failing test run in a pull request. You may only change the pull request's own source files "
+              "listed below, never a test. Answer with small edits: each one gives a file path, an exact piece of "
+              "its current text to find (it must appear exactly once) and what to put in its place. Change as "
+              "little as you can. If you can't tell what's wrong, answer with no edits.")
+
+
+class Moved(ValueError):
+    """The branch isn't at the commit the sort saw: someone pushed. Hands off."""
+
+
+def run(cmd, cwd, timeout, env=None):
+    """(exit code, last 6000 characters of output). A command that runs too long counts as failed."""
+    try:
+        p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=env,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return 124, f"(stopped after {timeout} s)"
+    return p.returncode, ((p.stdout or "") + (p.stderr or ""))[-6000:]
+
+
+def auth(token):
+    return "AUTHORIZATION: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
+class Sandbox:
+    """A throwaway clone of one branch. git(...) runs git there with the token as a one-off header."""
+
+    def __init__(self, repo, branch, sha, token, root=None, runner=run):
+        self.repo, self.branch, self.sha, self.token, self.runner = repo, branch, sha, token, runner
+        self.dir = Path(tempfile.mkdtemp(prefix="nightfix-", dir=root))
+
+    def git(self, *args, timeout=300):
+        return self.runner(["git", "-c", f"http.extraheader={auth(self.token)}", "-c", "core.autocrlf=false",
+                            *args], self.dir, timeout)
+
+    def __enter__(self):
+        code, out = self.git("clone", "--quiet", "--depth", "1", "--branch", self.branch,
+                             f"https://github.com/{self.repo}.git", ".")
+        if code:
+            raise OSError(f"clone failed: {out[-300:]}")
+        code, head = self.git("rev-parse", "HEAD")
+        if code or head.strip() != self.sha:
+            raise Moved(f"{self.repo} {self.branch} is at {head.strip()[:7]}, not {self.sha[:7]}")
+        return self
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def changed(self):
+        code, out = self.git("status", "--porcelain", "--untracked-files=all")
+        return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()] if not code else []
+
+    def read(self, path):
+        return (self.dir / path).read_text(encoding="utf-8")
+
+    def write(self, path, text):
+        (self.dir / path).write_text(text, encoding="utf-8", newline="")
+
+
+def allowed(paths, kind, pr_files):
+    """The first file a fix may not touch, or None. A test fix may only touch the pull request's own non-test
+    files; no fix ever touches an expected output or a file only CH may OK."""
+    for path in paths:
+        if NEVER_TOUCH.search(path):
+            return path
+        if kind == "test" and (TEST_FILE.search(path) or path not in pr_files):
+            return path
+    return None
+
+
+def apply_edits(box, edits, pr_files):
+    """Apply the model's find-and-replace edits. Returns the number applied; an edit whose text isn't found exactly
+    once, or that names a file it may not touch, is skipped (never guessed at)."""
+    done = 0
+    for e in edits:
+        path = str(e.get("path", "")).lstrip("./")
+        if allowed([path], "test", pr_files) or not (box.dir / path).is_file():
+            continue
+        text, find = box.read(path), str(e.get("find", ""))
+        if not find or text.count(find) != 1:
+            continue
+        box.write(path, text.replace(find, str(e.get("replace", "")), 1))
+        done += 1
+    return done
+
+
+def suite(box, cfg_repo):
+    """Run the repo's full test command in the sandbox, its own code first on the import path."""
+    env = {**os.environ, "PYTHONPATH": str(box.dir), "PYTHONDONTWRITEBYTECODE": "1"}
+    return box.runner(cfg_repo["test"], box.dir, int(cfg_repo.get("timeout", 1800)), env)
+
+
+def model_fix(box, f, cfg_repo, ask, log, first_output):
+    """Up to MAX_TRIES rounds of: the model proposes edits, the full suite judges. Returns (passed, why)."""
+    pr_files = {x["filename"] for x in f["files"] if not TEST_FILE.search(x["filename"])}
+    sources = ""
+    for path in sorted(pr_files):
+        if (box.dir / path).is_file() and not NEVER_TOUCH.search(path):
+            sources += f"\n--- {path}\n{box.read(path)[:8000]}"
+    output, why = first_output, "no edits"
+    for n in range(1, MAX_TRIES + 1):
+        try:
+            answer = ask(FIX_SYSTEM, f"Failing test output (end):\n{output}\n\nFiles you may change:{sources[:16000]}",
+                         EDIT_SCHEMA)
+        except (OSError, ValueError, KeyError) as e:
+            return False, f"the local model didn't answer ({e})"
+        why = str(answer.get("why", ""))[:200]
+        if not apply_edits(box, answer.get("edits") or [], pr_files):
+            return False, f"the local model had no usable edit (try {n})"
+        code, output = suite(box, cfg_repo)
+        if code == 0:
+            return True, why
+        log(f"night shift: model fix try {n} on {f['repo']}#{f['pr']} still fails the tests")
+    return False, f"the tests still fail after {MAX_TRIES} tries"
+
+
+def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
+    """Try one fix. Returns {"kind": "pushed" | "fixed" | "fix_failed", "line": ...} or None (nothing tried)."""
+    repo, pr, kind = f["repo"], f["pr"], verdict["fix"]
+    if not f.get("ours"):
+        return None  # belt and braces: the sort already only sends our own
+    if stopped():
+        return None
+    if kind == "update":
+        gh.call("PUT", f"/repos/{repo}/pulls/{pr}/update-branch", {"expected_head_sha": f["sha"]})
+        log(f"night shift: brought {repo}#{pr} up to date with main")
+        return {"kind": "fixed", "line": f"brought {repo}#{pr} up to date with main (CI judges it next)"}
+    cfg_repo = (cfg.get("night_fix") or {}).get(repo) or {}
+    if not cfg_repo.get("test"):
+        return None  # no full test command on this PC: nothing may be pushed untested
+    with Sandbox(repo, f["branch"], f["sha"], token, cfg.get("night_fix_dir"), runner) as box:
+        why = ""
+        if kind == "suggest":
+            for path in sorted({s["path"] for s in f["suggestions"]}):
+                new = night_suggest.apply(box.read(path), [s for s in f["suggestions"] if s["path"] == path])
+                if new is not None:
+                    box.write(path, new)
+            why = "applied CodeRabbit's exact suggestion"
+        elif kind == "lint":
+            for cmd in cfg_repo.get("lint") or []:
+                box.runner(cmd, box.dir, 600)
+            why = "ran the lint fixer"
+        elif kind == "test":
+            code, output = suite(box, cfg_repo)
+            if code == 0:
+                return {"kind": "fix_failed", "line": f"{repo}#{pr}: the tests pass on this PC but CI is red, so "
+                        "there's nothing here to fix (CI-only failure)"}
+        paths = box.changed()
+        if kind != "test" and not paths:
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix changed nothing"}
+        bad = allowed(paths, kind, {x["filename"] for x in f["files"]})
+        if bad:
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix touched {bad}, so it was dropped"}
+        if kind == "test":
+            ok, why = model_fix(box, f, cfg_repo, ask, log, output)
+            bad = allowed(box.changed(), "test", {x["filename"] for x in f["files"]})
+            if not ok or bad:
+                return {"kind": "fix_failed", "line": f"{repo}#{pr}: tried a test fix, {why if not ok else 'it touched ' + bad}; nothing pushed"}
+        else:
+            code, output = suite(box, cfg_repo)
+            if code:
+                last = output.strip().splitlines()[-1][:160] if output.strip() else "no output"
+                return {"kind": "fix_failed", "line": f"{repo}#{pr}: {why}, but the full test suite failed "
+                        f"({last}); nothing pushed"}
+        if stopped():
+            return None
+        box.git("add", "-A")
+        email = cfg.get("bot_email", "night-clerk-bite[bot]@users.noreply.github.com")
+        code, out = box.git("-c", f"user.name={cfg.get('bot_login', 'night-clerk-bite[bot]')}", "-c",
+                            f"user.email={email}", "commit", "--quiet", "-m",
+                            f"Night shift: {why or kind} ({kind} fix, full test suite passed)")
+        if code:
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't commit the {kind} fix: {out[-200:]}"}
+        code, new = box.git("rev-parse", "HEAD")
+        code2, out = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{f['branch']}")
+        if code2:
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix passed the tests but the push was "
+                    f"refused (someone pushed first?): {out[-200:]}"}
+    new = new.strip()
+    st.setdefault("fix_watch", []).append({"repo": repo, "pr": pr, "branch": f["branch"], "before": f["sha"],
+                                           "after": new, "kind": kind, "why": why, "title": f.get("title", ""),
+                                           "url": f.get("url", "")})
+    log(f"night shift: pushed a {kind} fix to {repo}#{pr} ({new[:7]}), full suite passed here")
+    return {"kind": "pushed", "line": f"pushed a {kind} fix to {repo}#{pr} at `{new[:7]}` ({why}); full test "
+            "suite passed on the PC, CI judges next"}
+
+
+def watch(gh, token, st, now, log, stopped, cfg, runner=run):
+    """Pushed fixes: CI green keeps them, CI red reverts them. Returns events for the ping and log lines."""
+    events, lines = [], []
+    for rec in list(st.get("fix_watch") or []):
+        repo, pr = rec["repo"], rec["pr"]
+        try:
+            p = gh.get(f"/repos/{repo}/pulls/{pr}")
+            head = (p.get("head") or {}).get("sha")
+            if p.get("state") != "open" or head != rec["after"]:
+                st["fix_watch"].remove(rec)  # merged, closed or pushed past: nothing of ours to undo
+                continue
+            got = gh.get(f"/repos/{repo}/commits/{head}/check-runs?per_page=100") or {}
+            state, red = night_sort.check_state(got.get("check_runs") or [], int(got.get("total_count") or 0))
+            if state == "waiting":
+                continue
+            st["fix_watch"].remove(rec)
+            f = {"repo": repo, "pr": pr, "title": rec["title"], "url": rec["url"]}
+            if state == "green":
+                events.append(("fixed", f, f"{rec['why']} ({rec['kind']} fix, CI green)"))
+                lines.append(f"{repo}#{pr}: the {rec['kind']} fix at `{head[:7]}` is green in CI, kept")
+                continue
+            if stopped():
+                st["fix_watch"].append(rec)
+                continue
+            with Sandbox(repo, rec["branch"], head, token(repo), cfg.get("night_fix_dir"), runner) as box:
+                box.git("fetch", "--quiet", "--depth", "2", "origin", head)
+                email = cfg.get("bot_email", "night-clerk-bite[bot]@users.noreply.github.com")
+                code, out = box.git("-c", f"user.name={cfg.get('bot_login', 'night-clerk-bite[bot]')}", "-c",
+                                    f"user.email={email}", "revert", "--no-edit", head)
+                code2, out2 = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{rec['branch']}") if not code \
+                    else (1, out)
+            note = (f"the {rec['kind']} fix turned {red[0] if red else 'CI'} red, so it was undone"
+                    if not code2 else f"the {rec['kind']} fix turned CI red and the undo failed ({out2[-120:]}): "
+                    "Claude or CH, revert it")
+            events.append(("fix_failed", f, note))
+            lines.append(f"{repo}#{pr}: {note}")
+            log(f"night shift: {repo}#{pr}: {note}")
+        except (OSError, ValueError, KeyError) as e:
+            log(f"~ night shift: watching the fix on {repo}#{pr} skipped this pass: {e}")
+    for kind, f, note in events:
+        night_sort.event(st, now, kind, f, note)
+    return lines
