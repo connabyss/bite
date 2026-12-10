@@ -17,6 +17,7 @@ Which repos: explain_back_repos in night_clerk.json (the app must be installed t
 """
 
 import json
+import posixpath
 import re
 import sys
 import urllib.error
@@ -79,7 +80,9 @@ def page_files(repo, sha, opener=urllib.request.urlopen):
     try:
         with opener(GATE_CFG.format(repo=repo, sha=sha), timeout=30) as r:
             cfg = json.loads(r.read().decode("utf-8"))
-        return {p["name"]: p.get("markdown") or p.get("html") for p in cfg.get("pages", []) if p.get("name")}
+        # the gate renders html first when a page names both (.github/ship-gate/gate.py)
+        return {p["name"]: posixpath.normpath(p.get("html") or p.get("markdown")).lstrip("/")
+                for p in cfg.get("pages", []) if p.get("name") and (p.get("html") or p.get("markdown"))}
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -141,7 +144,7 @@ def explained(points, text):
     for c in points or []:
         c = " ".join(str(c).split()).strip(" \"'`")
         bare = c.lower().rstrip(".…").strip()
-        if len(c.split()) < 6 or bare in hay or bare.endswith(("...", "…")) \
+        if len(c.split()) < 6 or bare in hay or c.endswith(("...", "…")) \
                 or re.search(r"[a-z]+_[a-z]+_[a-z]+|'\s*:\s*\[", c):  # the model's own field names leaking out
             continue
         out.append(c)
@@ -153,7 +156,7 @@ def body(sha, reads, match, clean):
     unclear = [n for n in names if not reads[n]["clear"]]
     pages = ", ".join(f"**{clean(n, 60)}**" for n in names)
     head = f"{pages} reads clear" if not unclear else \
-        f"{', '.join(f'**{clean(n, 60)}**' for n in unclear)} isn't clear yet"
+        f"{', '.join(f'**{clean(n, 60)}**' for n in unclear)} {'aren' if len(unclear) > 1 else 'isn'}'t clear yet"
     if match:
         if match["match"] == "yes":
             head += ", and the changed part says what this pull request says it's for."
@@ -167,12 +170,14 @@ def body(sha, reads, match, clean):
     lines = [MARK, f"**Explain it back** · `{sha[:7]}`: {head}", "",
              "<details><summary>What a stranger got from the changed page"
              f"{'s' if len(names) > 1 else ''} (local AI on the maintainer's PC; it can be wrong)</summary>", ""]
-    left = MAX_CONFUSING
+    left, words = MAX_CONFUSING, MAX_JARGON  # both limits are for the whole section, not per page
     for name, r in reads.items():
         lines.append(f"**{clean(name, 60)}**: {'clear' if r['clear'] else 'not clear yet'}")
         lines.append(f"- The new part, as a stranger reads it: {clean(r['new_part'], 240)}")
-        if r["jargon"]:
-            lines.append("- Words that would lose a normal person: " + ", ".join(f"`{clean(w, 40)}`" for w in r["jargon"]))
+        if r["jargon"][:words]:
+            lines.append("- Words that would lose a normal person: "
+                         + ", ".join(f"`{clean(w, 40)}`" for w in r["jargon"][:words]))
+        words -= min(words, len(r["jargon"]))
         for c in r["confusing"][:left]:
             lines.append(f"- Confusing: {clean(c, 200)}")
         left -= min(left, len(r["confusing"]))
@@ -226,7 +231,16 @@ def run(clerk, repo, opener=urllib.request.urlopen, clean=None):
             clerk.log(f"~ explain-back: couldn't tell which pages {key} changes; next pass")
             continue
         if not any(p in changed for p in text["pages"]):
-            done[key] = sha  # it touches no page a stranger reads (an image or the gate's own files): nothing to say
+            # it touches no page a stranger reads (an image or the gate's own files): nothing to say, and a read left
+            # from an earlier commit that did change a page comes off the card (a failed edit is tried next pass)
+            try:
+                comments = clerk.gh.pages(f"/repos/{repo}/issues/{n}/comments")
+                if clerk.card_of(comments, MARK)[1].get(MARK):
+                    clerk.post_or_edit(repo, n, "", mark=MARK, comments=comments)
+            except (OSError, ValueError) as e:
+                clerk.log(f"~ explain-back: couldn't clear the old read on {key} ({e}); next pass")
+                continue
+            done[key] = sha
             continue
         intro = re.sub(r"<!--.*?-->", "", pr.get("body") or "", flags=re.S)
         reads, match = explain(clerk.brain, text, pr.get("title", ""), intro, changed)

@@ -42,16 +42,23 @@ class Clerk:
         self.files = [{"filename": "room.html", "patch": "@@ -1 +1 @@\n-old\n+<p>Zoom the **timeline**</p>"},
                       {"filename": "README.md", "patch": "+A new line"}]
         prs, files = self.prs, self.files
-        self.gh = type("G", (), {"pages": lambda self, path, limit=10: files if path.endswith("/files") else prs})()
+        self.comments = []
+        comments = self.comments
+        self.gh = type("G", (), {"pages": lambda self, path, limit=10: files if path.endswith("/files") else
+                                 comments if path.endswith("/comments") else prs})()
 
     def log(self, msg):
         self.logs.append(msg)
 
-    def post_or_edit(self, repo, number, body, mark=None):
+    def post_or_edit(self, repo, number, body, mark=None, comments=None):
         self.posted.append((repo, number, body, mark))
 
+    def card_of(self, comments, mark):
+        return (comments[0], {mark: comments[0]["body"]}) if comments else (None, {})
 
-GATE = {"pages": [{"name": "room", "html": "room.html"}, {"name": "home", "markdown": "README.md"}]}
+
+GATE = {"pages": [{"name": "room", "html": "room.html", "markdown": "room.md"},  # the gate renders html first
+                  {"name": "home", "markdown": "./README.md"}]}
 
 
 def opener_for(data, gate=GATE):
@@ -172,3 +179,32 @@ def test_short_folded_and_no_raw_page_lines():
     assert folded.rstrip().endswith("</details>")
     assert body.count("- Confusing:") == 3 and "fourth" not in body
     assert "Every bot run as a thread" not in body and "- Confusing: Siege" not in body and "quotes_" not in body
+
+
+def test_a_read_left_from_an_earlier_commit_comes_off_when_no_page_changes_any_more():
+    c = Clerk()
+    c.files[:] = [{"filename": "art.png"}, {"filename": "room.md", "patch": "+not the page the gate renders"}]
+    c.comments.append({"id": 1, "body": eb.MARK + " an old read"})
+    eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(TEXT))
+    assert c.posted == [("connabyss/connabyss.github.io", 7, "", eb.MARK)] and c.brain.calls == []
+    assert c.state["explain_back"]["connabyss/connabyss.github.io#7"] == "abc1234def"
+
+
+def test_both_limits_hold_across_the_whole_section_and_a_trailing_ellipsis_is_dropped():
+    c = Clerk()  # room.html and ./README.md both changed
+    two = {**TEXT, "pages": {"room": TEXT["pages"]["room"], "home": {"phone": {
+        "title": "Home", "all_text": "a1 a2 a3 a4 a5 robots Siege thread"}}}}
+    reads = iter([{"new_part": "zoom", "jargon": ["Every", "bot", "run", "38", "robots"], "clear": False,
+                   "confusing": ["The page never says who the robots work for at all.",
+                                 "It is not clear why a siege would last eighteen days.",
+                                 "I cannot tell what this new button does..."]},
+                  {"new_part": "home", "jargon": ["a1", "a2", "a3", "a4", "a5"], "clear": False,
+                   "confusing": ["Nothing on the home page says what a thread is here.",
+                                 "The robots appear with no word on what they actually do."]}])
+    c.brain.local = lambda system, user, schema: ({"match": "yes", "missing": ""} if "match" in schema["properties"]
+                                                  else next(reads))
+    eb.run(c, "connabyss/connabyss.github.io", opener=opener_for(two))
+    body = c.posted[0][2]
+    assert body.count("- Confusing:") == 3 and "button" not in body
+    assert "`a1`" not in body and body.split("<details>")[1].count("`") == 2 * eb.MAX_JARGON
+    assert "**room**, **home** aren't clear yet" in body
