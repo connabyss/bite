@@ -473,12 +473,98 @@ def test_a_test_fix_may_not_touch_what_steers_the_test_run():
 
 
 def test_a_command_that_runs_too_long_is_stopped_with_its_children(tmp_path):
-    marker = tmp_path / "late.txt"
+    started, late = tmp_path / "started.txt", tmp_path / "late.txt"
     child = tmp_path / "child.py"
-    child.write_text(f"import time\ntime.sleep(1.5)\nopen({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    child.write_text(f"import os, time\nopen({str(started)!r}, 'w').write(str(os.getpid()))\ntime.sleep(4)\n"
+                     f"open({str(late)!r}, 'w').write('x')\n", encoding="utf-8")
     parent = tmp_path / "parent.py"
-    parent.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\n"
-                      "time.sleep(10)\n", encoding="utf-8")
-    code, _ = nf.run([sys.executable, str(parent)], tmp_path, 0.5)
-    time.sleep(2.5)
-    assert code == 124 and not marker.exists()
+    parent.write_text(f"import os, subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\n"
+                      f"while not os.path.exists({str(started)!r}): time.sleep(0.02)\ntime.sleep(10)\n",
+                      encoding="utf-8")
+    code, _ = nf.run([sys.executable, str(parent)], tmp_path, 2)
+    assert started.exists(), "the child never started, so this proves nothing"
+    time.sleep(3)
+    assert code == 124 and not late.exists()  # the child was stopped with its parent, before it could write
+
+
+def test_a_test_run_never_sees_credential_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "t1")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "t2")
+    monkeypatch.setenv("NIGHT_TEST_PLAIN", "ok")
+    seen = {}
+
+    def runner(cmd, cwd, timeout, env=None):
+        seen.update(env or {})
+        return 0, ""
+    box = nf.Sandbox.__new__(nf.Sandbox)
+    box.dir, box.runner = tmp_path, runner
+    nf.suite(box, {"test": "TESTS"})
+    assert "GH_TOKEN" not in seen and "ANTHROPIC_API_KEY" not in seen
+    assert seen["NIGHT_TEST_PLAIN"] == "ok" and seen["PYTHONPATH"] == str(tmp_path)
+
+
+def test_a_suite_that_rewrites_an_expected_output_gets_nothing_pushed(tmp_path):
+    class Regenerates(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if cmd == "TESTS":
+                (Path(cwd) / "tests").mkdir(exist_ok=True)
+                (Path(cwd) / "tests" / "a.out").write_text("new", encoding="utf-8")
+                self.files.setdefault("tests/a.out", "old")
+            return super().__call__(cmd, cwd, timeout, env)
+    r = Regenerates(files={"bite.py": "y = 1\n"})
+    got = nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+                 None, print, lambda: False, {}, r)
+    assert got["kind"] == "fix_failed" and "a.out" in got["line"] and pushes(r) == []
+
+
+def test_the_watch_is_written_before_the_push_and_kept_if_the_push_blows_up(tmp_path):
+    st = {}
+
+    class Push(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "push" in cmd:
+                assert st["fix_watch"] and st["fix_watch"][0]["before"] == SHA  # already saved
+                assert f"--force-with-lease=refs/heads/b:{SHA}" in cmd  # lands only on the exact head
+                raise OSError("network gone")
+            return super().__call__(cmd, cwd, timeout, env)
+    with pytest.raises(OSError):
+        nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+               None, print, lambda: False, st, Push(files={"bite.py": "y = 1\n"}))
+    assert len(st["fix_watch"]) == 1  # the next pass reconciles it
+
+
+def test_never_writes_to_main_even_as_a_pull_requests_head(tmp_path):
+    r = Runner()
+    for branch in ("main", "master"):
+        assert nf.fix(facts(branch=branch, behind=1), {"fix": "update"}, GH({}), "tok", FIXCFG, None, print,
+                      lambda: False, {}, r) is None
+    with pytest.raises(PermissionError):
+        nf.push_args("main", SHA)
+    assert r.cmds == []
+
+
+def test_the_off_switch_flipped_during_the_comment_read_stops_the_outside_note():
+    switch = {"off": False}
+
+    class Flipping(GH):
+        def pages(self, path, limit=10):
+            switch["off"] = True  # the switch goes on while the comments are being read
+            return super().pages(path, limit)
+    gh = Flipping({})
+    f = {**facts(author="someone", ours=False), "sha": SHA}
+    v = {"why": "merge conflict with main"}
+    assert so.outside_note(gh, f, v, False, print, lambda: switch["off"]) is False and gh.calls == []
+    assert so.outside_note(GH({}), f, v, False, print, lambda: False) is True  # control: switch stays off
+
+
+def test_a_graphql_401_marks_the_client_rejected(monkeypatch):
+    import io
+    import urllib.error
+
+    def refuse(req, timeout=60):
+        raise urllib.error.HTTPError(req.full_url, 401, "Bad credentials", {}, io.BytesIO(b""))
+    monkeypatch.setattr(night_clerk.urllib.request, "urlopen", refuse)
+    gh = night_clerk.GitHub("t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.graphql(so.THREADS, {"owner": "a", "name": "b", "pr": 1})
+    assert gh.rejected

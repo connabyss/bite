@@ -38,6 +38,7 @@ TEST_SETUP = re.compile(r"(^|/)(conftest\.py|pytest\.ini|pyproject\.toml|setup\.
 # keys that never reach the code under test
 SECRET_ENV = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)", re.I)
 MAX_TRIES = 2
+PROTECTED_BRANCHES = {"main", "master"}
 EDIT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "edits"], "properties": {
     "why": {"type": "string"},
     "edits": {"type": "array", "items": {"type": "object", "additionalProperties": False,
@@ -83,6 +84,15 @@ def kill_tree(p):
         except (ProcessLookupError, PermissionError):
             pass
     p.kill()
+
+
+def push_args(branch, expect):
+    """A push that lands only if the branch is still exactly at `expect` (a compare-and-swap: a newer push or a
+    rewind by anyone else makes it fail), and never to main or master."""
+    if branch in PROTECTED_BRANCHES:
+        raise PermissionError(f"night shift never pushes to {branch}")
+    return ("push", "--quiet", f"--force-with-lease=refs/heads/{branch}:{expect}", "origin",
+            f"HEAD:refs/heads/{branch}")
 
 
 def auth(token):
@@ -189,8 +199,8 @@ def model_fix(box, f, cfg_repo, ask, log, first_output):
 def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
     """Try one fix. Returns {"kind": "pushed" | "fixed" | "fix_failed", "line": ...} or None (nothing tried)."""
     repo, pr, kind = f["repo"], f["pr"], verdict["fix"]
-    if not f.get("ours"):
-        return None  # belt and braces: the sort already only sends our own
+    if not f.get("ours") or f.get("branch") in PROTECTED_BRANCHES or f.get("branch") == f.get("base"):
+        return None  # belt and braces: only our own pull requests, and never a write to main itself
     if stopped():
         return None
     if kind == "update":
@@ -253,7 +263,7 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
         rec = {"repo": repo, "pr": pr, "branch": f["branch"], "before": f["sha"], "after": new, "kind": kind,
                "why": why, "title": f.get("title", ""), "url": f.get("url", "")}
         st.setdefault("fix_watch", []).append(rec)
-        code2, out = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{f['branch']}")
+        code2, out = box.git(*push_args(f["branch"], f["sha"]))
         if code2:
             st["fix_watch"].remove(rec)
             return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix passed the tests but the push was "
@@ -290,7 +300,7 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
                 events.append(("fixed", f, f"{rec['why']} ({rec['kind']} fix, CI green)"))
                 lines.append(f"{repo}#{pr}: the {rec['kind']} fix at `{head[:7]}` is green in CI, kept")
                 continue
-            if stopped():
+            if stopped() or rec["branch"] in PROTECTED_BRANCHES:
                 continue
             with Sandbox(repo, rec["branch"], head, token(repo), cfg.get("night_fix_dir"), runner) as box:
                 box.git("fetch", "--quiet", "--depth", "2", "origin", head)
@@ -299,7 +309,7 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
                                     f"user.email={email}", "revert", "--no-edit", head)
                 if stopped():
                     continue  # the off switch went on during the clone: no push, the undo waits for a live pass
-                code2, out2 = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{rec['branch']}") if not code \
+                code2, out2 = box.git(*push_args(rec["branch"], head)) if not code \
                     else (1, out)
             if not code2:
                 st["fix_watch"].remove(rec)
