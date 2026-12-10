@@ -106,7 +106,7 @@ jobs:
           # shows up, the issues it closes, a milestone line on their 1st, 5th and 10th merge (with the gene it earned in
           # the profile art), and ONE open starter issue that nobody has claimed, picked to look like their past work.
           thank_you() {
-            local number=$1 author=$2 merged=$3 title=$4 closes=$5 what files try before n suf open past pick text
+            local number=$1 author=$2 merged=$3 title=$4 closes=$5 what files doc try before n suf open past pick text
             what=$(sed -E -e 's/^[a-z]+(\([^)]*\))?!?: *//' -e 's/ *\(#[0-9]+\)$//' <<<"$title")
             # "docs(x): the nine numbers" reads as "The nine numbers" (tr, not ${what^}: macOS has bash 3.2)
             what="$(printf '%s' "${what:0:1}" | tr '[:lower:]' '[:upper:]')${what:1}"
@@ -114,7 +114,10 @@ jobs:
             try=""
             if [ -n "$PLAYGROUND" ] && grep -qE "$PLAYGROUND" <<<"$files"; then try=" [Try it in the playground]($PLAY_URL)."
             elif grep -q '^examples/' <<<"$files"; then try=" It's in the [examples]($TREE/examples) now."
-            elif grep -qiE '(^docs/|\.md$)' <<<"$files"; then try=" It's in the [docs]($TREE/docs) now."; fi
+            elif grep -qiE '(^docs/|\.md$)' <<<"$files"; then
+              doc=$(grep -iE '(^docs/|\.md$)' <<<"$files" | head -n 1)
+              try=" It's in [${doc##*/}](${TREE%/tree/main}/blob/main/$doc) now."
+            fi
             # merged before this one, so the count is right even before search has seen this merge
             before=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:pull-request is:merged merged:<$merged" --jq .total_count) || return
             n=$((before + 1))

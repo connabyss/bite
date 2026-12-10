@@ -68,17 +68,18 @@ def reminder(issue, comments, now):
     """The reminder text to post, or None. Pure: the tests feed it made-up issues."""
     if now - parse(issue["created_at"]) < dt.timedelta(days=REMIND_DAYS):
         return None
-    if any(MARK in (c.get("body") or "") for c in comments):
+    # only the bot's own marker counts: anyone could paste it into a comment to silence the reminder
+    if any(MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") == BOT for c in comments):
         return None
     reports = [c for c in comments if is_report(c)]
     wrote = {c["user"]["login"].lower() for c in reports}
     waiting = [x for x in asked(issue.get("body")) if x.lower() not in wrote]
-    if len(reports) == 0:
+    if len(wrote) == 0:  # people, not comments: two notes from one person count once
         so_far = "Nobody has written in yet, so the first report gets my full attention."
-    elif len(reports) == 1:
+    elif len(wrote) == 1:
         so_far = "One person has written in so far. Thank you, that already helps."
     else:
-        so_far = f"{len(reports)} people have written in so far. Thank you, every one of those gets a reply."
+        so_far = f"{len(wrote)} people have written in so far. Thank you, every one of those gets a reply."
     ping = ""
     if waiting:
         ping = ("\n\nIf you have 30 minutes this week, I'd still love to hear how it went: "
@@ -100,8 +101,9 @@ def main():
         n = issue["number"]
         comments = list(pages(f"repos/{repo}/issues/{n}/comments"))
         for c in comments:
-            if not is_report(c) or (c.get("reactions") or {}).get("eyes", 0):
+            if not is_report(c):
                 continue
+            # look for the bot's own eyes: someone else's eyes reaction must not stand in for it
             mine = any((r.get("user") or {}).get("login") == BOT and r.get("content") == "eyes"
                        for r in pages(f"repos/{repo}/issues/comments/{c['id']}/reactions"))
             if not mine:

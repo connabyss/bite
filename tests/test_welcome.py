@@ -145,7 +145,7 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
             "[Try it in the playground](P). Next release. Thanks @bob.") in posts[1]
     assert "issues/16/comments" in posts[2]
     assert ("Merged. Bite officially has one more contributor who isn't me or a robot. **Typo in the README** made "
-            "it in. It's in the [docs](T/docs) now. Next release. Thanks @kim, clean work.") in posts[2]
+            "it in. It's in [README.md](T/blob/main/README.md) now. Next release. Thanks @kim, clean work.") in posts[2]
     assert "closes" not in posts[2]
     # a first merge is a milestone: it points at the gene it earned in the profile art and the Machine Room
     assert "connabyss.github.io/room/" in posts[2] and "connabyss.github.io/room/" not in posts[1]

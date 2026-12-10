@@ -36,6 +36,14 @@ def test_reminder_posts_only_once():
     assert ff.reminder(ISSUE, [c("github-actions[bot]", ff.MARK + " hi", "Bot")], LATER) is None
 
 
+def test_a_pasted_marker_does_not_silence_the_reminder():
+    assert ff.reminder(ISSUE, [c("mallory", ff.MARK)], LATER) is not None
+
+
+def test_two_notes_from_one_person_count_once():
+    assert "One person has written in" in ff.reminder(ISSUE, [c("alice"), c("alice", "more")], LATER)
+
+
 def test_reminder_with_no_reports_and_everyone_written():
     assert "Nobody has written in yet" in ff.reminder(ISSUE, [], LATER)
     text = ff.reminder(ISSUE, [c("alice"), c("bob-2")], LATER)
