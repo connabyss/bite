@@ -80,6 +80,14 @@ def test_spelling_never_touches_code_links_quotes_or_mentions():
         assert kept in out
 
 
+def test_words_in_quotes_are_someones_exact_words():
+    # bite PR 396's first live run "fixed" its own examples: "ranked #11" became "ranked no. 11"
+    text = 'Writes "ranked #11" as no. 11, and "colour" is the UK word; the colour here is ours.'
+    out, _ = cd.fix_spelling(text)
+    assert out == 'Writes "ranked #11" as no. 11, and "colour" is the UK word; the color here is ours.'
+    assert cd.fix_hashes(text, lambda k: True) == (text, 0)
+
+
 def test_us_words_that_look_uk_are_left_alone():
     text = "I promise to advise; raise the enterprise premise; exercise expertise; the emphasis stays."
     assert cd.fix_spelling(text) == (text, 0)

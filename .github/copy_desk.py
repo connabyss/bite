@@ -43,12 +43,14 @@ API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
 # ---------------------------------------------------------------- text pieces: prose vs. things never touched
 
-# Things the desk never rewrites: code, HTML comments and tags, quotes of other people, link targets and URLs.
+# Things the desk never rewrites: code, HTML comments and tags, quotes (a quoted line, or words in "quotes"),
+# link targets and URLs.
 PROTECTED = re.compile(
     r"(?ms:^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}\1[`~]*[ \t]*$|\Z))"  # fenced code
     r"|<!--.*?-->"                                    # HTML comment
     r"|(`+)[^\n]*?\2"                                 # inline code
     r"|(?m:^[ ]{0,3}>.*$)"                            # quoted line
+    r"|\"[^\"\n]{1,80}\"|“[^”\n]{1,80}”"         # words in quotes: someone's exact words
     r"|\]\([^)\n]*\)"                                 # link target
     r"|<[a-zA-Z][a-zA-Z+.-]*://[^>\n]*>"              # autolink
     r"|https?://[^\s<>()\]]+"                         # bare URL
