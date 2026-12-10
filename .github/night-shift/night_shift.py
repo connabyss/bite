@@ -20,6 +20,7 @@ checks go red on the default branch, it loses them and goes back on probation. I
 
 Run by action.yml. Config comes from the action's inputs (INPUT_* environment variables). Standard library only.
 """
+import hashlib
 import json
 import os
 import re
@@ -34,9 +35,9 @@ GREEN = {"success", "skipped", "neutral"}
 HOLD_LABELS = {"hold", "do not merge", "do-not-merge", "wip", "work in progress", "blocked"}
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 DEFAULT_AUTHORS = {"dependabot[bot]", "renovate[bot]"}
-THREADS = """query($owner: String!, $name: String!, $pr: Int!) {
+THREADS = """query($owner: String!, $name: String!, $pr: Int!, $after: String) {
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
-    reviewThreads(first: 100) { nodes { isResolved } } } } }"""
+    reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }"""
 KEEP = 60  # calls kept in the record
 DAY = 86400.0
 
@@ -174,22 +175,29 @@ def sort(f, cfg, now):
     return out("merge", "every check green, nothing open" + (", approved" if approved and not trusted else ""))
 
 
-def outcome(call, pr, commits):
-    """What became of one would-have-merged call. pr = the pull request now, commits = its commits (oldest first).
-    agreed | not ready | pending."""
-    if pr.get("state") == "open":
-        return "pending"
-    if not pr.get("merged_at"):
+def diff_hash(files):
+    """A fingerprint of what a pull request changes: each file's name and patch, without the @@ line numbers (main
+    moving underneath shifts those, not the change itself)."""
+    h = hashlib.sha256()
+    for f in sorted(files, key=lambda f: f.get("filename") or ""):
+        h.update((f.get("filename") or "").encode() + b"\0" + (f.get("status") or "").encode() + b"\0")
+        for line in (f.get("patch") or "").splitlines():
+            if not line.startswith("@@"):
+                h.update(line.encode() + b"\n")
+    return h.hexdigest()[:16]
+
+
+def outcome(call, pr, files):
+    """What became of one would-have-merged call. pr = the pull request now, files = its changed files now.
+    agreed: merged, and it changes exactly what it changed when the call was made (merging main in, or a rebase,
+    leaves that alone). not ready: closed unmerged, or its change is different now (merged or still open).
+    pending: still open with the same change."""
+    if pr.get("state") != "open" and not pr.get("merged_at"):
         return "not ready"  # closed without merging
-    final = (pr.get("head") or {}).get("sha")
-    if final == call["sha"]:
-        return "agreed"
-    shas = [c.get("sha") for c in commits]
-    if call["sha"] not in shas:
-        return "not ready"  # history rewritten: the commit it called is gone
-    after = commits[shas.index(call["sha"]) + 1:]
-    # only main merged in (GitHub's "Update branch") is still the same change; anything else wasn't ready
-    return "agreed" if all(len(c.get("parents") or []) > 1 for c in after) else "not ready"
+    same = (pr.get("head") or {}).get("sha") == call["sha"] or diff_hash(files) == call.get("diff")
+    if pr.get("state") == "open":
+        return "pending" if same else "not ready"
+    return "agreed" if same else "not ready"
 
 
 def verdict(state, cfg, now):
@@ -198,10 +206,10 @@ def verdict(state, cfg, now):
     tail = [c for c in state["calls"] if c["at"] >= since and c.get("by") != "merged"]
     agreed = sum(1 for c in tail if c["result"] == "agreed")
     days = (now - since) / DAY
-    if state.get("rights"):
-        return "earned", f"has merge rights since {day(state['rights'])}"
     if not cfg["earn"]:
         return "advisor", "reports what it would merge; earn-merge-rights is off"
+    if state.get("rights"):
+        return "earned", f"has merge rights since {day(state['rights'])}"
     left = []
     if days < cfg["probation_days"]:
         left.append(f"day {int(days) + 1} of {int(cfg['probation_days'])}")
@@ -249,11 +257,18 @@ class GitHub:
 
     def threads(self, repo, pr):
         owner, name = repo.split("/")
-        got = self.call("POST", "/graphql", {"query": THREADS, "variables": {"owner": owner, "name": name, "pr": pr}})
-        if got.get("errors"):
-            raise RuntimeError(got["errors"])
-        nodes = got["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
-        return sum(1 for t in nodes if not t.get("isResolved"))
+        open_count, after = 0, None
+        for _ in range(20):  # 2,000 threads; past that it says "unknown" and the pull request waits
+            got = self.call("POST", "/graphql", {"query": THREADS, "variables": {
+                "owner": owner, "name": name, "pr": pr, "after": after}})
+            if got.get("errors"):
+                raise RuntimeError(got["errors"])
+            page = got["data"]["repository"]["pullRequest"]["reviewThreads"]
+            open_count += sum(1 for t in page["nodes"] if not t.get("isResolved"))
+            if not page["pageInfo"]["hasNextPage"]:
+                return open_count
+            after = page["pageInfo"]["endCursor"]
+        raise RuntimeError("too many review threads to read")
 
 
 def facts(gh, repo, number, default_branch):
@@ -291,7 +306,8 @@ def load(gh, cfg):
             break
     if me:
         body = me["body"]
-        raw = body[body.index(STATE_MARK) + len(STATE_MARK):].split(" -->", 1)[0]
+        # the state is always the last thing in the body; display text above it is escaped, but read from the end
+        raw = body[body.rindex(STATE_MARK) + len(STATE_MARK):].split(" -->", 1)[0]
         return me, json.loads(raw)
     return None, {"hired": None, "clock": None, "rights": None, "calls": [], "shifts": 0}
 
@@ -303,19 +319,26 @@ def record(gh, cfg, state, now, notes):
         if c["result"] != "pending" or c.get("by") == "merged":
             continue
         pr = gh.get(f"/repos/{repo}/pulls/{c['pr']}")
-        commits = gh.pages(f"/repos/{repo}/pulls/{c['pr']}/commits", 3) if pr.get("merged_at") else []
-        c["result"] = outcome(c, pr, commits)
+        same_head = (pr.get("head") or {}).get("sha") == c["sha"]
+        files = [] if same_head else gh.pages(f"/repos/{repo}/pulls/{c['pr']}/files", 30)
+        c["result"] = outcome(c, pr, files)
         if c["result"] == "not ready":
             c["settled"] = now
             state["clock"] = now
             notes.append(f"Call on [#{c['pr']}]({c['url']}) missed: it wasn't ready (you "
-                         f"{'closed it' if not pr.get('merged_at') else 'changed it before merging'}). "
+                         f"{'changed it' if pr.get('merged_at') or pr.get('state') == 'open' else 'closed it'}). "
                          "The probation clock starts over.")
         elif c["result"] == "agreed":
             c["settled"] = now
-    for c in state["calls"]:
+    for c in list(state["calls"]):
         if c.get("by") != "merged" or c["result"] != "pending":
             continue
+        if not c.get("merge_sha"):  # written down just before a merge; did the merge happen?
+            pr = gh.get(f"/repos/{repo}/pulls/{c['pr']}")
+            if not pr.get("merged_at") or (pr.get("head") or {}).get("sha") != c["sha"]:
+                state["calls"].remove(c)
+                continue
+            c["merge_sha"] = pr.get("merge_commit_sha")
         bad = merged_went_bad(gh, repo, c)
         if bad:
             c["result"] = bad
@@ -333,7 +356,9 @@ def merged_went_bad(gh, repo, c):
     if not sha:
         return ""
     runs = gh.pages(f"/repos/{repo}/commits/{sha}/check-runs", 3)
-    if any(r.get("status") == "completed" and r.get("conclusion") not in GREEN for r in runs):
+    statuses = (gh.get(f"/repos/{repo}/commits/{sha}/status") or {}).get("statuses") or []
+    if (any(r.get("status") == "completed" and r.get("conclusion") not in GREEN for r in runs)
+            or any(st.get("state") in ("failure", "error") for st in statuses)):
         return "went red on the default branch"
     for commit in gh.get(f"/repos/{repo}/commits?since={iso(c['at'])}&per_page=100") or []:
         if f"This reverts commit {sha}" in ((commit.get("commit") or {}).get("message") or ""):
@@ -398,7 +423,10 @@ RESULT = {"agreed": "✅ you merged that commit", "not ready": "❌ missed: it w
 
 
 def esc(text):
-    return re.sub(r"([|\\])", r"\\\1", (text or "").replace("\n", " "))
+    """Pull request titles are written by anyone: keep them from breaking the table or faking an HTML comment
+    (the state lives in one)."""
+    text = (text or "").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([|\\])", r"\\\1", text)
 
 
 # ---------------------------------------------------------------- one shift
@@ -420,34 +448,49 @@ def shift(gh, cfg, now, log=print):
                      "I merge it myself. Set `earn-merge-rights: false` to keep me advising only.")
     mode = verdict(state, cfg, now)
     board, merges = [], 0
+    seen, open_now = state.setdefault("seen", {}), set()
     for p in gh.pages(f"/repos/{repo}/pulls?state=open", 5):
         f = facts(gh, repo, p["number"], default_branch)
         f["checks"] = check_state(f.pop("_runs"), f.pop("_statuses"), cfg["ignore_checks"])
+        # a commit's date can be days old when it's pushed, so the quiet clock also starts when a head is first seen
+        mark = seen.get(str(f["pr"]))
+        if not mark or mark[0] != f["sha"]:
+            mark = seen[str(f["pr"])] = [f["sha"], now]
+        f["pushed"] = max(f["pushed"], mark[1])
+        open_now.add(str(f["pr"]))
         v = sort(f, cfg, now)
         b = {"pr": f["pr"], "title": f["title"], "url": f["url"], "sha": f["sha"], **v}
         if v["bucket"] == "merge":
             known = {(c["pr"], c["sha"]) for c in state["calls"]}
             if mode[0] == "earned" and merges < cfg["max_merges"]:
-                if cfg["dry_run"]:
+                if cfg["dry_run"] or issue is None:
                     log(f"dry run: would merge #{f['pr']} at {f['sha'][:7]}")
                 else:
+                    # write the intent down first, so a merge that lands before a later step fails is still
+                    # watched next run (record() checks whether it really merged)
+                    call = {"pr": f["pr"], "sha": f["sha"], "url": f["url"], "at": now, "by": "merged",
+                            "merge_sha": None, "result": "pending", "diff": diff_hash(f["files"])}
+                    state["calls"].append(call)
+                    gh.call("PATCH", f"/repos/{repo}/issues/{issue['number']}",
+                            {"body": report(cfg, state, board, mode, now)})
                     try:
                         done = gh.call("PUT", f"/repos/{repo}/pulls/{f['pr']}/merge",
                                        {"merge_method": cfg["merge_method"], "sha": f["sha"]})
                     except urllib.error.HTTPError as e:
+                        state["calls"].remove(call)
                         b.update(bucket="hold", why=f"GitHub refused the merge ({e.code})")
                     else:
                         merges += 1
                         b["done"] = True
-                        state["calls"].append({"pr": f["pr"], "sha": f["sha"], "url": f["url"], "at": now,
-                                               "by": "merged", "merge_sha": done.get("sha"), "result": "pending"})
+                        call["merge_sha"] = done.get("sha")
                         log(f"merged #{f['pr']} at {f['sha'][:7]}")
             elif (f["pr"], f["sha"]) not in known and mode[0] != "earned":
                 state["calls"].append({"pr": f["pr"], "sha": f["sha"], "url": f["url"], "at": now,
-                                       "result": "pending"})
+                                       "result": "pending", "diff": diff_hash(f["files"])})
                 log(f"call: would merge #{f['pr']} at {f['sha'][:7]}")
         board.append(b)
     state["calls"] = sorted(state["calls"], key=lambda c: c["at"])[-KEEP:]
+    state["seen"] = {k: v for k, v in seen.items() if k in open_now}
     state["shifts"] = state.get("shifts", 0) + 1
     body = report(cfg, state, board, mode, now)
     if cfg["dry_run"]:
