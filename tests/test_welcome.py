@@ -35,8 +35,9 @@ def test_our_own_pull_requests_do_not_wake_the_sweep():
     trig = FLOW.split("\non:\n", 1)[1].split("\n\n", 1)[0]
     run = trig.split("  workflow_run:\n", 1)[1].split("\n  schedule:", 1)[0]
     assert "workflows: [codeql]" in run and "types: [requested]" in run
-    assert 'branches-ignore: ["claude/**", "dependabot/**"]' in run
-    assert "    branches:" not in run  # an allow-list would drop forks' pull requests
+    keys = [x.strip() for x in run.splitlines() if x.strip() and not x.strip().startswith("#")]  # live lines only
+    assert 'branches-ignore: ["claude/**", "dependabot/**"]' in keys
+    assert not any(k.startswith("branches:") for k in keys)  # an allow-list would drop forks' pull requests
 
 def test_first_time_search_names_issues_and_pull_requests():
     # GitHub's search refuses a query without is:issue or is:pull-request (HTTP 422)
