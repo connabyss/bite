@@ -217,3 +217,9 @@ def test_no_match_still_names_one_open_starter_and_ordinary_merges_skip_the_mile
     out = thank(tmp_path, "fix: a thing", 2, "31\tTidy the README badges\thttps://x/31\n")
     assert out.startswith("Merged, your 3rd here.") and "room/" not in out
     assert "[Tidy the README badges](https://x/31) is open, and nobody has picked it up yet." in out
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the workflow step is bash")
+def test_a_starter_title_cannot_add_links_or_mentions(tmp_path):
+    out = thank(tmp_path, "fix: a thing", 2, "31\tRevert [evil](https://x) for @someone\thttps://x/31\n")
+    assert "[Revert (evil)(https://x) for @\u200bsomeone](https://x/31)" in out

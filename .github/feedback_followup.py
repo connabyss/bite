@@ -111,7 +111,10 @@ def main():
             if needs_eyes(list(pages(f"repos/{repo}/issues/comments/{c['id']}/reactions"))):
                 print(f"issue {n}: eyes on {c['user']['login']}'s report {c['html_url']}")
                 if not dry:
-                    gh("-X", "POST", f"repos/{repo}/issues/comments/{c['id']}/reactions", data={"content": "eyes"})
+                    try:  # one failed reaction must not block the reminder or the other reports
+                        gh("-X", "POST", f"repos/{repo}/issues/comments/{c['id']}/reactions", data={"content": "eyes"})
+                    except subprocess.CalledProcessError as e:
+                        print(f"issue {n}: couldn't react ({e.stderr.strip()}); the next run tries again")
         text = reminder(issue, comments, now)
         if text:
             print(f"issue {n}: posting the one-time reminder\n{text}")

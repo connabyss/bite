@@ -110,7 +110,7 @@ jobs:
             what=$(sed -E -e 's/^[a-z]+(\([^)]*\))?!?: *//' -e 's/ *\(#[0-9]+\)$//' <<<"$title")
             # "docs(x): the nine numbers" reads as "The nine numbers" (tr, not ${what^}: macOS has bash 3.2)
             what="$(printf '%s' "${what:0:1}" | tr '[:lower:]' '[:upper:]')${what:1}"
-            files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename') || return
+            files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | select(.status != "removed") | .filename') || return
             try=""
             if [ -n "$PLAYGROUND" ] && grep -qE "$PLAYGROUND" <<<"$files"; then try=" [Try it in the playground]($PLAY_URL)."
             elif grep -q '^examples/' <<<"$files"; then try=" It's in the [examples]($TREE/examples) now."
@@ -154,7 +154,9 @@ jobs:
               if best is None or score > best[0]:
                   best = (score, num, title, url)
           if best:
-              print("\t".join([str(best[0]), best[2], best[3]]))
+              # the title is shown as plain link text: no nested links, code or @mentions from an editable title
+              safe = best[2].replace("[", "(").replace("]", ")").replace(chr(96), "").replace("@", "@\u200b")
+              print("\t".join([str(best[0]), safe, best[3]]))
           ' 2>/dev/null) || pick=""
             fi
             if [ -n "$pick" ]; then
