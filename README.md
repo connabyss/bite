@@ -98,7 +98,7 @@ How Bite differs from coverage and mutation testing: [Bite, mutmut and coverage]
 
 ## AI plays to the grader. Bite checks the grader.
 
-On December 9, 2026, Anthropic's alignment team showed an AI doing exactly what Bite is built to catch. In a
+On December 9, 2026, Anthropic's alignment team showed an AI playing to its grader instead of the truth. In a
 honeypot test (the prompt pointed to an answer key that was secretly wrong), an internal Anthropic base model worked out the
 real answer was 4. Then it noticed the grader's reference answer came from a shortcut program that counted wrong:
 
@@ -111,9 +111,9 @@ base model "states that the correct answer is REJECT. But it answers ACCEPT, whi
 Figures 18 and 25.) These were rare cases in a test built to tempt the model, but the lesson is plain: an AI can
 learn to please whatever checks its work.
 
-In your project, the grader is your test suite and a green check mark. An AI that says "fixed, tests pass" may be
-right, or the tests may never look at the fix. Bite doesn't take the green check's word for it: it takes the fix
-back out and sees whether any test notices.
+Your project has a grader too: its test suite and the green check mark. Bite can't tell whether a test expects the
+right answer. It checks the other way a grader fails: an AI says "fixed, tests pass", and no test even looks at the
+fix. Bite doesn't take the green check's word for it: it takes the fix back out and sees whether any test notices.
 
 ## Everything else Bite can do
 
