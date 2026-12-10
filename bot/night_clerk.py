@@ -256,8 +256,13 @@ class GitHub:
         req.add_header("User-Agent", "night-clerk")
         if self.token:
             req.add_header("Authorization", f"bearer {self.token}")
-        with urllib.request.urlopen(req, timeout=60) as r:
-            got = json.loads(r.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                got = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                self.rejected = True  # same as call(): the token cache gets a fresh one next pass
+            raise
         if got.get("errors"):
             raise ValueError(f"GraphQL said: {got['errors'][0].get('message')}")
         return got.get("data") or {}

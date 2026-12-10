@@ -64,8 +64,9 @@ def ch_files(files):
     """The first file in the diff that only CH may OK, or a version bump, as a reason; "" when there's none."""
     for f in files:
         name = f.get("filename", "")
-        if any(name.startswith(p) if p.endswith("/") else name == p for p in CH_PATHS):
-            return f"touches {name}, which needs CH's OK in his own words"
+        for path in (name, f.get("previous_filename") or ""):  # a rename out of .github/ still touches it
+            if path and any(path.startswith(p) if p.endswith("/") else path == p for p in CH_PATHS):
+                return f"touches {path}, which needs CH's OK in his own words"
         if name.rsplit("/", 1)[-1] in VERSION_FILES and VERSION_LINE.search(f.get("patch") or ""):
             return f"changes the version in {name}: that's a release, CH's call"
     return ""
@@ -111,7 +112,8 @@ def sort(f, cfg):
         if state == "waiting":
             return out("wait", "CI still running")
         if not f["coderabbit"]:
-            return out("wait", "waiting for CodeRabbit's review")
+            return out("wait", "waiting for CodeRabbit to review the newest commit" if f.get("stale_review")
+                   else "waiting for CodeRabbit's review")
         if f["threads"]:
             return out("hold", "outside contributor: an open review comment", needs="author")
         if not cfg.get("auto_merge_outside"):
@@ -127,7 +129,8 @@ def sort(f, cfg):
             return out("fix", f"{red[0]} is red", "test")
         return out("hold", f"{red[0]} is red", needs="ch")
     if not f["coderabbit"]:
-        return out("wait", "waiting for CodeRabbit's review")
+        return out("wait", "waiting for CodeRabbit to review the newest commit" if f.get("stale_review")
+                   else "waiting for CodeRabbit's review")
     if f["threads"]:
         return out("hold", "an open review comment with no exact suggestion", needs="ch")
     if f["behind"] > 0:
@@ -152,7 +155,10 @@ def facts(gh, repo, p, owner, never, testable):
             break
         page += 1
     reviews = gh.pages(f"/repos/{repo}/pulls/{pr}/reviews")
-    coderabbit = any((r.get("user") or {}).get("login") == night_suggest.BOT for r in reviews)
+    # CodeRabbit reviews once per PR (no incremental reviews), so a later push needs a fresh "@coderabbitai review"
+    coderabbit = any((r.get("user") or {}).get("login") == night_suggest.BOT and r.get("commit_id") == sha
+                     for r in reviews)
+    stale = not coderabbit and any((r.get("user") or {}).get("login") == night_suggest.BOT for r in reviews)
     name, number = repo.split("/")
     data = gh.graphql(THREADS, {"owner": name, "name": number, "pr": pr})
     nodes = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {}).get("nodes") or []
@@ -170,11 +176,24 @@ def facts(gh, repo, p, owner, never, testable):
             "draft": bool(full.get("draft")), "labels": [x.get("name", "") for x in full.get("labels") or []],
             "files": gh.pages(f"/repos/{repo}/pulls/{pr}/files", 30), "mergeable_state": full.get("mergeable_state"),
             "checks": check_state(runs, total), "coderabbit": coderabbit, "threads": threads, "suggestions": sugs,
-            "behind": behind, "ours": is_ours, "branch": (full.get("head") or {}).get("ref", ""), "base": base,
+            "behind": behind, "ours": is_ours, "stale_review": stale, "branch": (full.get("head") or {}).get("ref", ""), "base": base,
             "testable": testable}
 
 
-def outside_note(gh, f, verdict, dry_run, log):
+def ask_review(gh, f, dry_run, log, stopped):
+    """CodeRabbit reviewed an older commit: ask it once for this one (one comment per head commit)."""
+    repo, pr = f["repo"], f["pr"]
+    mark = f"<!-- night-shift:review {f['sha']} -->"
+    if any(mark in (c.get("body") or "") for c in gh.pages(f"/repos/{repo}/issues/{pr}/comments")):
+        return False
+    if dry_run or stopped():
+        return False
+    gh.call("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": f"@coderabbitai review\n\n{mark}"})
+    log(f"night shift: asked CodeRabbit to review {repo}#{pr} at {f['sha'][:7]}")
+    return True
+
+
+def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
     """One comment on an outside pull request that needs its author, edited in place; never twice for one commit."""
     repo, pr = f["repo"], f["pr"]
     body = (f"Hi @{f['author']}! Quick heads-up from the maintainer's night shift bot: {verdict['why']} on "
@@ -186,6 +205,8 @@ def outside_note(gh, f, verdict, dry_run, log):
         return False
     if dry_run:
         log(f"night shift (dry run): would note {repo}#{pr} for its author: {verdict['why']}")
+        return False
+    if stopped():
         return False
     if mine:
         gh.call("PATCH", f"/repos/{repo}/issues/comments/{mine[-1]['id']}", {"body": body})
@@ -253,11 +274,11 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                                      "said no", needs="ch")
                 elif v["bucket"] == "fix" and f["ours"] and not in_flight:
                     # one fix in flight per repo: an update or a pushed fix moves main's line for the rest
-                    in_flight = True
                     if dry_run:
                         log(f"night shift (dry run): would try a {v['fix']} fix on {repo}#{f['pr']}")
                         continue
-                    got = fixer(f, v)  # {"kind": "fixed" | "fix_failed", "line": ...} or None
+                    got = fixer(f, v)  # {"kind": "pushed" | "fixed" | "fix_failed", "line": ...} or None
+                    in_flight = got is not None  # a fixer that did nothing doesn't take the repo's one slot
                     if got:
                         lines.append(got["line"])
                         event(st, now, got["kind"], f, got["line"])
@@ -266,7 +287,9 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                             tried.append(f"{repo}#{f['pr']}@{f['sha']}:{v['fix']}")
                             del tried[:-200]
                 elif v["needs"] == "author" and cfg.get("outside_comments", True) and not f["ours"]:
-                    outside_note(gh, f, v, dry_run, log)
+                    outside_note(gh, f, v, dry_run, log, stopped)
+                elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green":
+                    ask_review(gh, f, dry_run, log, stopped)
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
                 log(f"~ night shift: {repo}#{p.get('number')} skipped this pass: {e}")
     st["sorted"] = {"t": now, "board": board}

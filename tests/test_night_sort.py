@@ -2,6 +2,7 @@
 merges at most one per repo per pass pinned to the commit it checked, tries fixes on our own pull requests only in
 a sandbox where the full test suite judges, and pings the owner once a day. No key, no network: GitHub is faked."""
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -113,6 +114,7 @@ class GH:
 
     def __init__(self, prs, threads=None, comments=None, token="tok"):
         self.prs, self.threads, self.comments, self.calls, self.token = prs, threads or {}, comments or {}, [], token
+        self.reviewed = None
 
     def get(self, path):
         if "/check-runs" in path:
@@ -126,7 +128,7 @@ class GH:
         if "/pulls?state=open" in path:
             return list(self.prs.values())
         if path.endswith("/reviews"):
-            return [{"user": {"login": "coderabbitai[bot]"}, "commit_id": "old"}]
+            return [{"user": {"login": "coderabbitai[bot]"}, "commit_id": self.reviewed or SHA}]
         if path.endswith("/files"):
             return [{"filename": "bite.py", "patch": "+x"}]
         if path.endswith("/comments"):
@@ -287,7 +289,7 @@ class Runner:
         if args[0] == "rev-parse":
             return 0, self.sha + "\n" if not any(a == "commit" for c in self.cmds for a in c) else "f" * 40 + "\n"
         if args[0] == "status":
-            return 0, "".join(f" M {n}\n" for n in self.files if (Path(cwd) / n).read_text() != self.files[n])
+            return 0, "".join(f" M {n}\n" for n in self.files if (Path(cwd) / n).read_text(encoding="utf-8") != self.files[n])
         return 0, ""
 
 
@@ -373,7 +375,7 @@ def test_a_pushed_fix_that_turns_ci_red_is_reverted(tmp_path):
                                                                            "conclusion": "failure"}]}
                                        if "/check-runs" in path else old(path))
     r = Runner(sha=after)
-    lines = nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"night_fix_dir": tmp_path}, r)
+    lines = nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
     assert any("revert" in c for c in r.cmds if isinstance(c, list)) and len(pushes(r)) == 1
     assert "undone" in lines[0] and st["events"][0]["kind"] == "fix_failed" and st["fix_watch"] == []
 
@@ -393,3 +395,90 @@ def test_the_night_shift_sorts_and_merges_by_itself_with_no_handoff(tmp_path, mo
     gh2 = GH({1: pr(1)})
     ns.run(cfg, {}, NOW, print, lambda r: gh2, clock=lambda: NOW)
     assert gh2.calls == []
+
+
+def test_a_rename_out_of_a_protected_path_is_still_held():
+    f = facts(files=[{"filename": "notes.md", "previous_filename": "CLAUDE.md"}])
+    assert so.sort(f, CFG)["bucket"] == "hold"
+
+
+def test_a_coderabbit_review_of_an_older_commit_does_not_count_and_it_asks_once_for_the_new_one():
+    gh = GH({1: pr(1)})
+    gh.reviewed = "c" * 40
+    st, _, _ = sort_pass(gh)
+    assert not [c for c in gh.calls if c[0] == "PUT"]
+    asks = [c for c in gh.calls if c[0] == "POST"]
+    assert len(asks) == 1 and asks[0][2]["body"].startswith("@coderabbitai review")
+    assert "newest commit" in st["sorted"]["board"][0]["why"]
+    gh.comments = {1: [{"body": asks[0][2]["body"]}]}
+    st["next_sort"] = 0
+    sort_pass(gh, st)
+    assert len([c for c in gh.calls if c[0] == "POST"]) == 1
+
+
+def test_a_fixer_that_does_nothing_does_not_block_the_next_fix_in_the_repo():
+    gh = GH({1: pr(1), 2: pr(2)})
+    gh.get = lambda path, old=gh.get: {"behind_by": 1} if "/compare/" in path else old(path)
+    seen = []
+
+    def fixer(f, v):
+        seen.append(f["pr"])
+        return None if f["pr"] == 1 else {"kind": "fixed", "line": "ok"}
+    sort_pass(gh, fixer=fixer)
+    assert seen == [1, 2]
+
+
+def test_a_dry_run_leaves_pending_fix_watches_alone():
+    st = {"fix_watch": [{"repo": REPO, "pr": 1}]}
+    assert nf.watch(None, None, st, NOW, print, lambda: False, {"dry_run": True}) == []
+    assert st["fix_watch"] == [{"repo": REPO, "pr": 1}]
+
+
+def test_a_failed_undo_keeps_the_watch_and_the_off_switch_stops_the_undo_push(tmp_path):
+    after = "f" * 40
+    rec = {"repo": REPO, "pr": 1, "branch": "b", "before": SHA, "after": after, "kind": "lint", "why": "w",
+           "title": "t", "url": "u"}
+    gh = GH({1: pr(1, sha=after)})
+    gh.get = lambda path, old=gh.get: ({"total_count": 1, "check_runs": [{"name": "tests", "status": "completed",
+                                                                           "conclusion": "failure"}]}
+                                       if "/check-runs" in path else old(path))
+
+    class Refused(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "push" in cmd:
+                self.cmds.append(cmd)
+                return 1, "rejected"
+            return super().__call__(cmd, cwd, timeout, env)
+    st = {"fix_watch": [dict(rec)]}
+    nf.watch(gh, lambda r: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path},
+             Refused(sha=after))
+    assert len(st["fix_watch"]) == 1 and st["fix_watch"][0]["undo_tries"] == 1  # kept, retried next pass
+    flips = iter([False, True])  # off switch goes on during the clone
+    r = Runner(sha=after)
+    st = {"fix_watch": [dict(rec)]}
+    nf.watch(gh, lambda r: "tok", st, NOW, print, lambda: next(flips), {"dry_run": False, "night_fix_dir": tmp_path}, r)
+    assert pushes(r) == [] and len(st["fix_watch"]) == 1
+
+
+def test_a_failed_clone_leaves_no_sandbox_behind(tmp_path):
+    with pytest.raises(nf.Moved):
+        with nf.Sandbox(REPO, "b", SHA, "tok", tmp_path, Runner(sha="b" * 40)):
+            pass
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_test_fix_may_not_touch_what_steers_the_test_run():
+    assert nf.allowed(["conftest.py"], "test", {"conftest.py"}) == "conftest.py"
+    assert nf.allowed(["pyproject.toml"], "test", {"pyproject.toml"}) == "pyproject.toml"
+
+
+def test_a_command_that_runs_too_long_is_stopped_with_its_children(tmp_path):
+    marker = tmp_path / "late.txt"
+    child = tmp_path / "child.py"
+    child.write_text(f"import time\ntime.sleep(1.5)\nopen({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    parent = tmp_path / "parent.py"
+    parent.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\n"
+                      "time.sleep(10)\n", encoding="utf-8")
+    code, _ = nf.run([sys.executable, str(parent)], tmp_path, 0.5)
+    time.sleep(2.5)
+    assert code == 124 and not marker.exists()

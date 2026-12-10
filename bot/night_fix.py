@@ -22,6 +22,7 @@ import base64
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -31,6 +32,11 @@ import night_suggest
 
 NEVER_TOUCH = re.compile(r"(^|/)(\.github/|CLAUDE\.md$|\.coderabbit\.yaml$|releases/)|\.out$")
 TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[a-z]+$|[^/]*\.test\.[a-z]+$)")
+# files that steer the test run itself: a test fix may not touch them, or it could quietly weaken the judge
+TEST_SETUP = re.compile(r"(^|/)(conftest\.py|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|package\.json|"
+                        r"\.bite\.ini|Makefile|noxfile\.py)$")
+# keys that never reach the code under test
+SECRET_ENV = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)", re.I)
 MAX_TRIES = 2
 EDIT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "edits"], "properties": {
     "why": {"type": "string"},
@@ -49,14 +55,34 @@ class Moved(ValueError):
 
 
 def run(cmd, cwd, timeout, env=None):
-    """(exit code, last 6000 characters of output). A command that runs too long counts as failed."""
+    """(exit code, last 6000 characters of output). A command that runs too long counts as failed, and its whole
+    process tree is stopped first (a shell's children don't die with the shell), so nothing outlives the sandbox."""
+    windows = os.name == "nt"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                                                          if windows else 0)
+    p = subprocess.Popen(cmd, cwd=cwd, shell=isinstance(cmd, str), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, encoding="utf-8", errors="replace", env=env, creationflags=flags,
+                         start_new_session=not windows)
     try:
-        p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, env=env,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        kill_tree(p)
+        p.communicate()
         return 124, f"(stopped after {timeout} s)"
-    return p.returncode, ((p.stdout or "") + (p.stderr or ""))[-6000:]
+    return p.returncode, (out or "")[-6000:]
+
+
+def kill_tree(p):
+    """Stop a process and everything it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    p.kill()
 
 
 def auth(token):
@@ -75,13 +101,17 @@ class Sandbox:
                             *args], self.dir, timeout)
 
     def __enter__(self):
-        code, out = self.git("clone", "--quiet", "--depth", "1", "--branch", self.branch,
-                             f"https://github.com/{self.repo}.git", ".")
-        if code:
-            raise OSError(f"clone failed: {out[-300:]}")
-        code, head = self.git("rev-parse", "HEAD")
-        if code or head.strip() != self.sha:
-            raise Moved(f"{self.repo} {self.branch} is at {head.strip()[:7]}, not {self.sha[:7]}")
+        try:
+            code, out = self.git("clone", "--quiet", "--depth", "1", "--branch", self.branch,
+                                 f"https://github.com/{self.repo}.git", ".")
+            if code:
+                raise OSError(f"clone failed: {out[-300:]}")
+            code, head = self.git("rev-parse", "HEAD")
+            if code or head.strip() != self.sha:
+                raise Moved(f"{self.repo} {self.branch} is at {head.strip()[:7]}, not {self.sha[:7]}")
+        except BaseException:
+            shutil.rmtree(self.dir, ignore_errors=True)  # __exit__ doesn't run when __enter__ fails
+            raise
         return self
 
     def __exit__(self, *exc):
@@ -104,7 +134,7 @@ def allowed(paths, kind, pr_files):
     for path in paths:
         if NEVER_TOUCH.search(path):
             return path
-        if kind == "test" and (TEST_FILE.search(path) or path not in pr_files):
+        if kind == "test" and (TEST_FILE.search(path) or TEST_SETUP.search(path) or path not in pr_files):
             return path
     return None
 
@@ -127,7 +157,8 @@ def apply_edits(box, edits, pr_files):
 
 def suite(box, cfg_repo):
     """Run the repo's full test command in the sandbox, its own code first on the import path."""
-    env = {**os.environ, "PYTHONPATH": str(box.dir), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+    env.update(PYTHONPATH=str(box.dir), PYTHONDONTWRITEBYTECODE="1")
     return box.runner(cfg_repo["test"], box.dir, int(cfg_repo.get("timeout", 1800)), env)
 
 
@@ -203,6 +234,10 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
                 last = output.strip().splitlines()[-1][:160] if output.strip() else "no output"
                 return {"kind": "fix_failed", "line": f"{repo}#{pr}: {why}, but the full test suite failed "
                         f"({last}); nothing pushed"}
+        bad = allowed(box.changed(), kind, {x["filename"] for x in f["files"]})
+        if bad:  # the suite itself may have rewritten a file (a regenerated expected output): never pushed
+            return {"kind": "fix_failed", "line": f"{repo}#{pr}: after the tests, the {kind} fix had touched {bad}, "
+                    "so it was dropped"}
         if stopped():
             return None
         box.git("add", "-A")
@@ -213,58 +248,75 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
         if code:
             return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't commit the {kind} fix: {out[-200:]}"}
         code, new = box.git("rev-parse", "HEAD")
+        new = new.strip()
+        # written down before the push, so a failed push or a later error in this pass can't lose the undo
+        rec = {"repo": repo, "pr": pr, "branch": f["branch"], "before": f["sha"], "after": new, "kind": kind,
+               "why": why, "title": f.get("title", ""), "url": f.get("url", "")}
+        st.setdefault("fix_watch", []).append(rec)
         code2, out = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{f['branch']}")
         if code2:
+            st["fix_watch"].remove(rec)
             return {"kind": "fix_failed", "line": f"{repo}#{pr}: the {kind} fix passed the tests but the push was "
                     f"refused (someone pushed first?): {out[-200:]}"}
-    new = new.strip()
-    st.setdefault("fix_watch", []).append({"repo": repo, "pr": pr, "branch": f["branch"], "before": f["sha"],
-                                           "after": new, "kind": kind, "why": why, "title": f.get("title", ""),
-                                           "url": f.get("url", "")})
     log(f"night shift: pushed a {kind} fix to {repo}#{pr} ({new[:7]}), full suite passed here")
     return {"kind": "pushed", "line": f"pushed a {kind} fix to {repo}#{pr} at `{new[:7]}` ({why}); full test "
             "suite passed on the PC, CI judges next"}
 
 
+UNDO_TRIES = 3
+
+
 def watch(gh, token, st, now, log, stopped, cfg, runner=run):
-    """Pushed fixes: CI green keeps them, CI red reverts them. Returns events for the ping and log lines."""
+    """Pushed fixes: CI green keeps them, CI red reverts them. A watch stays saved until it ends for good (green,
+    undone, or the branch moved on), so a failed undo is tried again next pass. A dry run touches nothing."""
     events, lines = [], []
+    if cfg.get("dry_run", True):
+        return lines
     for rec in list(st.get("fix_watch") or []):
         repo, pr = rec["repo"], rec["pr"]
+        f = {"repo": repo, "pr": pr, "title": rec["title"], "url": rec["url"]}
         try:
             p = gh.get(f"/repos/{repo}/pulls/{pr}")
             head = (p.get("head") or {}).get("sha")
             if p.get("state") != "open" or head != rec["after"]:
-                st["fix_watch"].remove(rec)  # merged, closed or pushed past: nothing of ours to undo
+                st["fix_watch"].remove(rec)  # merged, closed, never pushed, or pushed past: nothing of ours to undo
                 continue
             got = gh.get(f"/repos/{repo}/commits/{head}/check-runs?per_page=100") or {}
             state, red = night_sort.check_state(got.get("check_runs") or [], int(got.get("total_count") or 0))
             if state == "waiting":
                 continue
-            st["fix_watch"].remove(rec)
-            f = {"repo": repo, "pr": pr, "title": rec["title"], "url": rec["url"]}
             if state == "green":
+                st["fix_watch"].remove(rec)
                 events.append(("fixed", f, f"{rec['why']} ({rec['kind']} fix, CI green)"))
                 lines.append(f"{repo}#{pr}: the {rec['kind']} fix at `{head[:7]}` is green in CI, kept")
                 continue
             if stopped():
-                st["fix_watch"].append(rec)
                 continue
             with Sandbox(repo, rec["branch"], head, token(repo), cfg.get("night_fix_dir"), runner) as box:
                 box.git("fetch", "--quiet", "--depth", "2", "origin", head)
                 email = cfg.get("bot_email", "night-clerk-bite[bot]@users.noreply.github.com")
                 code, out = box.git("-c", f"user.name={cfg.get('bot_login', 'night-clerk-bite[bot]')}", "-c",
                                     f"user.email={email}", "revert", "--no-edit", head)
+                if stopped():
+                    continue  # the off switch went on during the clone: no push, the undo waits for a live pass
                 code2, out2 = box.git("push", "--quiet", "origin", f"HEAD:refs/heads/{rec['branch']}") if not code \
                     else (1, out)
-            note = (f"the {rec['kind']} fix turned {red[0] if red else 'CI'} red, so it was undone"
-                    if not code2 else f"the {rec['kind']} fix turned CI red and the undo failed ({out2[-120:]}): "
-                    "Claude or CH, revert it")
+            if not code2:
+                st["fix_watch"].remove(rec)
+                note = f"the {rec['kind']} fix turned {red[0] if red else 'CI'} red, so it was undone"
+            else:
+                rec["undo_tries"] = rec.get("undo_tries", 0) + 1
+                if rec["undo_tries"] < UNDO_TRIES:
+                    log(f"~ night shift: undoing the fix on {repo}#{pr} failed, will retry: {out2[-120:]}")
+                    continue
+                st["fix_watch"].remove(rec)
+                note = (f"the {rec['kind']} fix turned CI red and {UNDO_TRIES} undo tries failed ({out2[-120:]}): "
+                        "Claude or CH, revert it")
             events.append(("fix_failed", f, note))
             lines.append(f"{repo}#{pr}: {note}")
             log(f"night shift: {repo}#{pr}: {note}")
         except (OSError, ValueError, KeyError) as e:
-            log(f"~ night shift: watching the fix on {repo}#{pr} skipped this pass: {e}")
+            log(f"~ night shift: watching the fix on {repo}#{pr} skipped this pass, kept for the next: {e}")
     for kind, f, note in events:
         night_sort.event(st, now, kind, f, note)
     return lines
