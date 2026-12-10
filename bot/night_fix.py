@@ -128,7 +128,7 @@ class Sandbox:
     def __exit__(self, *exc):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def changed(self):
+    def changed(self, staging=False):
         """Every changed path, or OSError: a failed or possibly cut-short listing (run() keeps only the output's
         end) must never pass the path check as "nothing changed"."""
         code, out = self.git("status", "--porcelain", "-z", "--untracked-files=all")
@@ -140,7 +140,9 @@ class Sandbox:
             if len(rec) > 3:
                 paths.append(rec[3:])
                 if rec[0] in "RC" and records:
-                    paths.append(records.pop(0))
+                    source = records.pop(0)
+                    if not staging:  # checked, but a staged rename's source is already out of the index
+                        paths.append(source)
         return paths
 
     def read(self, path):
@@ -268,7 +270,7 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
         if stopped():
             return None
         # only the paths that passed the check above, taken literally (no wildcards)
-        code, out = box.git("--literal-pathspecs", "add", "-A", "--", *box.changed())
+        code, out = box.git("--literal-pathspecs", "add", "-A", "--", *box.changed(staging=True))
         if code:
             log(f"~ night shift: {repo}#{pr} git add failed: {out[-500:]}")
             return {"kind": "fix_failed", "line": f"{repo}#{pr}: couldn't stage the {kind} fix (see the PC's log)"}

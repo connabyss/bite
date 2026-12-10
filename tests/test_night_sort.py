@@ -801,6 +801,7 @@ def test_a_non_ascii_or_renamed_file_is_staged_by_its_real_name(tmp_path):
     box = nf.Sandbox.__new__(nf.Sandbox)
     box.runner, box.token, box.dir = Status(), "tok", tmp_path
     assert box.changed() == ["caf\u00e9.py", "new.py", "old.py"]
+    assert box.changed(staging=True) == ["caf\u00e9.py", "new.py"]  # old.py already left the index
 
 
 def test_the_watch_reads_every_page_of_check_runs(tmp_path):
@@ -877,3 +878,27 @@ def test_the_fast_lane_respects_the_off_switch_and_dry_run():
     assert so.nudge(CFG, st, NOW, print, lambda r: gh, "connabyss", lambda: True) == [] and gh.calls == []
     assert so.nudge({**CFG, "dry_run": True}, st, NOW, print, lambda r: gh, "connabyss") == [f"{REPO}#1"]
     assert gh.calls == []
+
+
+def test_staging_is_literal_and_a_failed_stage_stops_before_commit_and_push(tmp_path):
+    class Stage(Runner):
+        code = 0
+
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "add" in cmd:
+                self.cmds.append(cmd)
+                return self.code, "fatal: MARKER"
+            return super().__call__(cmd, cwd, timeout, env)
+    r = Stage(files={"a[1].py": "y = 1\n"})
+    sug = [{"path": "a[1].py", "start": 1, "end": 1, "text": "y = 2\n"}]
+    f = facts(files=[{"filename": "a[1].py"}], suggestions=sug)
+    got = nf.fix(f, {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path}, None, print,
+                 lambda: False, {}, r)
+    add = next(c for c in r.cmds if isinstance(c, list) and "add" in c)
+    assert got["kind"] == "pushed" and add.index("--literal-pathspecs") < add.index("add") and add[-1] == "a[1].py"
+    r = Stage(files={"a[1].py": "y = 1\n"})
+    r.code = 128
+    got = nf.fix(f, {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path}, None, print,
+                 lambda: False, {}, r)
+    assert got["kind"] == "fix_failed" and "MARKER" not in got["line"]
+    assert pushes(r) == [] and not any("commit" in c for c in r.cmds if isinstance(c, list))
