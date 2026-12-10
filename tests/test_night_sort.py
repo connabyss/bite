@@ -661,3 +661,33 @@ def test_failed_suite_output_stays_off_github(tmp_path):
     got = nf.fix(fix_facts(suggestions=SUG), {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
                  None, print, lambda: False, {}, r)
     assert "assert 1 == 2" not in got["line"] and "PC's log" in got["line"]
+
+
+def test_a_fresh_bot_issue_alone_sends_no_ping():
+    gh = GH({})
+    cfg = {**CFG, "utc_offset_hours": -5, "ping_issue": {"repo": REPO, "number": 380}}
+    fresh = {"repo": REPO, "pr": 9, "title": "t", "bucket": "claude", "why": "w", "url": "u", "opened": NOW - 3600}
+    st = {"issues": {"board": [fresh], "unread": []}}
+    assert so.ping(cfg, st, NOW, print, lambda r: gh, "connabyss", lambda: False) is None and gh.calls == []
+
+
+def test_a_cut_short_issue_list_is_named_in_the_ping_not_hidden():
+    st = {}
+    so.issues({**CFG, "issue_sort_repos": [REPO]}, st, NOW, print,
+              lambda r: Issues({REPO: [issue(n, "x", login="someone", user={"login": "p", "type": "User"})
+                                       for n in range(so.ISSUE_PAGES * 100)]}))
+    assert st["issues"]["unread"] == [f"{REPO} (past the first {so.ISSUE_PAGES * 100})"]
+
+
+def test_no_new_fix_on_a_pull_request_whose_last_fix_is_still_watched():
+    gh = GH({1: pr(1)})
+    gh.get = lambda path, old=gh.get: {"behind_by": 2} if "/compare/" in path else old(path)
+    tries = []
+
+    def fixer(f, v):
+        tries.append(v["fix"])
+        return {"kind": "pushed", "line": "x"}
+    st, _, _ = sort_pass(gh, {"fix_watch": [{"repo": REPO, "pr": 1}]}, fixer=fixer)
+    assert tries == [] and st["sorted"]["board"][0]["bucket"] == "wait"
+    sort_pass(gh, fixer=fixer)  # control: no watch, the fix goes ahead
+    assert tries == ["update"]

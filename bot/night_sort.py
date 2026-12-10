@@ -58,6 +58,7 @@ CH_LABELS = {"needs ch", "waiting on ch", "decision", "hold"}
 CH_WORDS = re.compile(r"\b(secrets?|tokens?|permissions?|billing|deploy|release|password|sudo|sign[- ]in|approve)\b", re.I)
 STANDING = re.compile(r"\b(ledger|live log|handoff|night shift log)\b", re.I)
 SITE_REPOS = ("connabyss/connabyss.github.io",)
+ISSUE_PAGES = 10  # 1,000 open issues and PRs per repo
 
 
 def iso(t):
@@ -285,6 +286,10 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                         event(st, now, "merged", f)
                         lines.append(f"merged {repo}#{f['pr']} at `{f['sha'][:7]}` (sorted it itself)")
                         board[-1]["bucket"] = "merged"
+                elif v["bucket"] == "fix" and any(r["repo"] == repo and r["pr"] == f["pr"]
+                                                  for r in st.get("fix_watch") or []):
+                    # our last fix there is still being watched (maybe owed an undo): no new fix on top of it
+                    board[-1].update(bucket="wait", why="waiting on CI for the night shift's last fix")
                 elif v["bucket"] == "fix" and f"{repo}#{f['pr']}@{f['sha']}:{v['fix']}" in st.get("fix_tried", []):
                     # tried at this exact commit and the tests said no: a person looks, no retry every pass
                     board[-1].update(bucket="hold", why=f"the night shift tried a {v['fix']} fix and the tests "
@@ -345,11 +350,14 @@ def issues(cfg, st, now, log, gh_for, stopped=lambda: False):
         if stopped():
             return
         try:
-            found = gh_for(repo).pages(f"/repos/{repo}/issues?state=open&sort=created&direction=asc", 3)
+            found = gh_for(repo).pages(f"/repos/{repo}/issues?state=open&sort=created&direction=asc", ISSUE_PAGES)
         except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
             log(f"~ night shift: couldn't read {repo}'s issues this pass: {e}")
             unread.append(repo)
             continue
+        if len(found) >= ISSUE_PAGES * 100:  # the issues list holds PRs too: say it was cut short, never hide it
+            log(f"~ night shift: {repo} has over {ISSUE_PAGES * 100} open issues and PRs; read only those")
+            unread.append(f"{repo} (past the first {ISSUE_PAGES * 100})")
         for i in found:
             if not bot_issue(i) or STANDING.search(i.get("title") or "") or (repo, i.get("number")) in skip:
                 continue
@@ -429,7 +437,9 @@ def ping(cfg, st, now, log, gh_for, owner, stopped):
     events = [e for e in st.get("events") or [] if e["t"] > since]
     board = (st.get("sorted") or {}).get("board") or []
     got = st.get("issues") or {}
-    if not events and not board and not got.get("board") and not got.get("unread"):
+    alert = float(cfg.get("issue_alert_hours", 6)) * 3600
+    old = [b for b in got.get("board") or [] if now - b["opened"] > alert]  # a fresh bot issue alone is no news
+    if not events and not board and not old and not got.get("unread"):
         st["last_ping_day"], st["last_ping"] = day, now
         return None
     when = t.strftime("%a %b %d, %I %p").replace(" 0", " ")
