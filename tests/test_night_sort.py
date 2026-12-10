@@ -943,3 +943,18 @@ def test_the_sort_and_the_handoff_suggestions_never_write_over_each_others_watch
     finally:
         night_suggest.start = orig
     assert started == []
+
+
+def test_a_fix_that_renames_a_file_stages_only_the_new_name(tmp_path):
+    class Renamed(Runner):
+        def __call__(self, cmd, cwd, timeout, env=None):
+            if isinstance(cmd, list) and "status" in cmd:
+                self.cmds.append(cmd)
+                return 0, "R  new.py\0bite.py\0"
+            return super().__call__(cmd, cwd, timeout, env)
+    r = Renamed(files={"bite.py": "y = 1\n"})
+    f = facts(files=[{"filename": "bite.py"}, {"filename": "new.py"}], suggestions=SUG)
+    got = nf.fix(f, {"fix": "suggest"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path}, None, print,
+                 lambda: False, {}, r)
+    add = next(c for c in r.cmds if isinstance(c, list) and "add" in c)
+    assert got["kind"] == "pushed" and add[add.index("--") + 1:] == ["new.py"]  # bite.py already left the index
