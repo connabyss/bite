@@ -44,6 +44,12 @@ def test_two_notes_from_one_person_count_once():
     assert "One person has written in" in ff.reminder(ISSUE, [c("alice"), c("alice", "more")], LATER)
 
 
+def test_only_the_bots_own_eyes_count_as_seen():
+    assert ff.needs_eyes([])
+    assert ff.needs_eyes([{"user": {"login": "mallory"}, "content": "eyes"}, {"user": {"login": ff.BOT}, "content": "+1"}])
+    assert not ff.needs_eyes([{"user": {"login": ff.BOT}, "content": "eyes"}])
+
+
 def test_reminder_with_no_reports_and_everyone_written():
     assert "Nobody has written in yet" in ff.reminder(ISSUE, [], LATER)
     text = ff.reminder(ISSUE, [c("alice"), c("bob-2")], LATER)

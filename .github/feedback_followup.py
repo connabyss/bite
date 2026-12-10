@@ -64,6 +64,11 @@ def asked(body):
     return seen
 
 
+def needs_eyes(reactions):
+    """True until the bot's own eyes reaction is on the report: someone else's eyes must not stand in for it."""
+    return not any((r.get("user") or {}).get("login") == BOT and r.get("content") == "eyes" for r in reactions)
+
+
 def reminder(issue, comments, now):
     """The reminder text to post, or None. Pure: the tests feed it made-up issues."""
     if now - parse(issue["created_at"]) < dt.timedelta(days=REMIND_DAYS):
@@ -103,10 +108,7 @@ def main():
         for c in comments:
             if not is_report(c):
                 continue
-            # look for the bot's own eyes: someone else's eyes reaction must not stand in for it
-            mine = any((r.get("user") or {}).get("login") == BOT and r.get("content") == "eyes"
-                       for r in pages(f"repos/{repo}/issues/comments/{c['id']}/reactions"))
-            if not mine:
+            if needs_eyes(list(pages(f"repos/{repo}/issues/comments/{c['id']}/reactions"))):
                 print(f"issue {n}: eyes on {c['user']['login']}'s report {c['html_url']}")
                 if not dry:
                     gh("-X", "POST", f"repos/{repo}/issues/comments/{c['id']}/reactions", data={"content": "eyes"})
