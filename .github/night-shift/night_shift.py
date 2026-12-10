@@ -176,13 +176,16 @@ def sort(f, cfg, now):
 
 
 def diff_hash(files):
-    """A fingerprint of what a pull request changes: each file's name and patch, without the @@ line numbers (main
-    moving underneath shifts those, not the change itself)."""
+    """A fingerprint of what a pull request changes: each file's name and its added and removed lines. Line numbers
+    and unchanged context lines are left out, because merging main can move or edit those without touching the change
+    itself. A file GitHub sends without a patch (a binary, or one too big) counts by its content's blob sha."""
     h = hashlib.sha256()
     for f in sorted(files, key=lambda f: f.get("filename") or ""):
         h.update((f.get("filename") or "").encode() + b"\0" + (f.get("status") or "").encode() + b"\0")
+        if f.get("patch") is None:
+            h.update(b"blob:" + (f.get("sha") or "").encode() + b"\n")
         for line in (f.get("patch") or "").splitlines():
-            if not line.startswith("@@"):
+            if line[:1] in "+-":
                 h.update(line.encode() + b"\n")
     return h.hexdigest()[:16]
 
