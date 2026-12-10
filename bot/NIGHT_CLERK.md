@@ -294,7 +294,8 @@ the commit it sorted, the fix, then the repo's full test command from `night_fix
 is committed (as the bot) and pushed as a plain fast-forward. A failing suite pushes nothing, and that commit isn't
 tried again. Then CI judges too: a pushed fix that turns CI red gets a revert commit. A test fix comes from the local
 model as small find-and-replace edits to the pull request's own non-test files (two tries); edits to tests, expected
-outputs or CH's files are refused. Behind main: GitHub's "update branch", pinned to the head. A repo with no test
+outputs or CH's files are refused. Model test fixes are off unless that repo's `night_fix` entry has
+`"model_fix": true`, because model-written code runs on the PC beside the app key before CI sees it. Behind main: GitHub's "update branch", pinned to the head. A repo with no test
 command in `night_fix` gets no sandbox fixes. The token reaches git only as a one-off header, never on disk.
 
 **Outside contributors**: never run, changed or pushed to. Green ones are held for a person to review (or merged

@@ -225,8 +225,9 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         gh = token_for(f["repo"])
         return night_fix.fix(f, verdict, gh, gh.token, cfg, ask or no_model, log, stopped, st)
 
-    def testable(repo):
-        return bool(((cfg.get("night_fix") or {}).get(repo) or {}).get("test"))
+    def testable(repo):  # a model test fix: needs the repo's test command AND model_fix on (off by default)
+        got = (cfg.get("night_fix") or {}).get(repo) or {}
+        return bool(got.get("test") and got.get("model_fix"))
 
     lines = []
     try:

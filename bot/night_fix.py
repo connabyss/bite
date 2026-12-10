@@ -33,7 +33,7 @@ import night_suggest
 NEVER_TOUCH = re.compile(r"(^|/)(\.github/|CLAUDE\.md$|\.coderabbit\.yaml$|releases/)|\.out$")
 TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[a-z]+$|[^/]*\.test\.[a-z]+$)")
 # files that steer the test run itself: a test fix may not touch them, or it could quietly weaken the judge
-TEST_SETUP = re.compile(r"(^|/)(conftest\.py|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|package\.json|"
+TEST_SETUP = re.compile(r"(^|/)(conftest\.py|\.?pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|package\.json|"
                         r"\.bite\.ini|Makefile|noxfile\.py)$")
 # keys that never reach the code under test
 SECRET_ENV = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)", re.I)
@@ -210,6 +210,8 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
     cfg_repo = (cfg.get("night_fix") or {}).get(repo) or {}
     if not cfg_repo.get("test"):
         return None  # no full test command on this PC: nothing may be pushed untested
+    if kind == "test" and not cfg_repo.get("model_fix"):
+        return None  # model-written code runs beside the app key: only where CH turned it on for that repo
     with Sandbox(repo, f["branch"], f["sha"], token, cfg.get("night_fix_dir"), runner) as box:
         why = ""
         if kind == "suggest":

@@ -359,7 +359,7 @@ def fix_facts(**over):
     return facts(files=[{"filename": "bite.py"}], **over)
 
 
-FIXCFG = {"night_fix": {REPO: {"test": "TESTS", "lint": ["ruff check --fix ."]}}}
+FIXCFG = {"night_fix": {REPO: {"test": "TESTS", "lint": ["ruff check --fix ."], "model_fix": True}}}
 SUG = [{"path": "bite.py", "start": 1, "end": 1, "text": "y = 2\n"}]
 
 
@@ -691,3 +691,13 @@ def test_no_new_fix_on_a_pull_request_whose_last_fix_is_still_watched():
     assert tries == [] and st["sorted"]["board"][0]["bucket"] == "wait"
     sort_pass(gh, fixer=fixer)  # control: no watch, the fix goes ahead
     assert tries == ["update"]
+
+
+def test_model_test_fixes_stay_off_unless_the_repo_turns_them_on(tmp_path):
+    r = Runner(suite=(1, 0), files={"bite.py": "y = 1\n"})
+    cfg = {"night_fix": {REPO: {"test": "TESTS"}}, "night_fix_dir": tmp_path}
+    asked = []
+    assert nf.fix(fix_facts(checks=("red", ["tests"])), {"fix": "test"}, GH({}), "tok", cfg,
+                  lambda *a: asked.append(a), print, lambda: False, {}, r) is None
+    assert r.cmds == [] and asked == []  # nothing cloned, nothing run, no model asked
+    assert nf.allowed([".pytest.ini"], "test", {".pytest.ini"})  # the hidden pytest config is the judge's too
