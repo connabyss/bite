@@ -123,6 +123,10 @@ DEFAULTS = {
     "auto_merge_outside": False,
     "outside_comments": True,
     "ping_hour": 22,
+    # bot-raised issues the night shift sorts (robot / claude / ch); any open over issue_alert_hours goes in the ping
+    "issue_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever", "connabyss/connabyss",
+                         "connabyss/connabyss.github.io"],
+    "issue_alert_hours": 6,
     "ping_issue": {},
     # night_fix.py: each repo's full test command (a fix is pushed only if it passes) and lint fixer, run in a fresh
     # clone. A repo with no test command gets no sandbox fixes.

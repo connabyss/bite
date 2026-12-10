@@ -306,6 +306,12 @@ saying what's wrong, edited in place, never twice for the same commit (`"outside
 phone: what needs them first, then merged, fixed, tried and turned down, waiting on contributors, held and in
 progress, every item linked. No news at all, no ping.
 
+**Bot-raised issues**: nobody is notified when a bot opens or reopens an issue (findability reports, watchdog, Docs
+Keeper, Siege, the README smoke robot). Each pass also sorts every open bot issue on `issue_sort_repos` (the five
+repos, site included) into robot (a contributor shelf or bot job has it), claude or ch (secrets, permissions, a
+deploy, a decision, the site). Ledgers, live logs and the handoff are skipped. Any open over `issue_alert_hours` (6)
+goes at the top of the ping with its link, and a repo the bot can't read is named there too.
+
 ```json
 "jobs": {"night_shift": true, "night_sort": true},
 "night_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever"],

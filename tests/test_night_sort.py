@@ -256,6 +256,68 @@ def test_no_ping_when_there_is_nothing_at_all_to_say():
     assert so.ping(cfg, {}, NOW, print, lambda r: gh, "connabyss", lambda: False) is None and gh.calls == []
 
 
+# ---------------------------------------------------------------- bot-raised issues
+
+def issue(n, title, login="github-actions[bot]", labels=(), created="2026-12-02T06:20:11Z", **over):
+    return {"number": n, "title": title, "user": {"login": login, "type": "Bot"}, "created_at": created,
+            "html_url": f"https://github.com/x/issues/{n}", "labels": [{"name": x} for x in labels], **over}
+
+
+class Issues:
+    def __init__(self, by_repo):
+        self.by_repo = by_repo
+
+    def pages(self, path, limit=10):
+        repo = "/".join(path.split("/")[2:4])
+        if repo not in self.by_repo:
+            raise OSError("404: not installed")
+        return self.by_repo[repo]
+
+
+def test_bot_issues_are_sorted_robot_claude_or_ch_and_people_and_standing_issues_are_skipped():
+    st, cfg = {}, {**CFG, "issue_sort_repos": ["connabyss/connabyss", REPO, "connabyss/connabyss.github.io"],
+                   "night_shift_issue": {"repo": REPO, "number": 380}}
+    gh = Issues({"connabyss/connabyss": [issue(36, "Findability report")],
+                 REPO: [issue(386, "Fix the README smoke robot", labels=["good first issue"]),
+                        issue(289, "The Night Ledger", login="night-clerk-bite[bot]"),
+                        issue(380, "Night shift", login="night-clerk-bite[bot]"),
+                        issue(5, "a person's bug", login="someone", user={"login": "someone", "type": "User"}),
+                        issue(6, "pr", pull_request={}),
+                        issue(7, "Watchdog: the app token expired")]})
+    so.issues(cfg, st, NOW, print, lambda r: gh)
+    got = {(b["repo"].split("/")[1], b["pr"]): b["bucket"] for b in st["issues"]["board"]}
+    assert got == {("connabyss", 36): "claude", ("bite", 386): "robot", ("bite", 7): "ch"}
+    assert st["issues"]["unread"] == ["connabyss/connabyss.github.io"]  # named, not skipped quietly
+    so.issues(cfg, st, NOW + 60, print, lambda r: Issues({}))  # waits sort_every_minutes: no re-read
+    assert st["issues"]["unread"] == ["connabyss/connabyss.github.io"]
+
+
+def test_a_site_issue_always_needs_ch():
+    assert so.sort_issue("connabyss/connabyss.github.io", issue(1, "broken link"), {})[0] == "ch"
+
+
+def test_the_ping_lists_bot_issues_open_over_6_hours_first_with_links_and_names_unreadable_repos():
+    board = [{"repo": "connabyss/connabyss", "pr": 36, "title": "Findability report", "bucket": "claude",
+              "why": "needs a Claude session", "url": "https://github.com/connabyss/connabyss/issues/36",
+              "opened": NOW - 18 * 3600},
+             {"repo": REPO, "pr": 386, "title": "fresh", "bucket": "robot", "why": "x", "url": "u",
+              "opened": NOW - 3600}]
+    body = so.ping_body("connabyss", "Wed Dec 9, 10 PM", BOARD, EVENTS, board, ["connabyss/connabyss.github.io"], NOW)
+    assert "Bot issues open over 6 h (1)" in body and "open 18 h" in body
+    assert "[connabyss #36](https://github.com/connabyss/connabyss/issues/36)" in body and "fresh" not in body
+    assert "couldn't read connabyss/connabyss.github.io" in body
+    assert body.index("Bot issues open") < body.index("Merged since last ping")
+
+
+def test_an_old_bot_issue_alone_is_enough_to_send_the_ping():
+    gh = GH({})
+    cfg = {**CFG, "utc_offset_hours": -5, "ping_issue": {"repo": REPO, "number": 380}}
+    old = {"repo": REPO, "pr": 9, "title": "t", "bucket": "claude", "why": "w", "url": "u", "opened": NOW - 86400}
+    assert so.ping(cfg, {"issues": {"board": [old], "unread": []}}, NOW, print, lambda r: gh, "connabyss",
+                   lambda: False)
+    assert len(gh.calls) == 1
+
+
 # ---------------------------------------------------------------- the sandbox
 
 def test_a_fix_may_never_touch_tests_expected_outputs_or_ch_files():

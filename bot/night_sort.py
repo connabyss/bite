@@ -22,6 +22,13 @@ owner so it reaches their phone: what needs them first, then what merged, what g
 every item linked. Labels alone don't reach CH (he lives in the notifications inbox), and a post made as connabyss
 doesn't notify connabyss, so the ping comes from the bot.
 
+Bot-raised issues too (findability reports, watchdog, Docs Keeper, Siege, the README smoke robot...): nobody gets
+a notification when a bot opens or reopens an issue, so one sat 18 h unseen. Every pass also sorts each open
+issue a bot opened on issue_sort_repos into robot (a contributor shelf or a bot job has it), claude (needs a
+Claude session) or ch (only CH can: secrets, permissions, a deploy, a decision). Standing issues (ledgers, live
+logs, the handoff) are skipped. Any that has been open over issue_alert_hours (6) goes at the top of the ping,
+linked. A repo it can't read is named in the ping, never skipped quietly.
+
 No model in this file: plain code decides every bucket. Off: jobs.night_sort false, or the night shift's off switch.
 """
 import re
@@ -46,10 +53,20 @@ THREADS = """query($owner: String!, $name: String!, $pr: Int!) {
     reviewThreads(first: 100) { nodes { isResolved isOutdated
       comments(first: 50) { nodes { databaseId author { login } } } } } } } }"""
 KEEP_DAYS = 3  # events kept for the ping
+ROBOT_LABELS = {"good first issue", "help wanted", "bot-autofix", "pf-bot", "trawl-bot"}
+CH_LABELS = {"needs ch", "waiting on ch", "decision", "hold"}
+CH_WORDS = re.compile(r"\b(secrets?|tokens?|permissions?|billing|deploy|release|password|sudo|sign[- ]in|approve)\b", re.I)
+STANDING = re.compile(r"\b(ledger|live log|handoff|night shift log)\b", re.I)
+SITE_REPOS = ("connabyss/connabyss.github.io",)
 
 
 def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stamp(text):
+    """GitHub's "2026-12-02T06:20:11Z" as seconds; 0 when missing."""
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() if text else 0.0
 
 
 def ours(p, repo, owner):
@@ -296,6 +313,57 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
     return lines
 
 
+# ---------------------------------------------------------------- bot-raised issues
+
+def bot_issue(i):
+    u = i.get("user") or {}
+    return "pull_request" not in i and (u.get("type") == "Bot" or str(u.get("login", "")).endswith("[bot]"))
+
+
+def sort_issue(repo, i, cfg):
+    """robot / claude / ch for one bot-raised issue, with the reason. Pure."""
+    labels = {str(x.get("name", "")).lower() for x in i.get("labels") or []}
+    if repo in SITE_REPOS or labels & CH_LABELS:
+        return "ch", "site repo (a fix there deploys)" if repo in SITE_REPOS else "labeled for you"
+    if CH_WORDS.search(i.get("title") or ""):
+        return "ch", "touches " + CH_WORDS.search(i["title"]).group(0).lower()
+    if labels & ROBOT_LABELS:
+        return "robot", "on the contributor shelf" if labels & {"good first issue", "help wanted"} else "a bot job has it"
+    return "claude", "needs a Claude session"
+
+
+def issues(cfg, st, now, log, gh_for, stopped=lambda: False):
+    """Sort every open bot-raised issue. Saves st["issues"] = {"t", "board", "unread"} for the ping."""
+    if now < float(st.get("next_issue_sort") or 0):
+        return
+    st["next_issue_sort"] = now + float(cfg.get("sort_every_minutes") or 30) * 60
+    skip = {(str(x.get("repo", "")).lower(), int(x.get("number") or 0))
+            for x in (cfg.get("ping_issue") or {}, cfg.get("night_shift_issue") or {})}
+    board, unread = [], []
+    for repo in cfg.get("issue_sort_repos") or []:
+        repo = repo.lower()
+        if stopped():
+            return
+        try:
+            found = gh_for(repo).pages(f"/repos/{repo}/issues?state=open&sort=created&direction=asc", 3)
+        except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
+            log(f"~ night shift: couldn't read {repo}'s issues this pass: {e}")
+            unread.append(repo)
+            continue
+        for i in found:
+            if not bot_issue(i) or STANDING.search(i.get("title") or "") or (repo, i.get("number")) in skip:
+                continue
+            bucket, why = sort_issue(repo, i, cfg)
+            board.append({"repo": repo, "pr": i["number"], "title": i.get("title", ""), "url": i.get("html_url", ""),
+                          "bucket": bucket, "why": why, "opened": stamp(i.get("created_at"))})
+    st["issues"] = {"t": now, "board": board, "unread": unread}
+
+
+def age(seconds):
+    h = int(seconds // 3600)
+    return f"{h // 24} days" if h >= 48 else f"{h} h"
+
+
 # ---------------------------------------------------------------- the 10 PM ping
 
 def local(now, cfg):
@@ -310,8 +378,11 @@ def link(x):
     return f"[{short} #{x['pr']}]({x['url']})" if x.get("url") else f"{short} #{x['pr']}"
 
 
-def ping_body(owner, when, board, events):
+def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, alert_hours=6):
     """The daily "where you're needed" comment. Pure, for the tests and the sample."""
+    who = {"ch": "needs you", "claude": "needs Claude", "robot": "robots on it"}
+    old = sorted((b for b in issue_board if now - b["opened"] > alert_hours * 3600),
+                 key=lambda b: ("ch", "claude", "robot").index(b["bucket"]))
     needs = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "ch"]
     author = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "author"]
     held = [b for b in board if b["bucket"] == "hold" and not b.get("needs")]
@@ -324,6 +395,11 @@ def ping_body(owner, when, board, events):
         out += [f"**Needs you ({len(needs)})**", ""] + [f"- {link(b)} {b['title']}: {b['why']}" for b in needs] + [""]
     else:
         out += ["**Nothing needs you tonight.**", ""]
+    if old or unread:
+        out += [f"**Bot issues open over {alert_hours} h ({len(old)})**", ""]
+        out += [f"- {link(b)} {b['title']}: {who[b['bucket']]} ({b['why']}), open {age(now - b['opened'])}"
+                for b in old]
+        out += [f"- couldn't read {r}'s issues (is the app installed there?)" for r in unread] + [""]
     tally = f"Merged {len(merged)} · fixed {len(fixed)} · holding {len(needs) + len(author) + len(held)}"
     out += [tally, ""]
     sections = (("Merged since last ping", merged, lambda e: f"- {link(e)} {e['title']}"),
@@ -352,11 +428,13 @@ def ping(cfg, st, now, log, gh_for, owner, stopped):
     since = float(st.get("last_ping") or now - 86400)
     events = [e for e in st.get("events") or [] if e["t"] > since]
     board = (st.get("sorted") or {}).get("board") or []
-    if not events and not board:
+    got = st.get("issues") or {}
+    if not events and not board and not got.get("board") and not got.get("unread"):
         st["last_ping_day"], st["last_ping"] = day, now
         return None
     when = t.strftime("%a %b %d, %I %p").replace(" 0", " ")
-    body = ping_body(owner, when, board, events)
+    body = ping_body(owner, when, board, events, got.get("board") or [], got.get("unread") or [], now,
+                     float(cfg.get("issue_alert_hours", 6)))
     if cfg.get("dry_run", True):
         log(f"night shift (dry run): would post tonight's ping on {repo}#{number}:\n{body}")
         st["last_ping_day"], st["last_ping"] = day, now
