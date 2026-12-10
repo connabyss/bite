@@ -902,3 +902,44 @@ def test_staging_is_literal_and_a_failed_stage_stops_before_commit_and_push(tmp_
                  lambda: False, {}, r)
     assert got["kind"] == "fix_failed" and "MARKER" not in got["line"]
     assert pushes(r) == [] and not any("commit" in c for c in r.cmds if isinstance(c, list))
+
+
+def test_the_fast_lane_fallback_respects_the_off_switch_and_records_last_beyond_500():
+    switch = {"off": False}
+
+    def gh_for(repo):
+        class Fails(GH):
+            def call(self, method, path, data=None):
+                switch["off"] = True
+                raise OSError("404")
+        return Fails({})
+    held = {"repo": REPO, "pr": 1, "title": "t", "url": "u", "bucket": "hold", "needs": "ch", "why": "w",
+            "opened": NOW - 7200}
+    cfg = {**CFG, "ping_issue": {"repo": REPO, "number": 380}}
+    assert so.nudge(cfg, {"sorted": {"board": [held]}}, NOW, print, gh_for, "connabyss",
+                    lambda: switch["off"]) == []
+    many = [{**held, "pr": n} for n in range(600)]
+    st = {"sorted": {"board": many}}
+    gh = GH({})
+    assert len(so.nudge(cfg, st, NOW, print, lambda r: gh, "connabyss", lambda: False)) == 600
+    assert so.nudge(cfg, st, NOW + 3600, print, lambda r: gh, "connabyss", lambda: False) == []  # none repeated
+    assert len(gh.calls) == 600
+
+
+def test_the_sort_and_the_handoff_suggestions_never_write_over_each_others_watch():
+    gh = GH({1: pr(1)})
+    gh.get = lambda path, old=gh.get: {"behind_by": 2} if "/compare/" in path else old(path)
+    tries = []
+    st, _, _ = sort_pass(gh, {"suggest_watch": [{"repo": REPO, "pr": 1}]},
+                         fixer=lambda f, v: tries.append(v) or {"kind": "pushed", "line": "x"})
+    assert tries == [] and st["sorted"]["board"][0]["bucket"] == "wait"
+    import night_suggest
+    started = []
+    orig = night_suggest.start
+    night_suggest.start = lambda *a: started.append(a)
+    try:
+        night_suggest.run(lambda r: gh, [{"repo": REPO, "pr": 1, "sha": SHA}], {"fix_watch": [{"repo": REPO, "pr": 1}]},
+                          "connabyss", set(), False, print, lambda: False)
+    finally:
+        night_suggest.start = orig
+    assert started == []

@@ -262,6 +262,13 @@ def merge(gh, f, dry_run, log, stopped):
     return True
 
 
+def busy(st, repo, pr):
+    """A write on this PR is still being watched: night_fix's fix_watch or night_suggest's suggest_watch. Both jobs
+    check this before writing, so neither moves a branch the other may still have to put back."""
+    return any(r.get("repo") == repo and r.get("pr") == pr
+               for r in (st.get("fix_watch") or []) + (st.get("suggest_watch") or []))
+
+
 def event(st, now, kind, f, note=""):
     st.setdefault("events", []).append({"t": now, "kind": kind, "repo": f["repo"], "pr": f["pr"],
                                         "title": f.get("title", ""), "url": f.get("url", ""), "note": note})
@@ -301,9 +308,9 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                         event(st, now, "merged", f)
                         lines.append(f"merged {repo}#{f['pr']} at `{f['sha'][:7]}` (sorted it itself)")
                         board[-1]["bucket"] = "merged"
-                elif v["bucket"] == "fix" and any(r["repo"] == repo and r["pr"] == f["pr"]
-                                                  for r in st.get("fix_watch") or []):
-                    # our last fix there is still being watched (maybe owed an undo): no new fix on top of it
+                elif v["bucket"] == "fix" and busy(st, repo, f["pr"]):
+                    # our last fix there is still being watched (maybe owed an undo), by this sort or by the
+                    # handoff's suggestion job: no new fix on top of it
                     board[-1].update(bucket="wait", why="waiting on CI for the night shift's last fix")
                 elif v["bucket"] == "fix" and f"{repo}#{f['pr']}@{f['sha']}:{v['fix']}" in st.get("fix_tried", []):
                     # tried at this exact commit and the tests said no: a person looks, no retry every pass
@@ -433,11 +440,16 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False):
     held = [b for b in (st.get("sorted") or {}).get("board") or [] if b.get("bucket") == "hold"
             and b.get("needs") == "ch"]
     watched = (st.get("issues") or {}).get("prs") or []
-    done, out = st.setdefault("nudged", []), []
+    done, out = st.get("nudged"), []
+    if not isinstance(done, dict):  # {"repo#pr": last time it was a candidate}; an old list carries over
+        done = st["nudged"] = {k: now for k in done or []}
     where = cfg.get("ping_issue") or cfg.get("night_shift_issue") or {}
     for b in held + watched:
         key = f"{b['repo']}#{b['pr']}"
-        if key in done or b.get("draft") or not b.get("opened") or now - b["opened"] < after:
+        if key in done:
+            done[key] = now  # still waiting: keep the record as long as the PR keeps showing up
+            continue
+        if b.get("draft") or not b.get("opened") or now - b["opened"] < after:
             continue
         why = b.get("why") or "opened as you, so GitHub never told you"
         body = f"@{owner} this one needs you: {why}. {NUDGE_MARK}"
@@ -449,6 +461,8 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False):
             try:
                 gh_for(b["repo"]).call("POST", f"/repos/{b['repo']}/issues/{b['pr']}/comments", {"body": body})
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
+                if stopped():  # the switch may have gone on while that first try failed
+                    return out
                 if not where.get("repo"):
                     log(f"~ night shift: couldn't nudge on {key} and there's no ping issue: {e}")
                     continue
@@ -456,9 +470,10 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False):
                     "POST", f"/repos/{str(where['repo']).lower()}/issues/{int(where['number'])}/comments",
                     {"body": f"@{owner} {link(b)} {b.get('title', '')} needs you: {why}. {NUDGE_MARK}"})
             log(f"night shift: nudged {owner} on {key}")
-        done.append(key)
-        del done[:-500]
+        done[key] = now
         out.append(key)
+    for key in [k for k, t in done.items() if t < now - 30 * 86400]:
+        del done[key]  # gone from every list for a month: merged or closed long ago
     return out
 
 
