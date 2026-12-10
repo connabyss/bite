@@ -311,7 +311,15 @@ progress, every item linked. No news at all, no ping.
 Keeper, Siege, the README smoke robot). Each pass also sorts every open bot issue on `issue_sort_repos` (the five
 repos, site included) into robot (a contributor shelf or bot job has it), claude or ch (secrets, permissions, a
 deploy, a decision, the site). Ledgers, live logs and the handoff are skipped. Any open over `issue_alert_hours` (6)
-goes at the top of the ping with its link, and a repo the bot can't read is named there too.
+goes at the top of the ping with its link. A repo the app isn't installed on is read through GitHub's public
+API (the ping says which), and one it can't read at all is named.
+
+**Profile and site PRs**: our tools open PRs on `pr_watch_repos` (connabyss/connabyss and the site) as CH, so
+GitHub never notifies him about them. Every ping lists the ones still open, with links.
+
+**The fast lane**: a PR only CH can move (held for his OK, or open on `pr_watch_repos`) doesn't wait for 10 PM.
+Once it has waited `nudge_after_hours` (1), the bot @mentions him on it, once per PR, never again. Where the app
+can't comment (the site), the mention goes on the ping issue with the link.
 
 ```json
 "jobs": {"night_shift": true, "night_sort": true},

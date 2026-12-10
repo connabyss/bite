@@ -127,6 +127,10 @@ DEFAULTS = {
     "issue_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever", "connabyss/connabyss",
                          "connabyss/connabyss.github.io"],
     "issue_alert_hours": 6,
+    # open PRs listed in every ping: our tools open these as CH, so GitHub never notifies him about them
+    "pr_watch_repos": ["connabyss/connabyss", "connabyss/connabyss.github.io"],
+    # the fast lane: a PR only CH can move (held for him, or on pr_watch_repos) gets one @mention after this long
+    "nudge_after_hours": 1,
     "ping_issue": {},
     # night_fix.py: each repo's full test command (a fix is pushed only if it passes) and lint fixer, run in a fresh
     # clone. A repo with no test command gets no sandbox fixes.

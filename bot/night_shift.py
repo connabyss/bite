@@ -237,6 +237,10 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         log(f"~ night shift: fix watch skipped this pass: {e}")
     lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable)
     night_sort.issues(cfg, st, now, log, issues, stopped)  # bot-raised issues, for the ping
+    try:  # the fast lane: a PR only CH can move, waiting over an hour, gets one @mention now
+        night_sort.nudge(cfg, st, now, log, issues, owner, stopped)
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        log(f"~ night shift: the fast-lane nudge skipped this pass: {e}")
     try:
         night_sort.ping(cfg, st, max(now, clock()), log, issues, owner, stopped)
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:

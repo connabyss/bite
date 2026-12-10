@@ -31,8 +31,10 @@ linked. A repo it can't read is named in the ping, never skipped quietly.
 
 No model in this file: plain code decides every bucket. Off: jobs.night_sort false, or the night shift's off switch.
 """
+import json
 import re
 import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import night_suggest
@@ -195,6 +197,7 @@ def facts(gh, repo, p, owner, never, testable):
     base = (full.get("base") or {}).get("ref", "main")
     behind = int((gh.get(f"/repos/{repo}/compare/{base}...{sha}") or {}).get("behind_by") or 0)
     return {"repo": repo, "pr": pr, "sha": sha, "title": full.get("title", ""), "url": full.get("html_url", ""),
+            "opened": stamp(full.get("created_at") or p.get("created_at")),
             "author": (full.get("user") or {}).get("login", ""), "never": repo.lower() in never,
             "draft": bool(full.get("draft")), "labels": [x.get("name", "") for x in full.get("labels") or []],
             "files": gh.pages(f"/repos/{repo}/pulls/{pr}/files", 30), "mergeable_state": full.get("mergeable_state"),
@@ -290,7 +293,8 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
             try:
                 f = facts(gh, repo, p, owner, never, testable(repo))
                 v = sort(f, cfg)
-                board.append({**{k: f[k] for k in ("repo", "pr", "title", "url", "author", "sha")}, **v})
+                board.append({**{k: f.get(k) for k in ("repo", "pr", "title", "url", "author", "sha", "opened", "draft")},
+                              **v})
                 if v["bucket"] == "merge" and not merged:
                     if merge(gh, {**f, "bucket": v["bucket"]}, dry_run, log, stopped):
                         merged = True
@@ -348,39 +352,114 @@ def sort_issue(repo, i, cfg):
     return "claude", "needs a Claude session"
 
 
-def issues(cfg, st, now, log, gh_for, stopped=lambda: False):
-    """Sort every open bot-raised issue. Saves st["issues"] = {"t", "board", "unread"} for the ping."""
+class Public:
+    """Read-only, no token: GitHub's public API, for a public repo the app isn't installed on (60 reads an hour)."""
+
+    def pages(self, path, limit=10):
+        out = []
+        for page in range(1, limit + 1):
+            req = urllib.request.Request(f"https://api.github.com{path}&per_page=100&page={page}",
+                                         headers={"Accept": "application/vnd.github+json",
+                                                  "User-Agent": "night-clerk"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                got = json.loads(r.read().decode("utf-8"))
+            out += got
+            if len(got) < 100:
+                return out
+        return out
+
+
+def issues(cfg, st, now, log, gh_for, stopped=lambda: False, public=None):
+    """Sort every open bot-raised issue, and list open PRs on pr_watch_repos (the profile and the site: our tools
+    open those as CH, so nothing there ever notifies him). A repo the app can't read is read through the public
+    API instead, and the ping says so. Saves st["issues"] = {"t", "board", "prs", "unread", "public"}."""
     if now < float(st.get("next_issue_sort") or 0):
         return
     st["next_issue_sort"] = now + float(cfg.get("sort_every_minutes") or 30) * 60
     skip = {(str(x.get("repo", "")).lower(), int(x.get("number") or 0))
             for x in (cfg.get("ping_issue") or {}, cfg.get("night_shift_issue") or {})}
-    board, unread = [], []
-    for repo in cfg.get("issue_sort_repos") or []:
-        repo = repo.lower()
+    sort_repos = [r.lower() for r in cfg.get("issue_sort_repos") or []]
+    pr_repos = [r.lower() for r in cfg.get("pr_watch_repos") or []]
+    board, prs, unread, via_public = [], [], [], []
+    for repo in dict.fromkeys(sort_repos + pr_repos):
         if stopped():
             return
+        path = f"/repos/{repo}/issues?state=open&sort=created&direction=asc"
         try:
-            found = gh_for(repo).pages(f"/repos/{repo}/issues?state=open&sort=created&direction=asc", ISSUE_PAGES)
+            found = gh_for(repo).pages(path, ISSUE_PAGES)
         except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
-            log(f"~ night shift: couldn't read {repo}'s issues this pass: {e}")
-            unread.append(repo)
-            continue
+            try:
+                found = (public or Public()).pages(path, ISSUE_PAGES)
+                via_public.append(repo)
+            except (urllib.error.URLError, OSError, ValueError, KeyError) as e2:
+                log(f"~ night shift: couldn't read {repo}'s issues this pass: {e}; public read: {e2}")
+                unread.append(repo)
+                continue
         if len(found) >= ISSUE_PAGES * 100:  # the issues list holds PRs too: say it was cut short, never hide it
             log(f"~ night shift: {repo} has over {ISSUE_PAGES * 100} open issues and PRs; read only those")
             unread.append(f"{repo} (past the first {ISSUE_PAGES * 100})")
         for i in found:
-            if not bot_issue(i) or STANDING.search(i.get("title") or "") or (repo, i.get("number")) in skip:
+            if "pull_request" in i:
+                if repo in pr_repos:
+                    prs.append({"repo": repo, "pr": i["number"], "title": i.get("title", ""),
+                                "url": i.get("html_url", ""), "opened": stamp(i.get("created_at")),
+                                "draft": bool(i.get("draft"))})
+                continue
+            if repo not in sort_repos or not bot_issue(i) or STANDING.search(i.get("title") or "") \
+                    or (repo, i.get("number")) in skip:
                 continue
             bucket, why = sort_issue(repo, i, cfg)
             board.append({"repo": repo, "pr": i["number"], "title": i.get("title", ""), "url": i.get("html_url", ""),
                           "bucket": bucket, "why": why, "opened": stamp(i.get("created_at"))})
-    st["issues"] = {"t": now, "board": board, "unread": unread}
+    st["issues"] = {"t": now, "board": board, "prs": prs, "unread": unread, "public": via_public}
 
 
 def age(seconds):
     h = int(seconds // 3600)
     return f"{h // 24} days" if h >= 48 else f"{h} h"
+
+
+# ---------------------------------------------------------------- the fast lane
+
+NUDGE_MARK = "<!-- night-shift:nudge -->"
+
+
+def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False):
+    """Don't make CH wait for 10 PM when only he can move a PR: one @mention per PR, right away, once it has
+    waited nudge_after_hours (1). Covers PRs held for his OK and every open PR on pr_watch_repos (the profile and
+    the site, which nothing else ever notifies him about). On a repo the app can't comment on, the mention goes on
+    the ping issue instead, with the link. Never repeated for the same PR. Returns the PRs it nudged."""
+    after = float(cfg.get("nudge_after_hours", 1)) * 3600
+    held = [b for b in (st.get("sorted") or {}).get("board") or [] if b.get("bucket") == "hold"
+            and b.get("needs") == "ch"]
+    watched = (st.get("issues") or {}).get("prs") or []
+    done, out = st.setdefault("nudged", []), []
+    where = cfg.get("ping_issue") or cfg.get("night_shift_issue") or {}
+    for b in held + watched:
+        key = f"{b['repo']}#{b['pr']}"
+        if key in done or b.get("draft") or not b.get("opened") or now - b["opened"] < after:
+            continue
+        why = b.get("why") or "opened as you, so GitHub never told you"
+        body = f"@{owner} this one needs you: {why}. {NUDGE_MARK}"
+        if cfg.get("dry_run", True):
+            log(f"night shift (dry run): would nudge {owner} on {key}")
+        else:
+            if stopped():
+                return out
+            try:
+                gh_for(b["repo"]).call("POST", f"/repos/{b['repo']}/issues/{b['pr']}/comments", {"body": body})
+            except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
+                if not where.get("repo"):
+                    log(f"~ night shift: couldn't nudge on {key} and there's no ping issue: {e}")
+                    continue
+                gh_for(str(where["repo"]).lower()).call(
+                    "POST", f"/repos/{str(where['repo']).lower()}/issues/{int(where['number'])}/comments",
+                    {"body": f"@{owner} {link(b)} {b.get('title', '')} needs you: {why}. {NUDGE_MARK}"})
+            log(f"night shift: nudged {owner} on {key}")
+        done.append(key)
+        del done[:-500]
+        out.append(key)
+    return out
 
 
 # ---------------------------------------------------------------- the 10 PM ping
@@ -397,7 +476,8 @@ def link(x):
     return f"[{short} #{x['pr']}]({x['url']})" if x.get("url") else f"{short} #{x['pr']}"
 
 
-def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, alert_hours=6):
+def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, alert_hours=6, watch_prs=(),
+              via_public=()):
     """The daily "where you're needed" comment. Pure, for the tests and the sample."""
     who = {"ch": "needs you", "claude": "needs Claude", "robot": "robots on it"}
     old = sorted((b for b in issue_board if now - b["opened"] > alert_hours * 3600),
@@ -419,6 +499,13 @@ def ping_body(owner, when, board, events, issue_board=(), unread=(), now=0, aler
         out += [f"- {link(b)} {b['title']}: {who[b['bucket']]} ({b['why']}), open {age(now - b['opened'])}"
                 for b in old]
         out += [f"- couldn't read {r}'s issues (is the app installed there?)" for r in unread] + [""]
+    if watch_prs:  # profile and site PRs: opened as CH, so GitHub never notifies him about them
+        out += [f"**Open on profile and site ({len(watch_prs)})**", ""]
+        out += [f"- {link(b)} {b['title']}{' (draft)' if b.get('draft') else ''}, open {age(now - b['opened'])}"
+                for b in watch_prs] + [""]
+    if via_public:
+        out += ["<sub>Read through GitHub's public API (the Night Clerk app isn't installed there): "
+                + ", ".join(via_public) + "</sub>", ""]
     tally = f"Merged {len(merged)} · fixed {len(fixed)} · holding {len(needs) + len(author) + len(held)}"
     out += [tally, ""]
     sections = (("Merged since last ping", merged, lambda e: f"- {link(e)} {e['title']}"),
@@ -450,12 +537,12 @@ def ping(cfg, st, now, log, gh_for, owner, stopped):
     got = st.get("issues") or {}
     alert = float(cfg.get("issue_alert_hours", 6)) * 3600
     old = [b for b in got.get("board") or [] if now - b["opened"] > alert]  # a fresh bot issue alone is no news
-    if not events and not board and not old and not got.get("unread"):
+    if not events and not board and not old and not got.get("unread") and not got.get("prs"):
         st["last_ping_day"], st["last_ping"] = day, now
         return None
     when = t.strftime("%a %b %d, %I %p").replace(" 0", " ")
     body = ping_body(owner, when, board, events, got.get("board") or [], got.get("unread") or [], now,
-                     float(cfg.get("issue_alert_hours", 6)))
+                     float(cfg.get("issue_alert_hours", 6)), got.get("prs") or [], got.get("public") or [])
     if cfg.get("dry_run", True):
         log(f"night shift (dry run): would post tonight's ping on {repo}#{number}:\n{body}")
         st["last_ping_day"], st["last_ping"] = day, now

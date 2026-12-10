@@ -284,7 +284,7 @@ def test_bot_issues_are_sorted_robot_claude_or_ch_and_people_and_standing_issues
                         issue(5, "a person's bug", login="someone", user={"login": "someone", "type": "User"}),
                         issue(6, "pr", pull_request={}),
                         issue(7, "Watchdog: the app token expired")]})
-    so.issues(cfg, st, NOW, print, lambda r: gh)
+    so.issues(cfg, st, NOW, print, lambda r: gh, public=Issues({}))  # no app, no public read either
     got = {(b["repo"].split("/")[1], b["pr"]): b["bucket"] for b in st["issues"]["board"]}
     assert got == {("connabyss", 36): "claude", ("bite", 386): "robot", ("bite", 7): "ch"}
     assert st["issues"]["unread"] == ["connabyss/connabyss.github.io"]  # named, not skipped quietly
@@ -819,3 +819,61 @@ def test_the_watch_reads_every_page_of_check_runs(tmp_path):
     r = Runner(sha=after)
     lines = nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
     assert len(pushes(r)) == 1 and "undone" in lines[0]  # the red run on page 2 counts
+
+
+def test_profile_and_site_prs_are_listed_in_the_ping_read_publicly_when_the_app_is_missing():
+    st = {}
+    site = "connabyss/connabyss.github.io"
+    cfg = {**CFG, "issue_sort_repos": [REPO], "pr_watch_repos": ["connabyss/connabyss", site]}
+    app = Issues({REPO: [issue(5, "a bite pr", pull_request={})],
+                  "connabyss/connabyss": [issue(80, "sun v4", login="connabyss", pull_request={},
+                                                user={"login": "connabyss", "type": "User"})]})
+    public = Issues({site: [issue(31, "seat links", pull_request={}, created="2026-12-09T03:00:00Z", draft=True)]})
+    so.issues(cfg, st, NOW, print, lambda r: app, public=public)
+    got = st["issues"]
+    assert [(p["repo"], p["pr"]) for p in got["prs"]] == [("connabyss/connabyss", 80), (site, 31)]  # not bite's PR
+    assert got["public"] == [site] and got["unread"] == [] and got["board"] == []
+    body = so.ping_body("connabyss", "Wed Dec 9, 10 PM", [], [], [], [], NOW, 6, got["prs"], got["public"])
+    assert "Open on profile and site (2)" in body and "[connabyss.github.io #31]" in body and "(draft)" in body
+    assert "public API" in body and site in body
+
+
+def test_open_profile_prs_alone_are_enough_to_send_the_ping():
+    gh = GH({})
+    cfg = {**CFG, "utc_offset_hours": -5, "ping_issue": {"repo": REPO, "number": 380}}
+    p = {"repo": "connabyss/connabyss", "pr": 80, "title": "t", "url": "u", "opened": NOW - 60, "draft": False}
+    assert so.ping(cfg, {"issues": {"board": [], "prs": [p], "unread": [], "public": []}}, NOW, print,
+                   lambda r: gh, "connabyss", lambda: False)
+
+
+def test_the_fast_lane_nudges_once_on_a_pr_only_ch_can_move_after_an_hour():
+    gh = GH({})
+    held = {"repo": REPO, "pr": 382, "title": "ci", "url": "u", "bucket": "hold", "needs": "ch",
+            "why": "touches .github/", "opened": NOW - 2 * 3600}
+    fresh = {**held, "pr": 383, "opened": NOW - 600}
+    wait = {**held, "pr": 384, "bucket": "wait", "needs": None}
+    site = {"repo": "connabyss/connabyss.github.io", "pr": 31, "title": "seat links", "url": "s",
+            "opened": NOW - 3 * 3600, "draft": False}
+    st = {"sorted": {"board": [held, fresh, wait]}, "issues": {"prs": [site]}}
+    cfg = {**CFG, "ping_issue": {"repo": REPO, "number": 380}}
+
+    def gh_for(repo):
+        if repo == "connabyss/connabyss.github.io":
+            raise OSError("404: app not installed")
+        return gh
+    assert so.nudge(cfg, st, NOW, print, gh_for, "connabyss", lambda: False) == [
+        f"{REPO}#382", "connabyss/connabyss.github.io#31"]
+    paths = [c[1] for c in gh.calls]
+    assert paths == [f"/repos/{REPO}/issues/382/comments", f"/repos/{REPO}/issues/380/comments"]  # site -> ping issue
+    assert all(c[2]["body"].startswith("@connabyss") for c in gh.calls) and "[connabyss.github.io #31](s)" in gh.calls[1][2]["body"]
+    assert so.nudge(cfg, st, NOW + 7200, print, gh_for, "connabyss", lambda: False) == [f"{REPO}#383"]  # never again
+
+
+def test_the_fast_lane_respects_the_off_switch_and_dry_run():
+    held = {"repo": REPO, "pr": 1, "title": "t", "url": "u", "bucket": "hold", "needs": "ch", "why": "w",
+            "opened": NOW - 7200}
+    gh = GH({})
+    st = {"sorted": {"board": [held]}}
+    assert so.nudge(CFG, st, NOW, print, lambda r: gh, "connabyss", lambda: True) == [] and gh.calls == []
+    assert so.nudge({**CFG, "dry_run": True}, st, NOW, print, lambda r: gh, "connabyss") == [f"{REPO}#1"]
+    assert gh.calls == []
