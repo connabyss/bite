@@ -28,3 +28,16 @@ def test_the_paid_helper_bots_moved_to_night_clerk():
         assert not (scripts / gone).exists(), gone
     clerk = (FLOWS.parent.parent / "bot" / "night_clerk.py").read_text(encoding="utf-8")
     assert "def referee(" in clerk and "def idea_all(" in clerk
+
+
+def test_a_crash_find_opens_an_issue_but_a_security_find_stays_private():
+    # 12-09: the crash hunt found a real crash (fixed in #383), but the run only emailed the maintainer and the next
+    # random run passed, so the find nearly vanished. A crash is a plain bug: it opens one public issue outside pull
+    # requests. The security hunt (job "hunt") must never write its find anywhere public (SECURITY.md).
+    text = (FLOWS / "fuzz.yml").read_text(encoding="utf-8")
+    hunt, crashes = text.split("\n  crashes:\n", 1)
+    assert "gh issue create" not in hunt and "issues: write" not in hunt
+    assert "issues: write" in crashes and "gh issue create" in crashes
+    step = crashes[crashes.index("open one issue for the crash"):]
+    assert "github.event_name != 'pull_request'" in step.splitlines()[1]
+    assert "--label fuzz --state open" in step  # one open issue at a time, not one per run

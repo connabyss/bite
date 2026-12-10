@@ -10,6 +10,8 @@ name: fuzz
 # A second job runs tests/fuzz_parsers.py, which hunts plain crashes in everything that reads text Bite didn't
 # write (MCP messages, the live hook's transcript, test output, commit titles, source files, diffs, .bite.ini).
 # A crash there is a bug, not a way past a security line, so its traceback is printed to help fix it.
+# Outside pull requests, a crash also opens one public "fuzz" issue (or waits if one is open): the next weekly run is
+# random and may pass, so a find that only failed one run used to vanish without anyone acting on it (12-09).
 on:
   schedule:
     - cron: "29 6 * * 3"   # Wednesdays 06:29 UTC
@@ -57,6 +59,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      issues: write  # one issue for a crash find; this job's input is Bite's own parsers, never a security line
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -65,6 +68,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: coverage-guided crash hunt (Atheris)
+        id: crash
         shell: bash
         run: |
           python -m pip install --require-hashes --no-deps -r .github/requirements/atheris.txt
@@ -77,5 +81,20 @@ jobs:
             # Not a security line: show the crash so it can be fixed (add the input to tests/test_fuzz_finds.py).
             grep -v -E '^(#[0-9]+|INFO:|WARNING:)' parsers.log | tail -n 60
             echo "::error::The crash hunt found an input that makes Bite raise. The traceback is above."
+            grep -v -E '^(#[0-9]+|INFO:|WARNING:)' parsers.log | tail -n 60 > crash.txt
           fi
           exit "$status"
+      - name: open one issue for the crash
+        if: failure() && github.event_name != 'pull_request' && hashFiles('crash.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create fuzz --repo "$REPO" --color d93f0b --description "Found by the weekly fuzz run" 2>/dev/null || true
+          if [ "$(gh issue list --repo "$REPO" --label fuzz --state open --json number --jq length)" != "0" ]; then
+            echo "a fuzz issue is already open: not opening another"; exit 0; fi
+          { echo "The weekly crash hunt found an input that makes Bite raise. Run: $RUN"; echo
+            echo "Fix it, then add the input to tests/test_fuzz_finds.py so it stays fixed."; echo
+            echo '~~~text'; cat crash.txt; echo '~~~'; } > body.md
+          gh issue create --repo "$REPO" --label fuzz --title "fuzz: the crash hunt found an input that makes Bite raise" --body-file body.md
