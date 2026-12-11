@@ -98,18 +98,78 @@ def test_pings_count_toward_ch_load_and_only_the_night_shift_one_is_expected():
 
 def test_the_doorbell_rings_at_the_fuse_once_more_later_and_never_for_old_waits():
     row = ("x", "u", "t")
-    ring, rung = fd.to_ring({"new": (row, at(5))}, {}, NOW)
-    assert ring == [] and rung == {"new": []}
-    ring, rung = fd.to_ring({"new": (row, at(12))}, rung, NOW)
-    assert ring == ["new"] and len(rung["new"]) == 1
-    ring, rung = fd.to_ring({"new": (row, at(60))}, rung, NOW)
+    since = at(5)
+    key = f"new@{since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    ring, rung = fd.to_ring({"new": (row, since)}, {}, NOW)
+    assert ring == [] and rung == {key: []}
+    ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=7))
+    assert ring == ["new"] and len(rung[key]) == 1
+    ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=60))
     assert ring == []
-    ring, rung = fd.to_ring({"new": (row, at(130))}, rung, NOW)
-    assert ring == ["new"] and len(rung["new"]) == 2
-    ring, _ = fd.to_ring({"new": (row, at(900))}, rung, NOW)
+    ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=125))
+    assert ring == ["new"] and len(rung[key]) == 2
+    ring, _ = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=900))
     assert ring == []  # twice is the most
     ring, _ = fd.to_ring({"old": (row, at(3 * 24 * 60))}, {}, NOW)
     assert ring == []  # days-old waits sit on the board without waking anyone
+
+
+def test_a_new_question_after_our_reply_gets_its_own_rings():
+    # CodeRabbit on PR 405: keyed by the item alone, a follow-up question inherited the old wait's two rings
+    row = ("x", "u", "t")
+    _, rung = fd.to_ring({"pr": (row, at(300))}, {}, NOW)
+    _, rung = fd.to_ring({"pr": (row, at(300))}, rung, NOW)  # both rings spent on the first wait
+    ring, _ = fd.to_ring({"pr": (row, at(15))}, rung, NOW)
+    assert ring == ["pr"]
+
+
+class FakeDesk(fd.Desk):
+    """Every read answers from memory; ring() fails or works as told."""
+
+    def __init__(self, ring_works):
+        super().__init__(None)
+        self.ring_works, self.rang, self.patched = ring_works, [], []
+
+    def board_issue(self):
+        return None
+
+    def repos(self):
+        return [{"full_name": "connabyss/bite", "name": "bite"}]
+
+    def waiting(self, now, cache):
+        return {"u": (("bite issue 392", "u", "waited"), at(30))}, {}
+
+    def discussions_waiting(self, repos, now):
+        return {}
+
+    def pr_ci(self, now):
+        return []
+
+    def doorbell(self):
+        return 999
+
+    def ring(self, pr, lines, url):
+        if not self.ring_works:
+            raise OSError("GitHub said no")
+        self.rang.append(pr)
+
+    def call(self, method, path, body=None):
+        self.patched.append(body)
+        return {"html_url": "board"}
+
+
+def test_a_ring_that_fails_is_tried_again_and_probation_rings_nobody():
+    import json
+    failing = FakeDesk(ring_works=False)
+    body, ring = fd.run(failing, False, False, now=NOW, ring_on=True)
+    state = json.loads(fd.STATE_RE.search(body).group(1))
+    assert ring == ["u"] and list(state["rung"].values()) == [[]]  # not marked as rung: next pass tries again
+    working = FakeDesk(ring_works=True)
+    body, ring = fd.run(working, False, False, now=NOW, ring_on=True)
+    assert working.rang == [999] and len(list(json.loads(fd.STATE_RE.search(body).group(1))["rung"].values())[0]) == 1
+    quiet = FakeDesk(ring_works=True)
+    fd.run(quiet, False, False, now=NOW, ring_on=False)
+    assert quiet.rang == []  # FRONT_DESK_RING not true: log only
 
 
 def test_the_board_says_all_quiet_and_keeps_its_stamp_when_nothing_changed():

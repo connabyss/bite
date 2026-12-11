@@ -179,9 +179,11 @@ def age(mins):
 
 def to_ring(waiting, rung, now):
     """waiting: {key: (row, since)}; rung: {key: [times rung]} from the last board. Returns (keys to ring now,
-    the new rung map). Each wait rings once at FUSE_MINUTES and once more at REMIND_MINUTES, never again."""
+    the new rung map). Each wait rings once at FUSE_MINUTES and once more at REMIND_MINUTES, never again. A wait
+    is its item AND when it started, so a new question on the same item after our reply gets its own rings."""
     ring, new = [], {}
-    for key, (_row, since) in waiting.items():
+    for item, (_row, since) in waiting.items():
+        key = f"{item}@{since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
         times = rung.get(key, [])
         waited = minutes(now, since)
         if waited > RING_WITHIN_HOURS * 60 and not times:
@@ -190,7 +192,7 @@ def to_ring(waiting, rung, now):
         due = 1 if waited >= FUSE_MINUTES else 0
         due += 1 if waited >= REMIND_MINUTES else 0
         if len(times) < due:
-            ring.append(key)
+            ring.append(item)
             times = times + [now.strftime("%Y-%m-%dT%H:%M:%SZ")]
         new[key] = times
     return ring, new
@@ -509,6 +511,20 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
         rows["robots"] = [tuple(r) for r in slow.get("robots", [])]
         rows["slips"] = [tuple(r) for r in slow.get("slips", [])]
     ring_keys, rung = to_ring(waiting, state.get("rung", {}), now)
+    lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
+    if ring_keys and not dry:
+        pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
+        if pr:
+            # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
+            if desk.safely("ring", lambda: desk.ring(pr, lines, (issue or {}).get("html_url") or f"https://github.com/{HOME}/issues") or True, False):
+                print("rang the doorbell for\n" + "\n".join(lines))
+            else:
+                for item in ring_keys:
+                    since = waiting[item][1].strftime("%Y-%m-%dT%H:%M:%SZ")
+                    rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
+        else:  # probation: it says what it would have done, once per ring, and wakes nobody
+            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is not true'}): "
+                  "would have rung for\n" + "\n".join(lines))
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     fixed = [f for f in state.get("fixed", []) if f[3] >= day_ago]
     fixed += [[*f, now.strftime("%Y-%m-%dT%H:%M:%SZ")] for f in desk.fixed]
@@ -533,14 +549,6 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
         board_url = issue["html_url"]
     else:
         board_url = desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body})["html_url"]
-    if ring_keys:
-        pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
-        lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
-        if pr:
-            desk.ring(pr, lines, board_url)
-        else:
-            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is not true'}): "
-                  "would have rung for\n" + "\n".join(lines))
     print(body)
     return body, ring_keys
 
