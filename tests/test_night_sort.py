@@ -2,6 +2,7 @@
 merges at most one per repo per pass pinned to the commit it checked, tries fixes on our own pull requests only in
 a sandbox where the full test suite judges, and pings the owner once a day. No key, no network: GitHub is faked."""
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -1589,3 +1590,38 @@ def test_the_public_reader_adds_its_page_query_with_the_right_separator(monkeypa
     so.Public().pages("/repos/o/r/issues?state=open", 1)
     assert seen == ["https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=1",
                     "https://api.github.com/repos/o/r/issues?state=open&per_page=100&page=1"]
+
+
+def test_a_newcomers_pr_with_two_robot_comments_gets_no_third():
+    # the robot team's comment budget (structure audit 12-11): bite 413 got two greetings plus Bite's check
+    f = facts(ours=False, author="someone", files=[{"filename": ".github/workflows/x.yml"}])
+    v = so.sort(f, CFG)
+    full = [{"id": 1, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- welcome:first-pr -->"},
+            {"id": 2, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- bite-check -->"},
+            {"id": 3, "user": {"login": "coderabbitai[bot]", "type": "Bot"}, "body": "review"}]
+    gh = GH({}, comments={f["pr"]: full})
+    assert not so.outside_hello(gh, f, v, False, print)
+    assert not so.outside_note(gh, f, {"why": "test is red", "bucket": "fix"}, False, print)
+    assert not [c for c in gh.calls if c[0] in ("POST", "PATCH")]
+    gh = GH({}, comments={f["pr"]: full[1:]})  # one of ours plus CodeRabbit: room for one more
+    assert so.outside_hello(gh, f, v, False, print)
+
+
+def test_a_newcomer_the_welcome_bot_already_greeted_gets_no_second_hello():
+    now = datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc)
+    rows = [{"when": "2026-12-11T21:00:00Z", "robot": "github-actions[bot]", "repo": "connabyss/bite", "item": 7,
+             "kind": "welcome", "link": "u"}]
+    assert so.greeted(rows, "connabyss/bite", 7, now=now)
+    assert not so.greeted(rows, "connabyss/bite", 8, now=now)
+    assert not so.greeted(rows, "connabyss/bite", 7, hours=0.5, now=now)
+
+
+def test_the_notes_to_newcomers_use_no_in_house_words():
+    # CH 12-11: "night shift" means nothing to a stranger
+    gh = GH({})
+    f = facts(ours=False, author="someone", files=[{"filename": ".github/workflows/x.yml"}])
+    so.outside_hello(gh, f, so.sort(f, CFG), False, print)
+    so.outside_note(gh, f, {"why": "test is red", "bucket": "fix"}, False, print)
+    for c in gh.calls:
+        text = re.sub(r"<!--.*?-->", "", c[2]["body"])
+        assert "night shift" not in text.lower()
