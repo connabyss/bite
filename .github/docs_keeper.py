@@ -430,9 +430,11 @@ def sections(text: str) -> dict[str, str]:
     first heading is under ""; a heading used twice gets " (2)" added."""
     out, name, body, fence = {}, "", [], None
     for line in text.splitlines():
-        m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if m and (fence is None or line.strip().startswith(fence)):
-            fence = m.group(1)[:3] if fence is None else None
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if m and fence is None:  # the whole opening fence: ```` is closed only by ```` or longer, nothing after it
+            fence = m.group(1)
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+            fence = None
         h = None if fence else re.match(r"^ {0,3}#{1,3}\s+(.+?)\s*#*\s*$", line)
         if h:
             out[name] = "\n".join(body).strip()
@@ -752,7 +754,12 @@ def publish_translations(repo: str, sha: str, items: list[dict] | None, root: Pa
     """One issue per language that's behind: opened (a few per run at most), edited when the list changes, closed
     when the language is up to date. A person's close of the same list is kept."""
     items = items or []
-    found = gh(f"repos/{repo}/issues?state=all&labels={I18N_LABEL}&per_page=100&sort=created&direction=desc")
+    found = []
+    for page in range(1, 21):  # every page: a missed old issue would mean a duplicate or a missed close
+        got = gh(f"repos/{repo}/issues?state=all&labels={I18N_LABEL}&per_page=100&page={page}&sort=created&direction=desc")
+        found += got or []
+        if len(got or []) < 100:
+            break
     bots = keeper_logins()
     mine = [i for i in found if "pull_request" not in i and "<!-- docs-keeper-i18n " in (i.get("body") or "")
             and ((i.get("user") or {}).get("login") in bots or (i.get("user") or {}).get("type") == "Bot")]

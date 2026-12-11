@@ -583,6 +583,46 @@ def test_a_translation_issue_the_keeper_closed_itself_comes_back_when_the_same_s
                for a, d in fake.calls)
 
 
+def test_a_long_fence_holding_a_short_one_is_one_code_block():
+    # CodeRabbit on trawl PR 168: a ```` block holding a ``` line and then "# sample" closed early
+    text = "## Use\n````\n```\n# sample\n```\n````\nafter\n"
+    assert list(dk.sections(text)) == ["", "Use"]
+
+
+def test_an_open_translation_issue_gets_the_newest_compare_link_and_stamp_even_when_the_list_is_the_same():
+    item = {"code": "es", "file": "docs/i18n/README.es.md", "since": "a" * 40, "sections": ["Install"]}
+    bot = {"login": "github-actions[bot]"}
+    fake = FakeGitHub(issues=[{"number": 5, "state": "open", "user": bot,
+                               "body": dk.translation_body(item, "me/x", "b" * 40)}])
+    old = dk.gh
+    dk.gh = fake
+    try:
+        dk.publish_translations("me/x", "c" * 40, [item])
+    finally:
+        dk.gh = old
+    edits = [d for a, d in fake.calls if a[0] == "repos/me/x/issues/5" and d and "body" in d]
+    assert edits and "c" * 40 in edits[0]["body"] and "b" * 40 not in edits[0]["body"]
+    assert not any(a[0] == "repos/me/x/issues" and d for a, d in fake.calls)  # no second issue
+
+
+def test_translation_issues_are_read_past_the_first_hundred():
+    seen = []
+
+    def gh(*args, data=None):
+        seen.append(args[0])
+        if "labels=translation" in args[0]:
+            return [{"number": n, "state": "closed", "user": {}, "body": ""} for n in range(100)] \
+                if "page=1&" in args[0] else []
+        return {}
+    old = dk.gh
+    dk.gh = gh
+    try:
+        dk.publish_translations("me/x", "c" * 40, [])
+    finally:
+        dk.gh = old
+    assert any("page=2&" in s for s in seen)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
