@@ -10,12 +10,17 @@ Fixed in place, quietly (each fix is one line in the ledger, below):
 - a bare "#N" that isn't an issue or pull request here (or reads like a rank, "ranked #3") becomes "no. N",
   so GitHub doesn't link it to the wrong thing; "bite #395" written in another repo becomes
   "connabyss/bite#395", so the link goes to Bite's 395 and not this repo's
+- "issue 151" / "bite PR 398" written as plain words become links to that issue, when it really exists
+- a contributor's login written bare ("mohamednabel91's PR") becomes a link to their profile (a link, no ping)
 
 Flagged in ONE note per issue or pull request, edited in place and deleted once everything is fixed:
 - a pull request with no 3-line lesson
 - dead links (only a real 404 or 410 counts)
 - robot leftovers: undefined, NaN, {{template}} bits, raw_field_name_leaks outside backticks, internal ids, TODO
 - Claude-coded tics: "delve" and friends, three or more em-dashes, a wall of text
+- people (12-11): a contributor named by first name with no @mention or link (when they aren't already on the
+  thread); a bot telling CH "opened as you" or "CH's PR" when someone else opened it; an issue offered as a
+  starter ("grab one", "good first issue") that is closed or assigned to someone else
 
 The ledger is caught.jsonl on the orphan `copy-desk` branch: one JSON line per fix, with a link to the text it
 fixed. The Machine Room (connabyss/connabyss .github/scripts/room/live.py) counts the last 7 days from it.
@@ -352,12 +357,234 @@ def find_flags(text, *, is_pr=False, links=None):
     return flags
 
 
-def clean(text, exists=lambda n: None, repo="connabyss/none"):
-    """All three fixes. Returns (new_text, {"footer": n, "spelling": n, "hash": n})."""
+# ---------------------------------------------------------------- people and issues: what a contributor sees
+
+# Tonight's slips (12-11) were all about people, not spelling: a bot told CH a contributor's PR was "opened as
+# you", a PR thanked "Mohamed" for "issue 151" with no link and no @mention, and welcome posts offered closed
+# issues as starters. These checks read what GitHub says (who opened it, who's who, which issues are open) and
+# hold our words to it. `Facts` carries those answers, so the checks stay plain functions that tests can feed.
+
+class Facts:
+    """What GitHub says about the people and issues around one text.
+    author:  login that opened this issue or PR ("" when unknown)
+    people:  outside login -> display name ("" when unknown); CH and his bots are never in it
+    issue:   issue(repo, n) -> {"state", "assignees", "user"}, False (no such issue) or None (couldn't tell)
+    here:    logins already on this issue or PR (its author and commenters): GitHub tells them about every new
+             comment, so naming them without an @mention still reaches them"""
+
+    def __init__(self, author="", people=None, issue=None, here=()):
+        self.author = author or ""
+        self.people = dict(people or {})
+        self.issue = issue or (lambda repo, n: None)
+        self.here = {x.lower() for x in here}
+
+
+NO_FACTS = Facts()
+LINK_FULL = re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)")
+
+
+def map_prose_nolinks(text, fn):
+    """Like map_prose, but a whole [text](link) is never touched either (so a link we made isn't made again)."""
+    out, at = [], 0
+    for m in LINK_FULL.finditer(text):
+        out.append(map_prose(text[at:m.start()], fn))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(map_prose(text[at:], fn))
+    return "".join(out)
+
+
+# "issue 151", "issue-151", "PR 88", "pull request no. 88", "bite PR 398": words that name an issue but don't link
+REF_WORDS = re.compile(r"(?:(?<![\w/.-])(" + _SIB + r")[ \t]+)?(?<![\w#/-])(issues?|PRs?|pull requests?)"
+                       r"(?:[ \t]+|-)(?:no\.[ \t]*)?(\d{1,6})(?![\w-]|\.\d)", re.I)
+
+
+def sib_repo(owner, word):
+    key = re.sub(r"[ \t]+", " ", word.lower())
+    return f"{owner}/{SIBLINGS[key]}"
+
+
+def fix_refs(text, facts, repo="connabyss/none"):
+    """Link the words "issue 151" / "PR 88" to the real issue, so a reader (and the person credited) can click
+    through and GitHub shows the reference on that issue. Only when the issue really exists; "RetroArch PR 12"
+    (some other project's word right before it) is left alone. Returns (text, n)."""
+    n = 0
+    owner, name = repo.split("/", 1)
+
+    def one(piece):
+        nonlocal n
+
+        def sub(m):
+            nonlocal n
+            sib, num = m.group(1), m.group(3)
+            target = repo
+            if sib:
+                target = sib_repo(owner, sib)
+            else:
+                before = piece[:m.start()]
+                w = re.search(r"([\w.'’-]+)[ \t]+$", before)
+                if w:
+                    prev = w.group(1)
+                    start = not before[:w.start()].strip() or re.search(r"[.!?:]\s*$|\n\s*(?:[-*+]\s+)?$",
+                                                                        before[:w.start()])
+                    if re.search(r"[a-z][A-Z]", prev) or (prev[:1].isupper() and not start):
+                        return m.group(0)  # "upstream RetroArch PR 12": another project's number
+            if facts.issue(target, int(num)) in (False, None):
+                return m.group(0)
+            n += 1
+            return f"[{m.group(0)}](https://github.com/{target}/issues/{num})"
+        return REF_WORDS.sub(sub, piece)
+    return map_prose_nolinks(text, one), n
+
+
+def _login_rx(login):
+    return re.compile(r"(?<![\w@/.-])" + re.escape(login) + r"(?![\w-])", re.I)
+
+
+def linkable(login):
+    """A login that can't be mistaken for a word: has a digit or a dash, or is long."""
+    return len(login) >= 4 and (re.search(r"[\d-]", login) or len(login) >= 8)
+
+
+def fix_logins(text, facts):
+    """A contributor's login written bare ("mohamednabel91's PR") becomes a link to their profile. A link, not an
+    @mention: it doesn't ping them, but a reader can see who they are. Returns (text, n)."""
+    n = 0
+    logins = [lg for lg in facts.people if linkable(lg)]
+    if not logins:
+        return text, 0
+
+    def one(piece):
+        nonlocal n
+        for lg in logins:
+            def sub(m):
+                nonlocal n
+                n += 1
+                return f"[{m.group(0)}](https://github.com/{lg})"
+            piece = _login_rx(lg).sub(sub, piece)
+        return piece
+    return map_prose_nolinks(text, one), n
+
+
+def first_name(name):
+    w = (name or "").strip().split()
+    return w[0] if w and len(w[0]) >= 3 and w[0][0].isupper() and w[0].isalpha() else ""
+
+
+def credited(text, login):
+    low = (text or "").lower()
+    return f"@{login.lower()}" in low or f"github.com/{login.lower()}" in low
+
+
+def people_flags(text, facts, writer=""):
+    """Plain-word problems about people. Returns a list of short strings."""
+    flags = []
+    prose = prose_only(text or "")
+    # 1. named but not credited: "Thanks, Mohamed" with no @mohamednabel91 and no link anywhere in the text
+    for lg, name in sorted(facts.people.items()):
+        fn = first_name(name)
+        if lg.lower() in facts.here:
+            continue
+        if fn and re.search(r"(?<![\w@])" + re.escape(fn) + r"(?!\w)", prose) and not credited(text, lg):
+            flags.append(f"names {fn} without a link or @mention (their login is {lg}): link "
+                         f"https://github.com/{lg} or write @{lg} so they see the credit")
+    # 2. a bot telling CH whose PR this is, wrong: "opened as you" on someone else's PR
+    author = facts.author.lower()
+    if author and writer.endswith("[bot]") and "@connabyss" in (text or "").lower() and author != "connabyss":
+        m = re.search(r"(?i)\b(opened as you|you opened (?:it|this)|your (?:own )?(?:PR|pull request|issue))\b",
+                      prose)
+        if m:
+            flags.append(f"says \"{m.group(1)}\" to CH, but {facts.author} opened this one")
+    # 3. "X's PR" / "opened by X" naming the wrong person
+    if author:
+        names = {lg.lower(): lg for lg in facts.people}
+        names.update({first_name(nm).lower(): lg for lg, nm in facts.people.items() if first_name(nm)})
+        names.update({"ch": "connabyss", "connabyss": "connabyss"})
+        for m in re.finditer(r"(?i)(?:\bopened by @?([\w-]+)|(?<![\w@])@?([\w-]+)['’]s (?:PR|pull request|issue))"
+                             r"(?![ \t]*(?:no\.\s*)?\d|[ \t]*\[)", text or ""):
+            who = (m.group(1) or m.group(2)).lower()
+            if who in names and names[who].lower() != author:
+                flags.append(f"says it's {m.group(1) or m.group(2)}'s, but {facts.author} opened this one")
+                break
+    return flags
+
+
+STARTER = re.compile(r"(?i)\b(grab (?:one|it|these|this)|up for grabs|good[- ]first[- ]issues?|starter issues?|"
+                     r"first (?:PR|pull request|contribution)s?|easy (?:first )?issues?|help wanted|pick one|"
+                     r"try one|open for you|want to help)\b")
+REF_ANY = re.compile(r"(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))"
+                     r"|(?<![\w&/#\[\]`])(?:([\w.-]+/[\w.-]+))?#(\d{1,6})(?![\w-])")
+
+
+def starter_sections(text):
+    """The bits of text that offer issues: a line with a starter word, plus the list or lines right under it,
+    up to the next heading or a blank line that isn't followed by more of the list."""
+    lines = (text or "").split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        if STARTER.search(lines[i]):
+            j, chunk = i + 1, [lines[i]]
+            while j < len(lines):
+                ln = lines[j]
+                if re.match(r"^\s{0,3}#{1,6}\s", ln):
+                    break
+                if not ln.strip() and not ITEM.match(next((x for x in lines[j + 1:] if x.strip()), "")):
+                    break
+                chunk.append(ln)
+                j += 1
+            out.append("\n".join(chunk))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def starter_flags(text, facts, repo="connabyss/none"):
+    """Text that offers issues as starters ("grab one", "good first issue") must only offer open, unassigned
+    ones. An issue assigned to someone the text @mentions is being handed to them, which is fine."""
+    flags, seen = [], set()
+    owner, name = repo.split("/", 1)
+    low = (text or "").lower()
+    for sec in starter_sections(prose_keep_refs(text)):
+        refs = []
+        for m in REF_ANY.finditer(sec):
+            r, num = (m.group(1), m.group(2)) if m.group(2) else (m.group(3) or repo, m.group(4))
+            refs.append((r, int(num)))
+        for m in REF_WORDS.finditer(sec):
+            sib = m.group(1)
+            r = sib_repo(owner, sib) if sib else repo
+            refs.append((r, int(m.group(3))))
+        for r, num in refs:
+            if (r.lower(), num) in seen:
+                continue
+            seen.add((r.lower(), num))
+            info = facts.issue(r, num)
+            if not info:
+                continue
+            label = f"issue {num}" if r.lower() == repo.lower() else f"{r}#{num}"
+            if info.get("state") == "closed":
+                flags.append(f"offers {label} as a starter, but it's closed")
+            else:
+                taken = [a for a in info.get("assignees") or [] if f"@{a.lower()}" not in low]
+                if taken:
+                    flags.append(f"offers {label} as a starter, but it's assigned to {taken[0]}")
+    return flags
+
+
+def prose_keep_refs(text):
+    """Text with code and HTML comments blanked, but links and URLs kept (starter offers are often links)."""
+    return re.sub(r"(?ms:^[ ]{0,3}(`{3,}|~{3,}).*?(?:^[ ]{0,3}\1[`~]*[ \t]*$|\Z))|<!--.*?-->|`[^`\n]*`",
+                  lambda m: re.sub(r"[^\n]", " ", m.group(0)), text or "")
+
+
+def clean(text, exists=lambda n: None, repo="connabyss/none", facts=NO_FACTS):
+    """All the fixes. Returns (new_text, {"footer": n, "spelling": n, "hash": n, "ref": n, "login": n})."""
     text, a = fix_footers(text or "")
     text, b = fix_spelling(text)
     text, c = fix_hashes(text, exists, repo)
-    return text, {k: v for k, v in (("footer", a), ("spelling", b), ("hash", c)) if v}
+    text, d = fix_refs(text, facts, repo)
+    text, e = fix_logins(text, facts)
+    return text, {k: v for k, v in (("footer", a), ("spelling", b), ("hash", c), ("ref", d), ("login", e)) if v}
 
 
 # ---------------------------------------------------------------- GitHub
@@ -403,6 +630,55 @@ class GitHub:
             except (urllib.error.URLError, OSError):
                 _cache[n] = None
         return _cache[n]
+
+    def issue_at(self, repo, n, _cache={}):
+        """{"state", "assignees", "user"} for issue or PR n in repo, False if there's none, None if unsure."""
+        key = (repo.lower(), n)
+        if key not in _cache:
+            try:
+                it = self.call("GET", f"/repos/{repo}/issues/{n}") or {}
+                if not isinstance(it, dict) or "state" not in it:
+                    raise ValueError("not an issue")
+                _cache[key] = {"state": it.get("state"), "user": (it.get("user") or {}).get("login", ""),
+                               "assignees": [a["login"] for a in it.get("assignees") or []]}
+            except urllib.error.HTTPError as e:
+                _cache[key] = False if e.code in (404, 410) else None
+            except (urllib.error.URLError, OSError, ValueError):
+                _cache[key] = None
+        return _cache[key]
+
+    def name_of(self, login, _cache={}):
+        if login not in _cache:
+            try:
+                _cache[login] = (self.call("GET", f"/users/{login}") or {}).get("name") or ""
+            except (urllib.error.URLError, OSError, ValueError):
+                _cache[login] = ""
+        return _cache[login]
+
+    def facts(self, number, author, text):
+        """Facts for one text: who opened this issue or PR, and the outside people around it (its author, its
+        commenters, and the authors and commenters of up to 5 issues the text names in this repo)."""
+        logins, here = set(), set()
+        nums = [number]
+        for a, b in re.findall(r"(?<![\w&/#])#(\d{1,6})\b|(?i:\b(?:issues?|PRs?|pull requests?)[ \t-]+"
+                               r"(?:no\.[ \t]*)?)(\d{1,6})\b", text or ""):
+            nums.append(int(a or b))
+        for n in list(dict.fromkeys(nums))[:6]:
+            info = self.issue_at(self.repo, n)
+            if not info:
+                continue
+            logins.add(info["user"])
+            try:
+                got = self.call("GET", f"/repos/{self.repo}/issues/{n}/comments?per_page=100") or []
+            except (urllib.error.URLError, OSError, ValueError):
+                got = []
+            if isinstance(got, list):
+                logins.update(((c.get("user") or {}).get("login") or "") for c in got if isinstance(c, dict))
+            if n == number:
+                here = set(logins)
+        people = {lg: self.name_of(lg) for lg in sorted(logins)
+                  if lg and lg not in OWNERS and not lg.endswith("[bot]")}
+        return Facts(author, people, self.issue_at, here | {author})
 
     def link_status(self, url, _cache={}):
         """HTTP status of a link, or None when it can't be told for sure. Links GitHub would only show to a
@@ -538,13 +814,13 @@ def update_note(gh, number, key, label, url, flags):
             print("note: folded a twin into one")
 
 
-def fix_live(gh, api_path, put, exists):
+def fix_live(gh, api_path, put, exists, facts=NO_FACTS):
     """Fix the text as it is NOW, not as the event saw it: read it, fix it, read it again just before writing,
     and start over if it moved. That shrinks the window where an author's newer edit could be overwritten to one
     request (GitHub has no conditional edit). Returns (text, fixed)."""
     for _ in range(3):
         cur = (gh.call("GET", api_path) or {}).get("body") or ""
-        new, fixed = clean(cur, exists, gh.repo)
+        new, fixed = clean(cur, exists, gh.repo, facts)
         if not fixed:
             return cur, {}
         if ((gh.call("GET", api_path) or {}).get("body") or "") != cur:
@@ -629,8 +905,14 @@ def run_event():
         return 0
     gh = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"])
     now = datetime.now(timezone.utc)
+    thread = ev.get("pull_request") or ev.get("issue") or {}
     try:
-        new, fixed = fix_live(gh, api_path, name == "pull_request_review", gh.exists)
+        facts = gh.facts(number, (thread.get("user") or {}).get("login", ""), text)
+    except Exception as e:  # noqa: BLE001 - the people checks must never stop the spelling and footer fixes
+        print(f"couldn't read who's who ({e!r}); people checks skipped this time")
+        facts = NO_FACTS
+    try:
+        new, fixed = fix_live(gh, api_path, name == "pull_request_review", gh.exists, facts)
     except urllib.error.HTTPError as e:
         if e.code != 403:
             raise
@@ -644,6 +926,7 @@ def run_event():
     owner = gh.repo.split("/")[0]
     flags = find_flags(new, is_pr=is_pr and author in (owner, "claude[bot]") and
                        not (ev.get("pull_request") or {}).get("draft"), links=gh.link_status)
+    flags += people_flags(new, facts, author) + starter_flags(new, facts, gh.repo)
     key = f"{kind}:{url.rsplit('#', 1)[-1] if '#' in url else number}"
     label = {"pull request": "PR description", "issue": "issue text"}.get(kind, kind)
     try:
