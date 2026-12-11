@@ -62,6 +62,8 @@ FUSE_MINUTES = 10      # a stranger waiting this long rings the doorbell
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
 CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history
+WAIT_BUDGET_SECONDS = 240  # reading waits stops here, well inside the job's time limit
+WAIT_RULE = 2  # bump when last_word changes: cached answers from an older rule are read again
 CLOSED_SHOWN_HOURS = 24  # and a closed item drops off the board this long after its close (no five-day-old merges)
 RING_WITHIN_HOURS = 24  # an older wait is on the board but doesn't wake anyone (the check-in's daily look has it)
 # a short "thanks!" after we closed it needs no answer
@@ -91,29 +93,40 @@ def is_outside(login):
     return bool(login) and login not in ANSWERERS and login not in cd.OWNERS and not is_bot(login)
 
 
+# robot issues that are logs a robot keeps editing, not asks: nobody needs to pick them up (12-11, the night shift
+# kit trial's report sat at the top of the board in all three repos)
+QUIET_TITLES = {"Night shift report (kit trial)"}
+
+
 def robot_opened(item, now):
     """True for an open issue a robot filed in the last RING_WITHIN_HOURS: it wakes the check-in like a waiting
     person does, because nobody else reads it (12-11: "Listings out of date" sat until CH found it). The board
     itself is left out."""
     who = (item.get("user") or {}).get("login")
     return (is_bot(who) and not item.get("pull_request") and item.get("state") == "open"
-            and item.get("title") != TITLE and minutes(now, parse(item["created_at"])) <= RING_WITHIN_HOURS * 60)
+            and item.get("title") != TITLE and item.get("title") not in QUIET_TITLES and minutes(now, parse(item["created_at"])) <= RING_WITHIN_HOURS * 60)
 
 
-def last_word(posts, closed=False, closed_at=None):
+def last_word(posts, closed=False, closed_at=None, close_answers=True):
     """posts: (login, time, body) in any order, the item's own opening post included. Returns (login, time,
     bot_answered) for the outside person still waiting, or None when nobody is. A person on our side speaking
-    after them answers it; a bot speaking after them doesn't (bot_answered says one did), and neither does a merge
-    or a close: the check-in once read "his PR merged" as a reply to Mohamed (12-11). A short thanks on a closed
+    after them answers it; a bot speaking after them doesn't (bot_answered says one did). A merge or close answers
+    the opening post and plain comments before it, but not a question asked before it, nor anything said after.
+    A Discussion is a question by nature, so closing one answers nothing (close_answers=False). A short thanks on a closed
     item needs no answer, and on a closed item only the last CLOSED_DAYS count (older ones are history)."""
     who = at = None
     bot_after = False
+    first = min((p[1] for p in posts), default=None)
     for login, when, body in sorted(posts, key=lambda p: p[1]):
         if login in ANSWERERS or (login in cd.OWNERS and not is_bot(login)):
             who = at = None
             bot_after = False
         elif is_outside(login):
             if closed and THANKS.match((body or "").strip()):
+                continue
+            # before the close, the merge or close answers a PR, a claim or a "pushed the fix"; only a question
+            # asked before it still waits (12-11: four merged PRs and claimed issues showed as people waiting)
+            if close_answers and closed and closed_at and when <= closed_at and (when == first or "?" not in (body or "")):
                 continue
             who, at, bot_after = login, when, False
         elif who:
@@ -189,7 +202,8 @@ def raw_body(body):
 
 def robot_issue_flags(issue):
     """What a stranger (or CH) would trip on in one open issue a robot filed."""
-    if (issue.get("user") or {}).get("login") not in ROBOTS or issue.get("pull_request"):
+    if ((issue.get("user") or {}).get("login") not in ROBOTS or issue.get("pull_request")
+            or issue.get("title") in QUIET_TITLES):
         return []
     flags = []
     title, body = issue.get("title") or "", issue.get("body") or ""
@@ -269,7 +283,8 @@ def to_ring(waiting, rung, now):
 BOARD_SEARCH = (f"https://github.com/{HOME}/issues?q=" + "is%3Aissue+in%3Atitle+%22Front+desk%22")  # finds it closed too
 STAMP_RE = r"Board as of \d{4}-\d\d-\d\d \d\d:\d\d UTC"  # the stamp only, never the hidden state after it
 SHOWN = 5  # rows in the board's table; the rest fold away (CH 12-11, on the first 27-row board: "goddamn lol")
-ORDER = ("ci", "waiting", "robots", "slips", "overdue", "older")  # most urgent first; "older" = waits past a day
+ORDER = ("waiting", "older", "ci", "robots", "overdue", "slips")  # people first (CH 12-11: a stranger waiting
+# a day is the worst thing on the board, not the last); "older" = waits past a day, which ring no more
 
 
 def ch_load(asks):
@@ -303,16 +318,15 @@ def render(rows, state, now, errors=()):
     block, so a stranger who lands here sees a few plain lines, not a wall."""
     fixed, load = rows.get("fixed", []), rows.get("load", [])
     every = [r for key in ORDER for r in rows.get(key, [])]
-    now_rows = [r for key in ORDER if key != "older" for r in rows.get(key, [])]
     stamp = now.strftime("%Y-%m-%d %H:%M UTC")
     lines = [MARK, "**Front desk** checks CH's public repos every 10 minutes for anyone waiting on a reply from us, "
              "and for red checks. It's a plain script, no AI.", ""]
     if not every:
         lines += ["**All quiet.** Nobody's waiting on us and every check is green.", ""]
     else:
-        top = now_rows[:SHOWN]
+        top = every[:SHOWN]
         if top:
-            lines += [f"**{len(now_rows)} need{'s' if len(now_rows) == 1 else ''} a look now:**", "",
+            lines += [f"**{len(every)} need{'s' if len(every) == 1 else ''} a look now:**", "",
                       "| Where | What's going on |", "| --- | --- |"]
             for label, url, text in top:  # two columns, so it fits a phone; Claude handles a row unless it says so
                 what, owner = split_owner(text)
@@ -355,7 +369,7 @@ class Incomplete(Exception):
 class Desk(cd.GitHub):
     def __init__(self, token, repo=HOME):
         super().__init__(token, repo)
-        self.errors = []
+        self.errors, self.stale = [], set()
         self.fixed = []      # (label, url, what) it fixed itself this pass
         self.ch_asks = []    # (robot, url) each time a robot pinged CH in the last day
 
@@ -364,6 +378,15 @@ class Desk(cd.GitHub):
         if got.get("errors"):
             raise Incomplete(f"GraphQL: {got['errors'][0].get('message', got['errors'])}")
         return got.get("data") or {}
+
+    def out_of_time(self):
+        if not any(e.startswith("out of time") for e in self.errors):
+            self.errors.append("out of time reading waits; the rest are read on the next pass")
+
+    @staticmethod
+    def clock():
+        import time
+        return time.monotonic()
 
     def pages(self, path, cap=5, strict=False):
         """Up to cap pages of 100. strict: raise Incomplete instead of returning a cut-off list."""
@@ -415,15 +438,28 @@ class Desk(cd.GitHub):
         """{key: ((label, url, text), since)} plus the new cache {key: [updated_at, who, at, bot]}."""
         since = (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
         out, new_cache = {}, {}
+        deadline = self.clock() + WAIT_BUDGET_SECONDS
         items = [i for kind in ("is:issue", "is:pr") for i in self.safely(
             f"search {kind}", lambda kind=kind: self.search(f"user:{OWNER} {kind} updated:>={since} archived:false"), [])]
         for item in items:
             key = item["html_url"]
             hit = cache.get(key)
             new_robot = robot_opened(item, now)
-            if hit and hit[0] == item["updated_at"] and len(hit) > 4:
+            # an entry saved under an older waiting rule is read again, so a rule change shows on the next pass
+            fresh = hit and hit[0] == item["updated_at"] and len(hit) > 5 and hit[5] == WAIT_RULE
+            late = self.clock() > deadline
+            if fresh or (late and hit and len(hit) > 4):
+                # out of time (12-11: a cold cache ran past the job's limit, so nothing was saved and every pass
+                # started cold again): an old answer stands in, kept as it was so the next pass reads it again
                 found = (hit[1], parse(hit[2]), hit[3]) if hit[1] else None
                 picked_up = hit[4]
+                if not fresh:
+                    new_cache[key] = hit
+                    self.stale.add(key)  # shown, but an old answer never rings anyone
+                    self.out_of_time()
+            elif late:
+                self.out_of_time()
+                continue
             else:
                 got = self.safely(key, lambda: self.posts_for(item), None)
                 if got is None:
@@ -432,8 +468,9 @@ class Desk(cd.GitHub):
                                   closed_at=parse(item["closed_at"]) if item.get("closed_at") else None)
                 # a robot's new issue is picked up once CH or Claude says anything on it
                 picked_up = any(who in ANSWERERS for who, _at, _b in got[1][1:])
-            new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
-                                                      [None, None, False]) + [picked_up]
+            if key not in new_cache:
+                new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
+                                                          [None, None, False]) + [picked_up, WAIT_RULE]
             # checked every pass, after caching: the cache keeps the real answer (so a rollback of this rule needs no
             # cache flush), and only the board forgets a long-closed item
             if found and long_closed(item.get("closed_at"), found[1], now):
@@ -472,7 +509,7 @@ class Desk(cd.GitHub):
                     posts.append(((c.get("author") or {}).get("login"), parse(c["createdAt"]), c.get("body")))
                     for rp in (c.get("replies") or {}).get("nodes") or []:
                         posts.append(((rp.get("author") or {}).get("login"), parse(rp["createdAt"]), rp.get("body")))
-                found = last_word(posts, closed=d.get("closed"),
+                found = last_word(posts, close_answers=False, closed=d.get("closed"),
                                   closed_at=parse(d["closedAt"]) if d.get("closedAt") else None)
                 if found and not long_closed(d.get("closedAt"), found[1], now):
                     out[d["url"]] = self.row(f"{name} Discussion {d['number']}", d["url"], found, now, d.get("title"))
@@ -592,6 +629,10 @@ class Desk(cd.GitHub):
                 since = minutes(now, parse(last["created_at"])) if last else None
                 if since is not None and since <= max(2 * gap, OVERDUE_MIN_MINUTES):
                     continue
+                # a new weekly robot hasn't missed anything yet: "never run" counts only once it's had two turns
+                if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= max(
+                        2 * gap, OVERDUE_MIN_MINUTES):
+                    continue
                 said = "has never run" if since is None else f"last ran {age(since)} ago"
                 what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
                 # only robots due at least daily: a weekly one (CodeQL, scorecard) is reported, since a hand start
@@ -633,7 +674,7 @@ class Desk(cd.GitHub):
         return rows
 
     def slips(self, repos, now):
-        rows = []
+        rows, pings = [], {}
         since = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         settle = now - timedelta(minutes=15)  # give Copy Desk its few seconds, and then some
         for r in repos:
@@ -657,9 +698,13 @@ class Desk(cd.GitHub):
                 if is_bot(login) and pings_ch(body):
                     self.ch_asks.append((login, c["html_url"]))
                     if not expected_ping(body):
-                        rows.append((f"{r['name']} {num}, {login}'s comment", c["html_url"], "a robot pinged CH "
-                                     "outside the one daily night shift ping: send it there instead, or let a "
-                                     "robot handle it. Owner: check-in"))
+                        pings.setdefault(login, []).append((c["created_at"], c["html_url"]))
+        # one row per robot, not one per ping: the first live board had 20 rows of the same Night Clerk ping
+        for login, got in sorted(pings.items()):
+            newest = max(got)[1]
+            rows.append((f"{login.replace('[bot]', '')} pings", newest, f"this robot pinged CH {len(got)} time"
+                         f"{'' if len(got) == 1 else 's'} in the last day outside the one daily night shift ping "
+                         "(newest linked): send those to that ping instead. Owner: check-in"))
         return rows
 
     # ---- the board ----
@@ -722,7 +767,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
         rows["slips"] = [tuple(r) for r in slow.get("slips", [])]
         rows["overdue"] = [tuple(r) for r in slow.get("overdue", [])]
         crons = state.get("crons", {})
-    ring_keys, rung = to_ring(waiting, state.get("rung", {}), now)
+    stale = getattr(desk, "stale", set())  # waits shown from an old answer this pass: a fresh read must ring
+    ring_keys, rung = to_ring({k: v for k, v in waiting.items() if k not in stale}, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
     if ring_keys and not dry:
         pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
