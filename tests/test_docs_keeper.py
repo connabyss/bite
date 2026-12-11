@@ -509,6 +509,59 @@ def test_the_apps_report_stays_its_own_after_falling_back_to_the_workflow_token(
     assert any(d and d.get("state") == "closed" for a, d in fake.calls)  # not left open, not duplicated
 
 
+def test_changed_sections_names_what_moved_and_skips_code_block_headings():
+    old = "# X\nintro\n## Install\n```\n# not a heading\npip install x\n```\n## Use\nrun it\n## Gone\nbye\n"
+    new = "# X\nintro\n## Install\n```\n# not a heading\npip install x==2\n```\n## Use\nrun it\n## New\nhi\n"
+    assert dk.changed_sections(old, new) == ["Install", "New", "Gone (taken out)"]
+    assert dk.changed_sections(old, old) == []
+
+
+def _git(root, *args):
+    dk.subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
+                      capture_output=True)
+
+
+def test_a_translation_behind_the_english_readme_is_listed_with_its_changed_sections():
+    # CH 12-11: our translations were short summaries and nothing said when they fell behind the English README
+    root, _ = make({"README.md": "# X\n## Install\npip install x\n## Use\nrun it\n"}, {})
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one")
+    first = dk.subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    (root / "docs/i18n").mkdir(parents=True)
+    (root / "docs/i18n/README.es.md").write_text(f"# X\n<!-- en-readme: {first} -->\n", encoding="utf-8")
+    (root / "docs/i18n/README.id.md").write_text("# X, no stamp: not tracked\n", encoding="utf-8")
+    (root / "docs/i18n/README.ja.md").write_text("# X\n<!-- en-readme: 0123456 -->\n", encoding="utf-8")
+    assert [t["code"] for t in dk.check_translations(root)] == ["ja"]  # es matches; ja names no real commit
+    (root / "README.md").write_text("# X\n## Install\npipx install x\n## Use\nrun it\n", encoding="utf-8")
+    got = {t["code"]: t for t in dk.check_translations(root)}
+    assert got["es"]["sections"] == ["Install"] and got["es"]["since"] == first and "id" not in got
+    assert "can't find that English commit" in got["ja"]["sections"][0]
+
+
+def test_translation_issues_open_a_few_per_run_edit_in_place_close_when_done_and_keep_a_persons_close():
+    items = [{"code": c, "file": f"docs/i18n/README.{c}.md", "since": "a" * 40, "sections": ["Install"]}
+             for c in ("es", "ja", "ko", "vi")]
+    mark = dk.translation_body(items[3], "me/x", "b" * 40).split("\n", 1)[0]
+    bot = {"login": "github-actions[bot]"}
+    fake = FakeGitHub(issues=[
+        {"number": 1, "state": "open", "user": bot, "body": "<!-- docs-keeper-i18n es old -->\nold list"},
+        {"number": 2, "state": "open", "user": bot, "body": "<!-- docs-keeper-i18n pt-BR x -->\nlist"},
+        {"number": 3, "state": "closed", "user": bot, "body": mark + "\nlist"}])
+    old = dk.gh
+    dk.gh = fake
+    try:
+        dk.publish_translations("me/x", "b" * 40, items)
+    finally:
+        dk.gh = old
+    calls = [(a[0], d) for a, d in fake.calls if d]
+    titles = [d["title"] for path, d in calls if path == "repos/me/x/issues"]
+    assert titles == ["Update the Japanese README: 1 section changed", "Update the Korean README: 1 section changed"]
+    assert any(path == "repos/me/x/issues/1" and "Install" in d.get("body", "") for path, d in calls)  # edited
+    assert any(path == "repos/me/x/issues/2" and d.get("state") == "closed" for path, d in calls)  # pt-BR caught up
+    assert not any("Vietnamese" in d.get("title", "") for path, d in calls)  # a person closed this exact list
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
