@@ -657,8 +657,8 @@ def nudge_text(b, owner, files=""):
     else:
         whose = "This PR"
     why, kind = b.get("why") or files or "", b.get("kind")
-    path = re.search(r"touches (\S+), which", why)
-    version = re.search(r"changes the version in (\S+):", why)
+    path = re.search(r"touches (.+?), which needs", why)
+    version = re.search(r"changes the version in (.+?): that's a release", why)
     if kind == "site" or (not b.get("bucket") and b.get("repo") in SITE_REPOS):
         reason, todo = "is on the site, where a merge deploys, so only you can merge it", "Merge or close it"
     elif path:

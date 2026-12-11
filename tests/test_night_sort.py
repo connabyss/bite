@@ -1457,3 +1457,35 @@ def test_the_ping_says_who_opened_a_watched_pr_when_it_isnt_ch():
             "author": "connabyss"}]
     body = so.ping_body("connabyss", "Thu", [], {}, now=NOW, watch_prs=prs)
     assert "fix(room), by mohamednabel91, open 0 h" in body and "feat, open 0 h" in body
+
+
+def test_the_nudge_text_keeps_file_names_with_spaces_whole():
+    held = {"repo": REPO, "pr": 2, "bucket": "hold", "author": "connabyss", "kind": "ch_files",
+            "why": so.ch_files([{"filename": ".github/workflows/night shift.yml"}])}
+    assert so.nudge_text(held, "connabyss").startswith("Your PR changes .github/workflows/night shift.yml, a file")
+    bump = so.ch_files([{"filename": "my app/package.json", "patch": '+  "version": "2.0.0"'}])
+    assert so.nudge_text({**held, "why": bump}, "connabyss").startswith(
+        "Your PR changes the version in my app/package.json, which makes a release. Plan the release.")
+
+
+def test_the_public_reader_adds_its_page_query_with_the_right_separator(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"[]"
+
+    def urlopen(req, timeout):
+        seen.append(req.full_url)
+        return Answer()
+    monkeypatch.setattr(so.urllib.request, "urlopen", urlopen)
+    so.Public().pages("/repos/o/r/pulls/1/files", 1)
+    so.Public().pages("/repos/o/r/issues?state=open", 1)
+    assert seen == ["https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=1",
+                    "https://api.github.com/repos/o/r/issues?state=open&per_page=100&page=1"]
