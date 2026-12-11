@@ -54,6 +54,9 @@ class FakeGitHub:
         assert nc.write_allowed("PATCH", path), path
         self.writes.append(("PATCH", path, data))
 
+    def delete_comment(self, repo, comment_id):
+        self.writes.append(("DELETE", f"/repos/{repo}/issues/comments/{comment_id}", None))
+
 
 class FakeBrain:
     def __init__(self, local=None, up=True):
@@ -1412,3 +1415,32 @@ def test_explain_back_only_repos_get_a_token_that_can_only_comment_on_pull_reque
     cfg = {**nc.DEFAULTS, "jobs": {"explain_back": True}, "repos": [], "explain_back_repos": ["connabyss/site"]}
     nc.run_repos(cfg, FakeBrain(), state(), NOW, lambda m: None, token_for=token_for)
     assert asked == [("connabyss/site", {"pull_requests": "write", "metadata": "read"})]
+
+
+def test_a_card_with_nothing_left_is_deleted_not_left_blank():
+    # 12-11: clearing the only section edited the card down to its hidden marker, a blank bot comment (connabyss 110)
+    gone = {"id": 77, "user": CLERK, "updated_at": NEW,
+            "body": nc.CARD + "\n" + nc.explain_back.MARK + "\nold read"}
+    gh = FakeGitHub(comments={7: [gone]})
+    clerk(gh).post_or_edit("connabyss/bite", 7, "", nc.explain_back.MARK)
+    assert gh.writes == [("DELETE", "/repos/connabyss/bite/issues/comments/77", None)]
+
+
+def test_a_card_left_holding_only_a_retired_ledger_entry_is_deleted_too():
+    old = {"id": 78, "user": CLERK, "updated_at": NEW, "body": nc.MARK + "\n**Night Clerk** · ledger entry"}
+    gh = FakeGitHub(comments={7: [old]})
+    clerk(gh).post_or_edit("connabyss/bite", 7, "", nc.explain_back.MARK)
+    assert [w[0] for w in gh.writes] == ["DELETE"]
+
+
+def test_clearing_with_no_card_writes_nothing():
+    gh = FakeGitHub(comments={7: []})
+    clerk(gh).post_or_edit("connabyss/bite", 7, "", nc.explain_back.MARK)
+    assert gh.writes == []
+
+
+def test_delete_is_only_for_comments():
+    g = nc.GitHub("t")
+    with pytest.raises(ValueError):
+        g.delete_comment("connabyss/bite", "5/../../pulls/7")
+    assert g.extra_rules == ()

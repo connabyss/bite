@@ -300,6 +300,16 @@ class GitHub:
     def patch(self, path, data):
         return self.call("PATCH", path, data)
 
+    def delete_comment(self, repo, comment_id):
+        """Take down one comment. Only the card code calls this, on Night Clerk's own card once it has nothing
+        left to say (12-11: an emptied card stayed up as a blank bot comment). Plain call() still refuses DELETE."""
+        rule = ("DELETE", r"/repos/[^/]+/[^/]+/issues/comments/\d+")
+        old, self.extra_rules = self.extra_rules, self.extra_rules + (rule,)
+        try:
+            return self.call("DELETE", f"/repos/{repo}/issues/comments/{int(comment_id)}")
+        finally:
+            self.extra_rules = old
+
 
 def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
@@ -889,6 +899,13 @@ class Clerk:
         mine, sections = self.card_of(comments, mark)
         sections = {m: v for m, v in sections.items() if m not in RETIRED_MARKS or m == mark}
         card = card_body({**sections, mark: defang(body, mark)})
+        if card.strip() == CARD:  # nothing left to say: take the comment down, never leave a blank one up
+            if mine and not self.cfg["dry_run"]:
+                self.gh.delete_comment(repo, mine["id"])
+            elif mine:
+                self.log(f"[dry run] would delete {repo} comment {mine['id']}")
+            self.retire_legacy(repo, comments, mark, mine, number)
+            return
         if mine:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
         else:
