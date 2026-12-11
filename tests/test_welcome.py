@@ -66,7 +66,7 @@ def test_the_owner_and_bots_are_never_welcomed_on_issues():
 def test_pull_request_checks_never_overlap_and_read_every_page():
     pr_job = FLOW.split("  pull-requests:\n", 1)[1]
     assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
-    assert pr_job.count("gh api --paginate") == 4  # the PR list, each PR's comments, a merged PR's files, reviews
+    assert pr_job.count("gh api --paginate") == 5  # the PR list, each PR's comments, a merged PR's files, reviews, open PRs naming a starter
 
 
 def test_an_owner_comment_after_the_merge_counts_as_the_thank_you():
@@ -185,7 +185,9 @@ case "$args" in
   *"is:issue"*) echo "${FAKE_TALK:-0}" ;;
   *"is:merged merged:<"*) echo "$FAKE_BEFORE" ;;
   *"labels=good%20first%20issue"*) printf '%s' "$FAKE_OPEN" ;;
-  *"pulls?state=open"*) [ "$FAKE_PRS" = FAIL ] && exit 1; printf '%s' "$FAKE_PRS" ;;
+  *"pulls?state=open"*) [ "$FAKE_PRS" = FAIL ] && exit 1
+    # one line per page: without --paginate only the first page comes back
+    if [[ $* == *--paginate* ]]; then printf '%s' "$FAKE_PRS"; else printf '%s' "$FAKE_PRS" | head -n 1; fi ;;
   *"is:pull-request is:merged"*) printf 'fix(recent): skip a revert in the same run\nfeat: guess deno test\n' ;;
 esac
 '''
@@ -234,6 +236,9 @@ def test_a_starter_an_open_pull_request_already_fixes_is_not_offered(tmp_path):
     # #4150 is not #415: only the whole number counts
     out = thank(tmp_path, "fix: a thing", 2, issues, prs="something Fixes #4150\n")
     assert "x/415)" in out
+    # a claim on a later page of open pull requests still counts
+    out = thank(tmp_path, "fix: a thing", 2, issues, prs="docs: typo #9\ndocs: Indonesian README Fixes #415\n")
+    assert "x/415" not in out and "x/31)" in out
     # every starter taken: the plain list, never a taken one
     out = thank(tmp_path, "fix: a thing", 2, issues, prs="Fixes #415 and #31\n")
     assert "x/415" not in out and "x/31" not in out and "[good first issues](E)" in out
