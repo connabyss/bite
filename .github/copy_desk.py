@@ -49,6 +49,11 @@ OWNERS = {"connabyss", "night-clerk-bite[bot]", "connabyss-bots[bot]", "claude[b
 # edit a Claude session makes, bot comments included), so on their posts every such footer comes out
 BOTS = {"night-clerk-bite[bot]", "connabyss-bots[bot]", "github-actions[bot]"}
 MARK = "<!-- copy-desk -->"
+# Flag notes are off (CH 12-11, "Copy Desk is just confusing me right now"): on one day they called a merged PR's
+# title an offer of a closed starter (PF issue 81) and a PR that only names issues 403/407 an offer of them (bite
+# PR 420). Only the silent fixes run (doubled footers, UK spelling, bare "#N"). With this off, any old note clears
+# itself the next time its text is touched. Flags come back only with a test set of real posts that they get right.
+FLAG_NOTES = False
 STATE_RE = re.compile(r"<!-- copy-desk-state (.*?) -->", re.S)
 LEDGER_BRANCH = "copy-desk"
 LEDGER_FILE = "caught.jsonl"
@@ -1018,6 +1023,8 @@ def run_event():
             pass
     else:
         flags += people_flags(new, facts, author) + starter_flags(new, facts, gh.repo)
+    if not FLAG_NOTES:
+        flags = []
     key = f"{kind}:{url.rsplit('#', 1)[-1] if '#' in url else number}"
     label = {"pull request": "PR description", "issue": "issue text"}.get(kind, kind)
     try:

@@ -369,6 +369,27 @@ def test_outside_contributors_are_never_touched(tmp_path, monkeypatch):
     assert cd.run_event() == 0
 
 
+def test_flag_notes_are_off_and_an_old_note_clears_itself(tmp_path, monkeypatch):
+    # CH 12-11: "Copy Desk is just confusing me right now" (false starter flags on PF issue 81 and bite PR 420).
+    # Only the silent fixes run; a flag never reaches a note, and the note for that text is emptied.
+    ev = {"action": "edited", "issue": {"number": 420, "user": {"login": "connabyss"}},
+          "comment": {"user": {"login": "connabyss"}, "body": "Good first issues: #403 and #407. NaN left over.",
+                      "html_url": "https://github.com/connabyss/bite/issues/420#issuecomment-1", "url": "api"}}
+    p = tmp_path / "ev.json"
+    p.write_text(json.dumps(ev), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issue_comment")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(p))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "connabyss/bite")
+    monkeypatch.setattr(cd.GitHub, "facts", lambda self, *a: cd.NO_FACTS)
+    monkeypatch.setattr(cd, "fix_live", lambda gh, path, *a: (ev["comment"]["body"], {}))
+    monkeypatch.setattr(cd, "find_flags", lambda *a, **k: ["robot leftovers: NaN"])
+    monkeypatch.setattr(cd, "starter_flags", lambda *a, **k: ["offers issue 403 as a starter, but it's closed"])
+    kept = []
+    monkeypatch.setattr(cd, "update_note", lambda gh, number, key, label, url, flags: kept.append(flags))
+    assert cd.run_event() == 0
+    assert kept == [[]] and cd.FLAG_NOTES is False
+
+
 # ---- people and issues (12-11: five slips CH caught himself in front of a first-time contributor)
 
 MOHAMED = {"mohamednabel91": "Mohamed Nabil"}
