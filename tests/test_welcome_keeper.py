@@ -173,6 +173,26 @@ def test_the_first_report_makes_its_label_then_the_issue():
     assert calls == []                                                  # nothing to close, nothing posted
 
 
+def test_a_refused_call_carries_githubs_own_words():
+    class R:
+        def __init__(self, code, out, err=""):
+            self.returncode, self.stdout, self.stderr = code, out, err
+    answers = [R(1, "", "gh: Resource not accessible by integration (HTTP 403)"),
+               R(0, '{"errors": [{"message": "Could not resolve to a node"}]}')]
+    real = wk.subprocess.run
+    wk.subprocess.run = lambda *a, **k: answers.pop(0)
+    try:
+        for want in ("Resource not accessible", "Could not resolve"):
+            try:
+                wk.gh("graphql", data={"query": "q"})
+            except wk.subprocess.CalledProcessError as e:
+                assert want in e.stderr
+            else:
+                raise AssertionError("a refused call, or a GraphQL error inside a 200, must fail loudly")
+    finally:
+        wk.subprocess.run = real
+
+
 def test_links_finds_markdown_and_bare_urls_once():
     md = "See [a](https://a.io/x). Also https://b.io/y, and [a again](https://a.io/x)."
     assert wk.links(md) == ["https://a.io/x", "https://b.io/y"]
