@@ -667,3 +667,33 @@ def test_a_wait_cached_under_the_old_rule_is_read_again():
     old = {pr["html_url"]: [pr["updated_at"], "mohamednabel91", "2026-12-11T02:00:00+00:00", True, False]}
     out, cache = Fake(None).waiting(NOW, old)
     assert out == {} and cache[pr["html_url"]][1] is None and cache[pr["html_url"]][-1] == fd.WAIT_RULE
+
+
+def test_out_of_time_old_answers_stand_in_and_the_rest_wait_for_the_next_pass():
+    # 12-11 after 409: every cached wait was re-read at once, the job hit its time limit, nothing was saved, and
+    # each pass would have started cold again
+    def item(n):
+        return {"html_url": f"https://github.com/connabyss/trawl/issues/{n}", "number": n, "state": "open",
+                "title": "q", "user": {"login": "stranger"}, "repository_url": "https://api.github.com/repos/connabyss/trawl",
+                "created_at": "2026-12-11T05:00:00Z", "updated_at": "2026-12-11T05:00:00Z", "comments": 0}
+
+    ticks = iter([0, 0, 10_000, 10_000, 10_000])
+    read = []
+
+    class Slow(fd.Desk):
+        def clock(self):
+            return next(ticks, 10_000)
+
+        def search(self, q):
+            return [item(1), item(2), item(3)] if "is:issue" in q else []
+
+        def posts_for(self, it):
+            read.append(it["number"])
+            return "connabyss/trawl", [("stranger", fd.parse(it["created_at"]), "help?")]
+
+    old = [item(2)["updated_at"], "stranger", "2026-12-11T05:00:00+00:00", False, False]  # an older rule's entry
+    desk = Slow(None)
+    out, cache = desk.waiting(NOW, {item(2)["html_url"]: old})
+    assert read == [1]  # only the first was read before time ran out
+    assert item(2)["html_url"] in out and cache[item(2)["html_url"]] == old  # stands in, kept to be read again
+    assert item(3)["html_url"] not in cache and any(e.startswith("out of time") for e in desk.errors)
