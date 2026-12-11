@@ -173,6 +173,7 @@ def test_the_first_report_makes_its_label_then_the_issue():
     assert paths == ["repos/x/y/labels", "repos/x/y/issues"]          # label first; "already there" is fine
     assert calls[1][1]["labels"] == ["welcome-keeper"] and "assignees" not in calls[1][1]  # robots fix it, no ping
     assert calls[1][1]["title"] == wk.REPORT_TITLE and "stale link" not in wk.REPORT_TITLE
+    assert "a post it wouldn't show" in calls[1][1]["body"]  # a post the keeper couldn't touch still shows old links
     assert ".github/workflows/welcome-keeper.yml" in calls[1][1]["body"]  # so the Machine Room sees it's covered
     calls.clear()
     with _Swap(gh=fake_gh, pages=lambda path, limit=10: []):
