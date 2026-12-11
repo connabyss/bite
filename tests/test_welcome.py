@@ -262,6 +262,7 @@ def test_the_thank_you_quotes_their_first_real_sentence():
     assert quote("Handle EOF.\n") == "> Handle EOF."  # a short sentence counts
     # trawl PR 160: "e.g." is not the end of a sentence
     assert quote("It writes the stack, e.g. `1 dup <5 5>`. Then more.\n") == "> It writes the stack, e.g. `1 dup <5 5>`."
+    assert quote("Supports lists, maps, etc. Fixes empty input.\n") == "> Supports lists, maps, etc."  # "etc." can end one
     assert quote("Summary\n\nIt does a thing.\n") == "> It does a thing."  # a lone heading word doesn't
     assert quote("Fixes the crash reported in #12.\n") == "> Fixes the crash reported in #12."
     assert quote("Closes #3 and #4.\n\nAdds a word.\n") == "> Adds a word."
