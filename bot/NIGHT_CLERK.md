@@ -214,17 +214,22 @@ GitHub's timer did start counts, so nothing runs twice.
   GitHub's timer goes first when it works.
 - Off switch: a file named `WAKE_OFF` next to the bot, or `"wake": false` in `jobs`.
 
-## Explain it back (job `explain_back`)
+## How a newcomer reads it (job `explain_back`, was "Explain it back")
 
 The ship gate (`.github/workflows/ship-gate.yml` in each repo) screenshots the repo's pages and leaves their text
 on that repo's `gate-shots` branch. This job keeps only the pages whose file the pull request really changed (the
 gate's `.github/ship-gate.json` says which file each page is) and has the local model read each like a stranger who
 doesn't code, paying most attention to the part the pull request added. Then, separately, it compares the stranger's
 read of those new parts (not the whole page) with what the pull request says it's for. The answer goes in Night
-Clerk's one comment as an "Explain it back" section, refreshed on each new commit: one line on top, the detail
+Clerk's one comment as a "How a newcomer reads it" section, refreshed on each new commit: one line on top, the detail
 folded in a `<details>`.
 
-- A pull request that changes no page (code only, or an image) gets no section.
+- It speaks only about a real problem (12-11, after it graded a one-word fix "isn't clear yet" on connabyss PR 110):
+  a page that could trip up a newcomer AND a plain reason (a confusing point or a jargon word really on the page), or
+  a changed part that misses the pull request's point. A page that reads fine gets nothing, and an old read comes off.
+- A pull request that changes no page (code only, or an image), or adds under 120 characters to its pages, gets no
+  section.
+- No sentence is ever cut short: a point too long to show whole is left out.
 - At most three confusing points in the whole section, each in the model's own words: a line copied off the page,
   or a scrap under six words, is dropped. At most five jargon words, and only words really on the page.
 - Repos: `explain_back_repos` in night_clerk.json. A repo there that isn't in `repos` gets only this job. The app
