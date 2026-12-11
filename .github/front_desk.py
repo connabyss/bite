@@ -626,7 +626,7 @@ class Desk(cd.GitHub):
             label, url = f"{name} PR {n}", item["html_url"]
             if waiting:
                 rows.append((label, url, f"{author}'s checks are waiting for a maintainer to approve the run "
-                             "(Actions tab: Approve and run). Owner: check-in"))
+                             "(Actions tab: Approve and run). Owner: CH (only a maintainer can approve it)"))
             if bad:
                 whose = "check-in" if author in ANSWERERS or is_bot(author) else f"{author}, with a hint from check-in"
                 rows.append((label, url, "red check" + ("s" if len(bad) > 1 else "") + ": " + ", ".join(bad[:4])
@@ -740,6 +740,10 @@ class Desk(cd.GitHub):
             if ((i.get("user") or {}).get("login") in ROBOTS and i.get("created_at", "") >= day_ago
                     and OWNER in [a.get("login") for a in i.get("assignees") or []]):
                 self.ch_asks.append((i["user"]["login"], i["html_url"]))
+            # an issue assigned to CH that says why only he can act is his to do: the daily note brings it
+            if OWNER in [a.get("login") for a in i.get("assignees") or []] and WHY_CH.search(i.get("body") or ""):
+                rows.append((label, i["html_url"], f"\"{i['title'][:60]}\" is assigned to CH and says only he can "
+                             "do it. Owner: CH"))
             for flag in robot_issue_flags(i):
                 if flag.startswith("is offered to strangers") and fixer:
                     names = [lb["name"] for lb in i.get("labels") or [] if lb["name"].lower() in STARTER_LABELS]
@@ -808,6 +812,12 @@ class Desk(cd.GitHub):
                          f"{'' if len(got) == 1 else 's'} in the last day outside the one daily note to CH "
                          "(newest linked): send those to that ping instead. Owner: check-in"))
         return rows
+
+    def sent_today(self, number, day):
+        """True when a manager note is already on the board for this New York day (its board update may have
+        failed after the send)."""
+        return any(NOTE_MARK in (c.get("body") or "") and new_york(parse(c["created_at"])).date().isoformat() == day
+                   for c in self.pages(f"/repos/{HOME}/issues/{number}/comments", cap=3))
 
     def budget(self, on_items, cap=15):
         """A stranger's pull request with more than team.BUDGET comments from our robots (CodeRabbit doesn't count)."""
@@ -919,6 +929,11 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         note_state = {"noted": day}
         if not note:
             print("manager: nothing for CH tonight, so no note")
+        elif ping_on and issue and (sent := desk.safely("sent today", lambda: desk.sent_today(issue["number"], day),
+                                                        None)) is not False:
+            if sent is None:  # couldn't tell: try again next pass rather than risk a second note
+                note_state = {}
+            print("manager: tonight's note was already sent" if sent else "manager: couldn't check the board; next pass")
         elif ping_on and issue:
             if desk.safely("note", lambda: desk.call("POST", f"/repos/{HOME}/issues/{issue['number']}/comments",
                                                      {"body": note}) or True, False):

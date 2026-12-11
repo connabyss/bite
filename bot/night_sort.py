@@ -437,9 +437,6 @@ def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
     mine = [c for c in talk if SORT_MARK in (c.get("body") or "") and (c.get("user") or {}).get("type") == "Bot"]
     if mine and f["sha"] in mine[-1]["body"] and why in mine[-1]["body"]:
         return False
-    if not mine and robot_count(talk) >= BUDGET:  # the red check already says it; no third robot comment
-        log(f"night shift: {repo}#{pr} already has {BUDGET} robot comments, so no note")
-        return False
     if dry_run:
         log(f"night shift (dry run): would note {repo}#{pr} for its author: {verdict['why']}")
         return False
@@ -479,7 +476,8 @@ def outside_hello(gh, f, verdict, dry_run, log, stopped=lambda: False):
     talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
     if any(mark in (c.get("body") or "") for c in talk):
         return False
-    if robot_count(talk) >= BUDGET or greeted(team_log(gh), repo, pr):  # bite 413: two hellos in 25 minutes
+    welcomed = any("<!-- welcome:first-pr -->" in (c.get("body") or "") for c in talk)  # live, before the log has it
+    if welcomed or robot_count(talk) >= BUDGET or greeted(team_log(gh), repo, pr):  # bite 413: two hellos in 25 min
         log(f"night shift: {repo}#{pr} was already greeted or has {BUDGET} robot comments, so no holding reply")
         return False
     if dry_run:

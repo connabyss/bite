@@ -210,6 +210,9 @@ class Board(fd.Desk):
         self.posted.append((method, path, body))
         return {}
 
+    def pages(self, path, cap=None, strict=False):
+        return []  # no note on the board yet tonight
+
 
 def test_the_manager_notes_ch_once_a_day_after_10_pm_and_only_when_hes_needed():
     early = datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc)  # 3 PM in New York
@@ -279,3 +282,51 @@ def test_many_posts_with_one_mistake_are_one_row_with_a_count():
     assert len(rows) == 1 and rows[0][0] == "night-clerk-bite posts"
     assert rows[0][2].startswith("25 posts in the last day use words a stranger can't know") and "ledger" in rows[0][2]
     assert rows[0][1].endswith("/pull/0#issuecomment-060")  # the newest
+
+
+def test_the_log_counts_new_rows_not_the_net_change():
+    old = "".join(json.dumps(r(f"old{i}", when=NOW - timedelta(days=8))) + "\n" for i in range(2))
+    assert team.append(FakeGitHub(text=old), [r("new")], NOW) == 1
+
+
+def test_real_rows_that_only_ch_can_do_reach_the_note_and_claudes_work_does_not():
+    # CodeRabbit on bite 424: the note must come from the real producers, not a made-up row
+    class Fake(fd.Desk):
+        def search(self, q):
+            if "is:pr" in q:
+                return [{"number": 5, "html_url": "https://github.com/connabyss/trawl/pull/5",
+                         "repository_url": "https://api.github.com/repos/connabyss/trawl"}]
+            return [{"number": 9, "title": "Approve the PC deploy", "html_url": "https://github.com/connabyss/bite/issues/9",
+                     "repository_url": "https://api.github.com/repos/connabyss/bite", "user": {"login": BOT},
+                     "assignees": [{"login": "connabyss"}], "labels": [], "created_at": "2026-12-11T20:00:00Z",
+                     "body": "The PC copy needs CH: only you can type the OK on the PC."}]
+
+        def call(self, method, path, body=None):
+            if path.endswith("/pulls/5"):
+                return {"head": {"sha": "abc"}, "user": {"login": "newcomer"}}
+            if "/check-runs" in path:
+                return {"check_runs": []}
+            if "action_required" in path:
+                return {"total_count": 1}
+            return {}
+
+    desk = Fake(None)
+    rows = {"ci": desk.pr_ci(NOW), "robots": desk.robot_issues()}
+    note = fd.daily_note(rows, "board")
+    assert "trawl PR 5" in note and "bite issue 9" in note
+    assert fd.daily_note({"ci": [("bite PR 1", "u", "red check: test. Owner: check-in")]}, "board") is None
+
+
+def test_a_note_already_on_the_board_tonight_is_never_sent_twice():
+    class Sent(Board):
+        def pages(self, path, cap=None, strict=False):
+            return [{"created_at": "2026-12-12T03:06:00Z", "body": fd.NOTE_MARK + "\nsent"}]
+
+    desk = Sent()
+    fd.run(desk, True, False, now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc), ping_on=True)
+    assert not [p for p in desk.posted if p[1].endswith("/comments")]
+
+
+def test_the_stranger_sweep_finds_the_renamed_board():
+    sweep = load("stranger_sweep")
+    assert fd.TITLE in sweep.BOARD_TITLES and fd.OLD_TITLES <= sweep.BOARD_TITLES

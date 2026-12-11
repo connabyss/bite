@@ -215,11 +215,12 @@ def append(gh, rows, now=None, repo="connabyss/bite"):
             new = merge(old, rows, now)
             if new is None:
                 return 0
+            before = {json.loads(ln).get("link") for ln in old.splitlines() if ln.strip().startswith("{")}
             body = {"message": "Team log", "branch": BRANCH, "content": base64.b64encode(new.encode("utf-8")).decode()}
             if sha:
                 body["sha"] = sha
             gh.call("PUT", path, body)
-            return len(new.splitlines()) - len([ln for ln in old.splitlines() if ln.strip()])
+            return sum(1 for ln in new.splitlines() if json.loads(ln).get("link") not in before)
         except urllib.error.HTTPError as e:
             if e.code not in (409, 422):
                 print(f"team log: couldn't write ({e.code})")

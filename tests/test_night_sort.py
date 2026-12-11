@@ -1600,9 +1600,10 @@ def test_a_newcomers_pr_with_two_robot_comments_gets_no_third():
             {"id": 2, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- bite-check -->"},
             {"id": 3, "user": {"login": "coderabbitai[bot]", "type": "Bot"}, "body": "review"}]
     gh = GH({}, comments={f["pr"]: full})
-    assert not so.outside_hello(gh, f, v, False, print)
-    assert not so.outside_note(gh, f, {"why": "test is red", "bucket": "fix"}, False, print)
+    assert not so.outside_hello(gh, f, v, False, print)  # a courtesy hello waits for room
     assert not [c for c in gh.calls if c[0] in ("POST", "PATCH")]
+    # ... but a note telling the author what to fix still goes out: not every hold shows as a red check
+    assert so.outside_note(gh, f, {"why": "the base branch is wrong", "bucket": "fix"}, False, print)
     gh = GH({}, comments={f["pr"]: full[1:]})  # one of ours plus CodeRabbit: room for one more
     assert so.outside_hello(gh, f, v, False, print)
 
@@ -1625,3 +1626,12 @@ def test_the_notes_to_newcomers_use_no_in_house_words():
     for c in gh.calls:
         text = re.sub(r"<!--.*?-->", "", c[2]["body"], flags=re.S)
         assert "night shift" not in text.lower()
+
+
+def test_a_welcome_posted_minutes_ago_counts_before_the_log_has_it():
+    # CodeRabbit on bite 424: the manager logs posts only after 15 minutes, so the live comment is checked too
+    f = facts(ours=False, author="someone", files=[{"filename": ".github/workflows/x.yml"}])
+    hello = [{"id": 1, "user": {"login": "github-actions[bot]", "type": "Bot"},
+              "body": "<!-- welcome:first-pr -->\nThanks for your first pull request!"}]
+    gh = GH({}, comments={f["pr"]: hello})
+    assert not so.outside_hello(gh, f, so.sort(f, CFG), False, print)
