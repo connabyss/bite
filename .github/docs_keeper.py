@@ -761,10 +761,12 @@ def publish_translations(repo: str, sha: str, items: list[dict] | None, root: Pa
         m = re.search(r"<!-- docs-keeper-i18n (\S+) ", i.get("body") or "")
         return m.group(1) if m else None
     behind = {it["code"]: it for it in items}
-    for i in mine:  # up to date now: close what's still open
-        if i["state"] == "open" and lang_of(i) not in behind:
+    for i in mine:  # up to date now: close what's still open, and drop its list mark so only a person's close
+        if i["state"] == "open" and lang_of(i) not in behind:  # ever keeps the same list from coming back
             gh(f"repos/{repo}/issues/{i['number']}/comments", data={"body": "Up to date now, closing. Thank you!"})
-            gh(f"repos/{repo}/issues/{i['number']}", "-X", "PATCH", data={"state": "closed"})
+            body = re.sub(r"<!-- docs-keeper-i18n (\S+) [0-9a-f]+ -->", r"<!-- docs-keeper-i18n \1 closed-by-keeper -->",
+                          i.get("body") or "")
+            gh(f"repos/{repo}/issues/{i['number']}", "-X", "PATCH", data={"state": "closed", "body": body})
     new = 0
     for code, it in behind.items():
         body = translation_body(it, repo, sha)
@@ -772,7 +774,7 @@ def publish_translations(repo: str, sha: str, items: list[dict] | None, root: Pa
         same = [i for i in mine if lang_of(i) == code]
         open_one = next((i for i in same if i["state"] == "open"), None)
         if open_one:
-            if mark not in (open_one.get("body") or ""):
+            if body != (open_one.get("body") or ""):  # a new list, or just a newer compare link and stamp to use
                 gh(f"repos/{repo}/issues/{open_one['number']}", "-X", "PATCH", data={"body": body})
             continue
         if same and mark in (same[0].get("body") or ""):

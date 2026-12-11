@@ -562,6 +562,27 @@ def test_translation_issues_open_a_few_per_run_edit_in_place_close_when_done_and
     assert not any("Vietnamese" in d.get("title", "") for path, d in calls)  # a person closed this exact list
 
 
+def test_a_translation_issue_the_keeper_closed_itself_comes_back_when_the_same_section_changes_again():
+    # CodeRabbit on bite PR 421: the keeper's own close kept the list mark, so the next time the same section
+    # changed it read its own close as a person's and never reopened the task
+    item = {"code": "es", "file": "docs/i18n/README.es.md", "since": "a" * 40, "sections": ["Install"]}
+    body = dk.translation_body(item, "me/x", "b" * 40)
+    bot = {"login": "github-actions[bot]"}
+    fake = FakeGitHub(issues=[{"number": 5, "state": "open", "user": bot, "body": body}])
+    old = dk.gh
+    dk.gh = fake
+    try:
+        dk.publish_translations("me/x", "c" * 40, [])  # caught up: the keeper closes it
+        closed = next(d for a, d in fake.calls if d and d.get("state") == "closed")
+        fake.issues = [{"number": 5, "state": "closed", "user": bot, "body": closed["body"]}]
+        fake.calls.clear()
+        dk.publish_translations("me/x", "d" * 40, [dict(item, since="c" * 40)])  # Install changed again
+    finally:
+        dk.gh = old
+    assert any(a[0] == "repos/me/x/issues" and d and d.get("title", "").startswith("Update the Spanish README")
+               for a, d in fake.calls)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
