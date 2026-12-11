@@ -77,6 +77,14 @@ def test_files_that_python_cannot_read_are_skipped(tmp_path):
 
     assert (path, node.name, length) == (Path("ok.py"), "fetch", 2)
 
+def test_a_py_path_that_cannot_be_read_is_skipped(tmp_path):
+    (tmp_path / "odd.py").mkdir()  # rglob("*.py") finds it, but reading a folder raises OSError
+    (tmp_path / "ok.py").write_text("def fine():\n    return 1\n", encoding="utf-8")
+
+    path, node, length = tds.longest_function(tmp_path)
+
+    assert path == Path("ok.py")
+
 
 def test_no_functions_at_all(tmp_path):
     (tmp_path / "constants.py").write_text("X = 1\n", encoding="utf-8")

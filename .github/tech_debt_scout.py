@@ -35,7 +35,7 @@ def longest_function(root):
 
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError, ValueError):  # broken, not UTF-8, or a stray null byte
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):  # unreadable, broken, not UTF-8, or a null byte
             continue
 
         for node in ast.walk(tree):
@@ -95,6 +95,8 @@ def pages(path):
     while True:
         sep = "&" if "?" in path else "?"
         batch = gh(f"{path}{sep}per_page=100&page={page}")
+        if batch is None:
+            return
         yield from batch
         if len(batch) < 100:
             return
@@ -133,6 +135,8 @@ def scout(repo, root, dry):
         pass  # it exists
     issue = gh(f"repos/{repo}/issues", data={"title": title(path, node, length), "labels": [LABEL],
                                             "body": issue_body(path, node, length, repo)})
+    if issue is None:
+        raise RuntimeError("GitHub API did not return the created issue.")
     return "new", issue["number"]
 
 
