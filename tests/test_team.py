@@ -360,9 +360,23 @@ def test_a_note_that_couldnt_go_out_is_tried_on_the_next_quick_pass():
 
 
 def test_a_broken_line_in_the_log_never_stops_new_rows():
-    old = "{broken\n" + json.dumps(r("old")) + "\n"
+    old = "{broken\nnull\n[]\n" + json.dumps(r("old")) + "\n"
     gh = FakeGitHub(text=old)
+    assert [x["link"] for x in team.read_log(gh)] == ["old"]
     assert team.append(gh, [r("new")], NOW) == 1
+    assert [x["link"] for x in team.read_log(gh)] == ["old", "new"]
+
+
+def test_a_failed_read_on_a_quiet_night_is_read_again_not_called_quiet():
+    # CodeRabbit on bite 424: a failed read can hide the one row for CH
+    class Patchy(Board):
+        def robot_issues(self, fixer=None):
+            self.errors.append("robot issues: HTTP 502")
+            return []
+
+    body, _ = fd.run(Patchy(), True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True)
+    state = fd.STATE_RE.search(body).group(1)
+    assert '"note_retry": true' in state and '"noted"' not in state
 
 
 def test_the_stranger_sweep_finds_the_renamed_board():

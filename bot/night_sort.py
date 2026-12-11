@@ -476,7 +476,8 @@ def outside_hello(gh, f, verdict, dry_run, log, stopped=lambda: False):
     talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
     if any(mark in (c.get("body") or "") for c in talk):
         return False
-    welcomed = any("<!-- welcome:first-pr -->" in (c.get("body") or "") for c in talk)  # live, before the log has it
+    welcomed = any("<!-- welcome:first-pr -->" in (c.get("body") or "")  # live, before the log has it; only the
+                   and (c.get("user") or {}).get("login") == "github-actions[bot]" for c in talk)  # welcome bot's own
     if welcomed or robot_count(talk) >= BUDGET or greeted(team_log(gh), repo, pr):  # bite 413: two hellos in 25 min
         log(f"night shift: {repo}#{pr} was already greeted or has {BUDGET} robot comments, so no holding reply")
         return False

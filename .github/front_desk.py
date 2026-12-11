@@ -934,7 +934,10 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     if full and due and not dry:
         note = daily_note(rows, board_url)
         note_state = {"noted": day}
-        if not note:
+        if not note and desk.errors:  # a failed read may have hidden the one thing for CH: look again next pass
+            note_state = {"note_retry": True}
+            print("manager: some reads failed, so tonight's note waits for a full read")
+        elif not note:
             print("manager: nothing for CH tonight, so no note")
         elif ping_on and issue and (sent := desk.safely("sent today", lambda: desk.sent_today(issue["number"], day),
                                                         None)) is not False:

@@ -1635,3 +1635,6 @@ def test_a_welcome_posted_minutes_ago_counts_before_the_log_has_it():
               "body": "<!-- welcome:first-pr -->\nThanks for your first pull request!"}]
     gh = GH({}, comments={f["pr"]: hello})
     assert not so.outside_hello(gh, f, so.sort(f, CFG), False, print)
+    # ... but only the welcome bot's own: anyone can paste the marker into a comment
+    fake = [{"id": 2, "user": {"login": "someone", "type": "User"}, "body": "<!-- welcome:first-pr -->"}]
+    assert so.outside_hello(GH({}, comments={f["pr"]: fake}), f, so.sort(f, CFG), False, print)
