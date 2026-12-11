@@ -1,6 +1,8 @@
 """Offline checks for .github/welcome_keeper.py: made-up issues and pages, no network. Runs under pytest or on its own
-(python3 tests/<this file>)."""
+(python3 tests/welcome_keeper_check.py)."""
 import importlib.util
+import json
+import tempfile
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -186,11 +188,58 @@ def test_a_refused_call_carries_githubs_own_words():
             try:
                 wk.gh("graphql", data={"query": "q"})
             except wk.subprocess.CalledProcessError as e:
-                assert want in e.stderr
+                assert want in (e.stderr or "") + (e.output or "")
             else:
                 raise AssertionError("a refused call, or a GraphQL error inside a 200, must fail loudly")
     finally:
         wk.subprocess.run = real
+
+
+def test_a_page_that_only_mentions_not_found_is_not_a_missing_page():
+    class R:
+        returncode, stdout, stderr = 1, '{"message": "Not Found in cache"}', "gh: Server Error (HTTP 500)"
+    real = wk.subprocess.run
+    wk.subprocess.run = lambda *a, **k: R()
+    try:
+        wk.gh_or_none("repos/o/r/contents/x")
+    except wk.subprocess.CalledProcessError:
+        pass  # an outage stays an outage, so the link check says "couldn't check it"
+    else:
+        raise AssertionError("a 500 whose body says 'Not Found' must not read as a gone page")
+    finally:
+        wk.subprocess.run = real
+
+
+def test_a_refused_edit_still_files_the_report_and_fails_the_run():
+    saved = {n: getattr(wk, n) for n in ("Facts", "open_report_text", "build", "links", "gh", "update_discussion",
+                                          "report")}
+    edits, reports = [], []
+    real_cfg = wk.CONFIG
+
+    def update(node, body):
+        edits.append(node)
+        if node == "N2":
+            raise wk.subprocess.CalledProcessError(1, ["gh"], output="", stderr="Resource not accessible")
+    try:
+        wk.Facts = lambda repo, cfg: None
+        wk.open_report_text = lambda repo: ""
+        wk.build = lambda repo, cfg, facts, t: "new " + t
+        wk.links = lambda body: []
+        wk.gh = lambda path: {"body": "old", "node_id": "N" + path[-1]}
+        wk.update_discussion = update
+        wk.report = lambda repo, problems, dry, unsure: reports.append(problems)
+        tmp = Path(tempfile.mkdtemp()) / "config.json"
+        tmp.write_text(json.dumps({"repo": "o/r", "posts": [{"discussion": 1, "template": "a.md"},
+                                                            {"discussion": 2, "template": "b.md"}]}),
+                       encoding="utf-8")
+        wk.CONFIG = tmp
+        assert wk.main([]) == 1
+        assert edits == ["N1", "N2"]
+        assert len(reports) == 1 and "Resource not accessible" in reports[0][0]
+    finally:
+        wk.CONFIG = real_cfg
+        for n, v in saved.items():
+            setattr(wk, n, v)
 
 
 def test_links_finds_markdown_and_bare_urls_once():

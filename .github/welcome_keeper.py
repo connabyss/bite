@@ -45,8 +45,9 @@ def gh(*args, data=None):
         cmd += ["--input", "-"]
     r = subprocess.run(cmd, input=json.dumps(data) if data is not None else None, capture_output=True, text=True)
     if r.returncode:  # say what GitHub said, so a failed run can be read without guessing
-        raise subprocess.CalledProcessError(r.returncode, cmd[:3], output=r.stdout,
-                                            stderr=(r.stderr or "") + (r.stdout or ""))
+        # stderr stays gh's own line ("Not Found (HTTP 404)"), so a body that merely mentions "Not Found" can't
+        # pass for a missing page; the answer's body rides along in output
+        raise subprocess.CalledProcessError(r.returncode, cmd[:3], output=r.stdout, stderr=r.stderr)
     out = r.stdout
     if '"errors"' in out[:200] and args and args[0] == "graphql":  # GraphQL can answer 200 with an error inside
         raise subprocess.CalledProcessError(1, cmd[:3], output=out, stderr=out)
@@ -477,6 +478,7 @@ def main(argv=None) -> int:
     problems = []
     was_bad = open_report_text(repo)
     unsure = False
+    refused = False
     for post in cfg["posts"]:
         try:
             body = build(repo, cfg, facts, post["template"])
@@ -513,12 +515,15 @@ def main(argv=None) -> int:
             print(f"Discussion {post['discussion']}: someone edited it by hand; the template wins, so it's replaced")
         try:
             update_discussion(live["node_id"], body)
-        except subprocess.CalledProcessError as e:
-            print(f"Discussion {post['discussion']}: GitHub refused the edit: {(e.stderr or '').strip()[:500]}")
-            raise
+        except subprocess.CalledProcessError as e:  # still file the report: earlier edits' removals must be recorded
+            said = " ".join(((e.stderr or "") + " " + (e.output or "")).split())[:500]
+            print(f"Discussion {post['discussion']}: GitHub refused the edit: {said}")
+            problems.append(f"Discussion {post['discussion']} wasn't updated, GitHub refused the edit: {said}")
+            refused = True
+            continue
         print(f"Discussion {post['discussion']}: updated")
     report(repo, problems, args.dry_run, unsure)
-    return 0
+    return 1 if refused else 0
 
 
 if __name__ == "__main__":
