@@ -594,3 +594,20 @@ def test_a_merged_pull_request_named_near_starters_is_not_a_closed_starter():
     text = ("Good first issues:\n- [issue 84](https://github.com/connabyss/trawl/issues/84)\n"
             "- Newest contributor: [mohamednabel91](https://github.com/connabyss/trawl/pull/166)")
     assert cd.starter_flags(text, facts, "connabyss/trawl") == ["offers issue 84 as a starter, but it's closed"]
+
+
+def test_issue_at_keeps_the_pull_request_marker_from_the_api():
+    # CodeRabbit on 412: the starter check only knows a PR is a PR if issue_at keeps GitHub's marker
+    class Fake(cd.GitHub):
+        def __init__(self):
+            pass
+
+        def call(self, method, path, body=None):
+            return {"state": "closed", "user": {"login": "mohamednabel91"}, "assignees": [],
+                    "pull_request": {"url": "https://api.github.com/repos/connabyss/trawl/pulls/166"}}
+
+    gh = Fake()
+    assert gh.issue_at("connabyss/trawl-test-412", 166)["pull_request"] is True
+    facts = cd.Facts("", {}, lambda r, n: gh.issue_at("connabyss/trawl-test-412", n))
+    text = "Good first issues:\n- Newest contributor: [mohamednabel91](https://github.com/connabyss/trawl/pull/166)"
+    assert cd.starter_flags(text, facts, "connabyss/trawl") == []
