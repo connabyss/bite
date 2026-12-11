@@ -265,7 +265,6 @@ class Sweep(cd.GitHub):
         if not board:
             print("no Front desk board yet: front_desk.py makes it; trying again next run")
             return
-        self.retire_old_issue(board)
         mine = self.section(board)
         if not rows and self.errors:
             print("nothing found, but the read wasn't complete: leaving the section as it is")
@@ -283,6 +282,10 @@ class Sweep(cd.GitHub):
         else:
             self.call("POST", f"/repos/{HOME}/issues/{board['number']}/comments", {"body": body})
         print(body)
+        try:  # only once the board holds the report; a failed close never blocks it, and the next run tries again
+            self.retire_old_issue(board)
+        except Exception as e:  # noqa: BLE001
+            print(f"::warning::couldn't close the old stranger sweep issue: {e}")
 
 
 def main(argv=None):

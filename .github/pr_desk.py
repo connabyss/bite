@@ -56,9 +56,13 @@ def how_you_checked(body):
         t = line.strip()
         if re.match(r"^#{1,6}\s", t):
             break  # the next section
-        if re.match(r"^[-*]\s+\[[ xX]\]", t) or not re.sub(r"[\s,.;:#&]|\band\b|\b(fixe[sd]|fix|close[sd]?|resolve[sd]?)\b|\d",
-                                                           "", t, flags=re.I):
-            continue  # the template's boxes and the "Fixes #N" line, filled in or not
+        box = re.match(r"^[-*]\s+\[[ xX]\]\s*", t)
+        if box:  # the template's own two boxes are skipped; a box someone wrote their check into still counts
+            t = t[box.end():]
+            if not t or t.startswith(("The title is a short", "A fix has a test")):
+                continue
+        if not re.sub(r"[\s,.;:#&]|\band\b|\b(fixe[sd]|fix|close[sd]?|resolve[sd]?)\b|\d", "", t, flags=re.I):
+            continue  # the "Fixes #N" line, filled in or not
         if t:
             lines.append(t)
     return "\n".join(lines)

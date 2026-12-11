@@ -95,6 +95,12 @@ def test_the_template_as_opened_is_missing_how_you_checked_it():
     assert desk.how_you_checked("Fixed it.") is None  # no heading at all
 
 
+def test_a_check_written_as_a_ticked_box_still_counts():
+    assert desk.how_you_checked(filled(how="- [x] Ran `python -m pytest`: 12 passed.")) == \
+        "Ran `python -m pytest`: 12 passed."
+    assert not desk.how_you_checked(filled(how="- [ ]"))
+
+
 def test_conventional_titles():
     for ok in ["fix: x", "feat(recent): add --jobs", "docs!: rename", "fix(i18n): Indonesian", "i18n: add Indonesian"]:
         assert desk.title_ok(ok), ok
