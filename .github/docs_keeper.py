@@ -770,6 +770,9 @@ def publish_translations(repo: str, sha: str, items: list[dict] | None, root: Pa
     behind = {it["code"]: it for it in items}
     for i in mine:  # up to date now: close what's still open, and drop its list mark so only a person's close
         if i["state"] == "open" and lang_of(i) not in behind:  # ever keeps the same list from coming back
+            now = gh(f"repos/{repo}/issues/{i['number']}") or {}
+            if now.get("state") != "open":
+                continue  # a person closed it since the list was read: their close and its mark stay
             gh(f"repos/{repo}/issues/{i['number']}/comments", data={"body": "Up to date now, closing. Thank you!"})
             body = re.sub(r"<!-- docs-keeper-i18n (\S+) [0-9a-f]+ -->", r"<!-- docs-keeper-i18n \1 closed-by-keeper -->",
                           i.get("body") or "")

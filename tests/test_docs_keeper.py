@@ -623,6 +623,27 @@ def test_translation_issues_are_read_past_the_first_hundred():
     assert any("page=2&" in s for s in seen)
 
 
+def test_a_translation_issue_a_person_closed_after_the_list_was_read_keeps_its_mark():
+    mark = "<!-- docs-keeper-i18n vi abc123 -->"
+    calls = []
+
+    def gh(*args, data=None):
+        calls.append((args, data))
+        if "labels=translation" in args[0]:
+            return [{"number": 5, "state": "open", "user": {"type": "Bot"}, "body": mark + "\nlist"}]
+        if args[0] == "repos/me/x/issues/5" and len(args) == 1:
+            return {"number": 5, "state": "closed"}  # closed by a person a moment ago
+        return {}
+    old = dk.gh
+    dk.gh = gh
+    try:
+        dk.publish_translations("me/x", "c" * 40, [])
+    finally:
+        dk.gh = old
+    assert not any(d for a, d in calls if a[0] == "repos/me/x/issues/5" and d)  # no close, no mark swap
+    assert not any(a[0].endswith("/comments") for a, d in calls)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
