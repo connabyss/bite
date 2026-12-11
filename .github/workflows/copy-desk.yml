@@ -44,8 +44,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: connabyss/bite
-          # Bite's own same-repo pull requests try their own copy; everything else runs main's
-          ref: ${{ (github.repository == 'connabyss/bite' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.sha || 'main' }}
+          # events on Bite's own same-repo pull requests (body, reviews, review comments) try that PR's copy;
+          # everything else runs main's
+          ref: ${{ (github.repository == 'connabyss/bite' && github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.head.sha || 'main' }}
           sparse-checkout: .github/copy_desk.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
