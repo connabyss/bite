@@ -35,7 +35,7 @@ UNCLAIM_AFTER = dt.timedelta(hours=2)
 START = dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc)  # the friendly note is for pull requests opened from here on
 TYPES = "feat|fix|docs|style|refactor|perf|test|tests|build|ci|chore|revert|i18n"
 TITLE = re.compile(rf"^({TYPES})(\([^()\s][^()]*\))?!?: \S", re.I)
-REF = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.I)
+REF = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,9})\b", re.I)  # a 5000-digit "#" number can't crash int()
 HOW = re.compile(r"^#{1,6}\s*how (?:you|it was|i) (?:checked|tested)", re.I | re.M)
 
 
@@ -169,6 +169,19 @@ def ours(comment, mark):
     return (comment.get("user") or {}).get("type") == "Bot" and mark in (comment.get("body") or "")
 
 
+def still_claimed(said, n):
+    """The desk's latest claim note for pull request n, if its latest word on it is a claim and not a release."""
+    moves = [c for c in said if ours(c, claim_mark(n)) or ours(c, unclaim_mark(n))]
+    return moves[-1] if moves and ours(moves[-1], claim_mark(n)) else None
+
+
+def their_other_claims(said, who, n):
+    """The desk's still-standing claim notes for who's other pull requests on this issue."""
+    numbers = {int(m) for c in said if ours(c, f"Taken: @{who} ")
+               for m in re.findall(r"<!-- pr-desk:claim:(\d+) -->", c["body"])}
+    return [note for note in (still_claimed(said, m) for m in sorted(numbers - {n})) if note]
+
+
 def friendly_check(gh, pr, owner, now):
     """One note at most. On a first pull request it goes inside the welcome bot's hello (which the welcome bot later
     edits into the thank-you), so a stranger sees one robot comment, not three (fluff audit 12-11)."""
@@ -213,19 +226,22 @@ def claims(gh, pr, state, now):
             issue = gh.issue(ref)
         except subprocess.CalledProcessError:
             continue  # not an issue here (a number from another repo, or deleted)
-        if "pull_request" in issue or not STARTER_LABELS & {lb["name"].lower() for lb in issue.get("labels", [])}:
+        if "pull_request" in issue:
             continue
+        starter = bool(STARTER_LABELS & {lb["name"].lower() for lb in issue.get("labels", [])})
+        if state == "open" and not starter:
+            continue  # only a starter issue gets a new claim; a claim already made is still taken back below
         said = gh.comments(ref)
         # the latest of our own claim and release notes for this pull request says where it stands, so a pull
         # request that closes, gets its claim lifted and then reopens is claimed again (once)
-        moves = [c for c in said if ours(c, claim_mark(n)) or ours(c, unclaim_mark(n))]
-        active = moves[-1] if moves and ours(moves[-1], claim_mark(n)) else None
+        active = still_claimed(said, n)
         if state == "closed":
             if pr.get("merged_at") or not active:
                 continue  # a merge closes the issue by itself; we only take back a claim we made
             if now - parse(pr["closed_at"]) < UNCLAIM_AFTER or issue.get("state") != "open":
                 continue  # give a fix landed another way time to close the issue; a closed issue needs no word
-            if who in [a["login"] for a in issue.get("assignees", [])] and ASSIGNED in active.get("body", ""):
+            if (who in [a["login"] for a in issue.get("assignees", [])] and ASSIGNED in active.get("body", "")
+                    and not their_other_claims(said, who, n)):  # their other pull request here keeps it
                 gh.unassign(ref, who)  # only an assignment the desk made: a maintainer's own stays
             # only this pull request's claim ends: someone else who said "I'll take this" here keeps theirs, so the
             # words stay clear of the stale-claims robot's "open to everyone again" (welcome_keeper reads that one)
@@ -234,14 +250,19 @@ def claims(gh, pr, state, now):
             continue
         if active or issue.get("state") != "open":
             continue
-        already = who in [a["login"] for a in issue.get("assignees", [])]
-        assigned = not already and gh.assign(ref, who)
+        assignees = [a["login"] for a in issue.get("assignees", [])]
+        if any(a != who for a in assignees):
+            continue  # someone else already has it: the desk never posts a second "Taken"
+        already = who in assignees
+        made = not already and gh.assign(ref, who)
+        # a second pull request for the same issue shares the desk's assignment, so it ends with the last one
+        assigned = made or (already and any(ASSIGNED in c["body"] for c in their_other_claims(said, who, n)))
         try:
             gh.post(ref, f"{claim_mark(n) + (ASSIGNED if assigned else '')}\nTaken: @{who} is fixing this in #{n}. "
                          f"Looking for one of your own? The other [good first issues]"
                          f"(https://github.com/{gh.repo}/labels/good%20first%20issue) are open to anyone.")
         except subprocess.CalledProcessError:
-            if assigned:  # no note to say the desk assigned them: undo it, so the next sweep starts clean
+            if made:  # no note to say the desk assigned them: undo it, so the next sweep starts clean
                 gh.unassign(ref, who)
             raise
 

@@ -316,6 +316,45 @@ def test_a_failed_call_is_a_warning_not_a_crash(capsys=None):
     desk.sweep(gh, "connabyss", NOW)  # no exception: both pull requests were tried
 
 
+def test_a_huge_issue_number_is_ignored_not_a_crash():
+    assert desk.fix_refs("fix: x", "Fixes #" + "9" * 5000) == []
+    assert desk.fix_refs("fix: x", "Fixes #31") == [31]
+
+
+def test_an_issue_someone_else_has_gets_no_second_taken():
+    taken = starter()
+    taken["assignees"] = [{"login": "bo"}]
+    gh = FakeGH([pr()], {31: taken})
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.said.get(31, []) == [] and taken["assignees"] == [{"login": "bo"}]
+
+
+def test_a_claim_is_still_lifted_after_the_starter_label_comes_off():
+    p = pr()
+    gh = FakeGH([p], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    gh.issues[31]["labels"] = []
+    p["state"], p["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [], [p]
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == [] and "is lifted" in gh.said[31][-1]["body"]
+
+
+def test_a_second_pull_request_for_the_same_issue_keeps_the_assignment_until_the_last_one_closes():
+    a, b = pr(n=7), pr(n=8)
+    gh = FakeGH([a, b], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == [{"login": "amy"}] and len(gh.said[31]) == 2
+    a["state"], a["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [b], [a]
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == [{"login": "amy"}]  # pull request 8 is still open
+    b["state"], b["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [], [a, b]
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == [] and gh.log.count(("unassign", 31)) == 1
+
+
 def test_the_real_github_calls_read_the_right_places():
     calls = []
 
