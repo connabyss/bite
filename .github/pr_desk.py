@@ -29,6 +29,9 @@ GRACE = dt.timedelta(minutes=15)
 ASSIGNED = "<!-- pr-desk:assigned -->"  # on a claim note when the desk itself assigned them
 STARTER_LABELS = {"good first issue", "help wanted"}
 CLOSED_DAYS = 3  # a pull request closed unmerged this recently frees its claims
+# ...but only once it has been closed this long and the issue is still open: we sometimes close a pull request
+# unmerged and land its fix another way, then close the issue ourselves (CH, 12-11). Then nothing is said.
+UNCLAIM_AFTER = dt.timedelta(hours=2)
 START = dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc)  # the friendly note is for pull requests opened from here on
 TYPES = "feat|fix|docs|style|refactor|perf|test|tests|build|ci|chore|revert|i18n"
 TITLE = re.compile(rf"^({TYPES})(\([^()\s][^()]*\))?!?: \S", re.I)
@@ -192,7 +195,7 @@ def friendly_check(gh, pr, owner, now):
         gh.post(pr["number"], text)
 
 
-def claims(gh, pr, state):
+def claims(gh, pr, state, now):
     who, n = pr["user"]["login"], pr["number"]
     if pr["user"].get("type") == "Bot":
         return
@@ -210,8 +213,8 @@ def claims(gh, pr, state):
         if state == "closed":
             if pr.get("merged_at") or not claimed or any(ours(c, unclaim_mark(n)) for c in said):
                 continue  # a merge closes the issue by itself; we only take back a claim we made
-            if issue.get("state") != "open":
-                continue
+            if now - parse(pr["closed_at"]) < UNCLAIM_AFTER or issue.get("state") != "open":
+                continue  # give a fix landed another way time to close the issue; a closed issue needs no word
             if who in [a["login"] for a in issue.get("assignees", [])] and any(
                     ours(c, claim_mark(n)) and ASSIGNED in c.get("body", "") for c in said):
                 gh.unassign(ref, who)  # only an assignment the desk made: a maintainer's own stays
@@ -233,7 +236,7 @@ def sweep(gh, owner, now):
     todo = [(pr, "open") for pr in gh.pulls("open")]
     todo += [(pr, "closed") for pr in gh.pulls("closed") if pr.get("closed_at") and parse(pr["closed_at"]) >= since]
     for pr, state in todo:
-        steps = [lambda: claims(gh, pr, state)]
+        steps = [lambda: claims(gh, pr, state, now)]
         if state == "open" and parse(pr["created_at"]) >= START:
             steps.insert(0, lambda: friendly_check(gh, pr, owner, now))  # pull requests from before the desk get no note
         for step in steps:

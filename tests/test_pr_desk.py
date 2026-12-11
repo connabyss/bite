@@ -204,6 +204,24 @@ def test_closed_unmerged_frees_the_issue_and_takes_back_only_our_assignment():
     assert gh.issues[31]["assignees"] == [] and gh.log.count(("unassign", 31)) == 1
 
 
+def test_a_fix_landed_another_way_frees_nothing_and_says_nothing():
+    # CH 12-11: we sometimes close a pull request unmerged, take its fix another way and close the issue. The desk
+    # waits UNCLAIM_AFTER after the close, then speaks only if the issue is still open.
+    p = pr()
+    gh = FakeGH([p], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    p["state"], p["closed_at"] = "closed", "2026-12-19T23:30:00Z"  # 30 minutes before NOW
+    gh.open, gh.closed = [], [p]
+    desk.sweep(gh, "connabyss", NOW)
+    assert len(gh.said[31]) == 1 and ("unassign", 31) not in gh.log  # too soon: nothing yet
+    gh.issues[31]["state"] = "closed"  # the maintainer landed the fix and closed the issue
+    desk.sweep(gh, "connabyss", NOW + dt.timedelta(hours=3))
+    assert len(gh.said[31]) == 1 and ("unassign", 31) not in gh.log  # closed issue: no "open to everyone again"
+    gh.issues[31]["state"] = "open"  # the same close with the issue still open does free it, once the wait is over
+    desk.sweep(gh, "connabyss", NOW + dt.timedelta(hours=3))
+    assert len(gh.said[31]) == 2 and "open to everyone again" in gh.said[31][1]["body"]
+
+
 def test_a_maintainers_assignment_stays_when_the_pull_request_closes():
     p = pr()
     issue = starter()
