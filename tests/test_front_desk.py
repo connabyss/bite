@@ -577,3 +577,24 @@ def test_a_weekly_robot_is_reported_never_started():
     rows, fixed, _ = Fake(None).overdue([{"name": "bite", "full_name": "connabyss/bite", "default_branch": "dev"}],
                                         NOW, {}, lambda r, w, b: nudged.append(b) or True)
     assert nudged == [] and fixed == [] and "codeql" in rows[0][2]
+
+
+def test_a_failed_overdue_check_keeps_the_last_overdue_rows_and_cache():
+    # CodeRabbit on 406: when the whole stopped-robot check fails, the board keeps what it last knew
+    import json
+    row = ["trawl nightly", "u", "the \"nightly\" robot last ran 9 h ago; its schedule says every 1 h"]
+    old_state = {"slow": {"overdue": [row]}, "crons": {"7": ["t", ["0 * * * *"], True]},
+                 "last_full": (NOW - timedelta(hours=2)).isoformat()}
+    board = fd.render({"waiting": []}, old_state, NOW - timedelta(hours=2))
+
+    class Broken(FakeDesk):
+        def board_issue(self):
+            return {"number": 407, "body": board}
+
+        def overdue(self, repos, now, crons, nudge=None):
+            raise OSError("GitHub said no")
+
+    body, _ = fd.run(Broken(ring_works=True), True, False, now=NOW)
+    state = json.loads(fd.STATE_RE.findall(body)[-1])
+    assert state["slow"]["overdue"] == [row] and state["crons"] == old_state["crons"]
+    assert "trawl nightly" in body
