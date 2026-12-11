@@ -644,10 +644,19 @@ class Desk(cd.GitHub):
                 labels = sorted({x.get("name", "").lower() for x in pr.get("labels") or []} & ns.HOLD_LABELS)
                 if labels:
                     return f"is labeled {labels[0]!r}"
-                files = self.pages(f"/repos/{repo}/pulls/{n}/files", cap=30)
-                why = ns.ch_files(files)
                 outside = is_outside((pr.get("user") or {}).get("login"))
-                return why if why and (outside or why.startswith("changes the version")) else ""
+                if outside and repo in ns.SITE_REPOS:
+                    return "is on the website repo, where a merge goes live"
+                try:
+                    files = self.pages(f"/repos/{repo}/pulls/{n}/files", cap=30)
+                except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+                    self.errors.append(f"{name} PR {n} files: {e!r}")  # the checks above still count
+                    return ""
+                # a version bump is CH's whoever wrote it, even when a robot file comes first in the diff
+                why = ns.ch_files(files) if outside else ns.ch_files(
+                    [f for f in files if f.get("filename", "").rsplit("/", 1)[-1] in ns.VERSION_FILES])
+                # a file name is the contributor's text: never a link or a mention in our post
+                return re.sub(r"[\[\]()<>@`*_|]", "", why)
             got = self.safely(f"{name} PR {n} checks", look, None)
             if not got:
                 continue
@@ -766,6 +775,7 @@ class Desk(cd.GitHub):
         client with issue write on that repo) is given. Fixed ones go in self.fixed instead of the rows."""
         rows = []
         day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        six_ago = (datetime.now(timezone.utc) - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for i in self.search(f"user:{OWNER} is:issue is:open archived:false"):
             repo = i["repository_url"].split("/repos/", 1)[1]
             label = f"{repo.split('/')[1]} issue {i['number']}"
@@ -777,6 +787,13 @@ class Desk(cd.GitHub):
             if OWNER in [a.get("login") for a in i.get("assignees") or []] and WHY_CH.search(i.get("body") or ""):
                 rows.append((label, i["html_url"], f"\"{i['title'][:60]}\" is assigned to CH and says only he can "
                              "do it. Owner: CH"))
+            elif (i.get("user") or {}).get("login") in ROBOTS and i.get("created_at", "") <= six_ago \
+                    and ns.sort_issue(repo, i, {})[0] == "ch":  # what Night Clerk's 10 PM ping used to bring him
+                why = ns.sort_issue(repo, i, {})[1]
+                why = {"labeled for you": "is labeled for CH",
+                       "site repo (a fix there deploys)": "is on the website repo, where a fix goes live"}.get(why, why)
+                rows.append((label, i["html_url"], f"robot issue \"{i['title'][:60]}\" has waited over 6 hours and "
+                             f"{why}, so only CH can decide it. Owner: CH"))
             for flag in robot_issue_flags(i):
                 if flag.startswith("is offered to strangers") and fixer:
                     names = [lb["name"] for lb in i.get("labels") or [] if lb["name"].lower() in STARTER_LABELS]
