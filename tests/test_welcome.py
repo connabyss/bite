@@ -233,7 +233,7 @@ def test_a_starter_an_open_pull_request_already_fixes_is_not_offered(tmp_path):
     assert "x/415" not in out and "[Tidy the README badges](https://x/31) is open" in out
     # #4150 is not #415: only the whole number counts
     out = thank(tmp_path, "fix: a thing", 2, issues, prs="something Fixes #4150\n")
-    assert "x/415)" in out or "x/31)" in out
+    assert "x/415)" in out
     # every starter taken: the plain list, never a taken one
     out = thank(tmp_path, "fix: a thing", 2, issues, prs="Fixes #415 and #31\n")
     assert "x/415" not in out and "x/31" not in out and "[good first issues](E)" in out
