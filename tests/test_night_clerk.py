@@ -1072,21 +1072,35 @@ def test_referee_stays_quiet_when_only_one_bot_asked():
 def test_every_job_shares_one_card_per_pull_request():
     gh = FakeGitHub(pulls=[pr()], files={7: [f("a.py")]})
     c = clerk(gh)
-    c.run()  # the plain-words note opens the card
+    c.run()  # an older Night Clerk opened the card with its plain-words note
     first = gh.writes[0]
     assert first[0] == "POST"
     # the next job edits that same comment instead of posting a second one
     card = {"id": 90, "user": CLERK, "updated_at": NEW, "body": first[2]["body"]}
     gh.comments = {7: [card]}
     gh.writes.clear()
-    c.post_or_edit("connabyss/bite", 7, nc.REF_MARK + "\nverdict", nc.REF_MARK)
+    teammate = "<!-- night-clerk:pf-teammate -->"
+    c.post_or_edit("connabyss/bite", 7, teammate + "\nexamples", teammate)
     [(method, path, data)] = gh.writes
     assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/90")
     body = data["body"]
-    assert body.count(nc.CARD) == 1 and nc.MARK in body and "verdict" in body
-    assert body.index(nc.REF_MARK) < body.index(nc.MARK)  # the calls first, the plain-words note last
-    # and reading it back keeps both sections, so editing one never drops the other
-    assert set(nc.card_sections(body)) == {nc.REF_MARK, nc.MARK}
+    assert body.count(nc.CARD) == 1 and "examples" in body
+    # the retired "ledger entry" left from before comes off on that edit (12-11: it stayed above the new card)
+    assert nc.MARK not in body and "ledger entry" not in body
+    assert set(nc.card_sections(body)) == {teammate}
+
+
+def test_a_live_section_survives_another_jobs_edit():
+    teammate = "<!-- night-clerk:pf-teammate -->"
+    gh = FakeGitHub()
+    c = clerk(gh)
+    c.post_or_edit("connabyss/bite", 7, teammate + "\nexamples", teammate)
+    gh.comments = {7: [{"id": 91, "user": CLERK, "updated_at": NEW, "body": gh.writes[0][2]["body"]}]}
+    gh.writes.clear()
+    c.post_or_edit("connabyss/bite", 7, nc.explain_back.MARK + "\nread", nc.explain_back.MARK)
+    body = gh.writes[0][2]["body"]
+    assert body.index(teammate) < body.index(nc.explain_back.MARK)  # card order kept
+    assert set(nc.card_sections(body)) == {teammate, nc.explain_back.MARK}
 
 
 def test_outside_pull_request_note_goes_to_the_ledger_not_the_pull_request():
@@ -1121,10 +1135,11 @@ def test_referee_reads_its_verdict_from_the_card_not_an_old_comment():
 def test_a_new_section_joins_an_older_one_job_comment_instead_of_a_second_comment():
     legacy = {"id": 60, "user": CLERK, "updated_at": NEW, "body": nc.MARK + "\n**Night Clerk** · ledger entry"}
     gh = FakeGitHub(comments={7: [legacy]})
-    clerk(gh).post_or_edit("connabyss/bite", 7, nc.REF_MARK + "\nverdict", nc.REF_MARK)
+    clerk(gh).post_or_edit("connabyss/bite", 7, nc.explain_back.MARK + "\nread", nc.explain_back.MARK)
     [(method, path, data)] = gh.writes
     assert (method, path) == ("PATCH", "/repos/connabyss/bite/issues/comments/60")
-    assert set(nc.card_sections(data["body"])) == {nc.MARK, nc.REF_MARK}
+    # the old one-job comment becomes the card; its retired ledger entry comes off
+    assert set(nc.card_sections(data["body"])) == {nc.explain_back.MARK}
 
 
 def test_a_queued_note_for_an_outside_pull_request_is_not_posted():

@@ -563,6 +563,8 @@ CUT = "<!-- night-clerk:cut -->"
 MOVED = "<!-- night-clerk:moved -->\n<sub>Night Clerk moved this note into its one comment on this page.</sub>"
 CARD_ORDER = ("<!-- night-clerk:pf-teammate -->", "<!-- night-clerk:trawl-teammate -->", REF_MARK, MARK,
               explain_back.MARK)
+# sections of retired jobs (explain's "ledger entry", the referee): the next edit of a card takes them off
+RETIRED_MARKS = (MARK, REF_MARK)
 
 
 def card_sections(body):
@@ -885,6 +887,7 @@ class Clerk:
         if comments is None:
             comments = self.gh.pages(f"/repos/{repo}/issues/{number}/comments")
         mine, sections = self.card_of(comments, mark)
+        sections = {m: v for m, v in sections.items() if m not in RETIRED_MARKS or m == mark}
         card = card_body({**sections, mark: defang(body, mark)})
         if mine:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})
