@@ -398,3 +398,13 @@ def test_a_wait_that_left_the_board_keeps_its_rings_so_a_reopen_never_rings_a_th
     assert kept == rung
     ring, _ = fd.to_ring({"u": (("l", "u", "t"), at(300))}, kept, NOW)
     assert ring == []
+
+
+def test_the_desk_starts_its_own_next_pass_instead_of_trusting_cron():
+    # 12-11: the 10-minute cron didn't fire once in the 40 minutes after the merge, while trawl PR 166 waited
+    wf = (ROOT / ".github" / "workflows" / "front-desk.yml").read_text(encoding="utf-8")
+    nxt = wf.split("\n  next:\n", 1)[1]
+    assert "needs: desk" in nxt and "always()" in nxt and "FRONT_DESK_OFF" in nxt
+    assert "actions: write" in nxt and "gh workflow run front-desk.yml --ref main" in nxt
+    assert "sleep 420" in nxt and "workflow_dispatch:" in wf
+    assert "cancel-in-progress: false" in wf  # one run waits at most; a newer one replaces it, so chains never pile up

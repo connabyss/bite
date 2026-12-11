@@ -66,3 +66,25 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/stranger_sweep.py --if-open
+
+  # GitHub drops scheduled runs when it's busy: after this workflow merged (12-11 07:29Z) its 10-minute cron didn't
+  # fire once in 40 minutes, while Mohamed's trawl PR 166 waited. So the desk doesn't rely on cron: every timed run
+  # starts the next one about 10 minutes later (connabyss heartbeat.yml does the same for the profile). A run the
+  # default token starts by workflow_dispatch is the one kind GitHub lets it start. The concurrency group keeps
+  # one waiting run at most, so cron and the chain can't pile up. The cron lines stay as a restart if it breaks.
+  next:
+    needs: desk
+    # every kind of run carries it on: if the one waiting run that survives is an issue event's, the chain still holds
+    if: always() && github.repository == 'connabyss/bite' && vars.FRONT_DESK_OFF != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write  # start the next run
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait, then start the next pass
+        run: |
+          sleep 420
+          gh workflow run front-desk.yml --ref main
