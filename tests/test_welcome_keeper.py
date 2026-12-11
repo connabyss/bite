@@ -1,5 +1,5 @@
 """Offline checks for .github/welcome_keeper.py: made-up issues and pages, no network. Runs under pytest or on its own
-(python3 tests/welcome_keeper_check.py)."""
+(python3 tests/<this file>)."""
 import importlib.util
 import json
 import tempfile
