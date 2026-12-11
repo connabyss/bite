@@ -62,6 +62,7 @@ FUSE_MINUTES = 10      # a stranger waiting this long rings the doorbell
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
 CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history
+CLOSED_SHOWN_HOURS = 24  # and a closed item drops off the board this long after its close (no five-day-old merges)
 RING_WITHIN_HOURS = 24  # an older wait is on the board but doesn't wake anyone (the check-in's daily look has it)
 # a short "thanks!" after we closed it needs no answer
 THANKS = re.compile(r"(?i)^\W*(thanks?( you)?|thx|ty|cheers|awesome|great|nice|perfect|lgtm|done|merged)\b.{0,60}$",
@@ -120,6 +121,12 @@ def last_word(posts, closed=False, closed_at=None):
     if who and closed and closed_at and at < closed_at - timedelta(days=CLOSED_DAYS):
         return None
     return (who, at, bot_after) if who else None
+
+
+def long_closed(closed_at, now):
+    """True once a closed item has been closed CLOSED_SHOWN_HOURS: whatever wait it had is history by then. The
+    first pass (12-11) listed 16 merged pull requests from up to 5 days back, which nobody can act on now."""
+    return bool(closed_at) and minutes(now, parse(closed_at)) > CLOSED_SHOWN_HOURS * 60
 
 
 def raw_body(body):
@@ -353,6 +360,8 @@ class Desk(cd.GitHub):
                                   closed_at=parse(item["closed_at"]) if item.get("closed_at") else None)
                 # a robot's new issue is picked up once CH or Claude says anything on it
                 picked_up = any(who in ANSWERERS for who, _at, _b in got[1][1:])
+            if found and long_closed(item.get("closed_at"), now):  # checked every pass: the cache can't see time pass
+                found = None
             new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
                                                       [None, None, False]) + [picked_up]
             repo = item["repository_url"].rsplit("/", 1)[1]
@@ -391,7 +400,7 @@ class Desk(cd.GitHub):
                         posts.append(((rp.get("author") or {}).get("login"), parse(rp["createdAt"]), rp.get("body")))
                 found = last_word(posts, closed=d.get("closed"),
                                   closed_at=parse(d["closedAt"]) if d.get("closedAt") else None)
-                if found:
+                if found and not long_closed(d.get("closedAt"), now):
                     out[d["url"]] = self.row(f"{name} Discussion {d['number']}", d["url"], found, now, d.get("title"))
         return out
 

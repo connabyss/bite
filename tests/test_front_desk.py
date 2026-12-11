@@ -275,3 +275,28 @@ def test_a_new_board_is_opened_even_when_github_answers_without_a_link():
     desk = Bare(ring_works=True)
     fd.run(desk, False, False, now=NOW, ring_on=False)
     assert [m for m, _b in desk.patched] == ["POST"]
+
+
+def test_a_pull_request_merged_days_ago_drops_off_the_board_even_from_the_cache():
+    # 12-11 first live pass: 16 rows were merged pull requests from up to 5 days back (trawl PR 100 and others)
+    pr = {"html_url": "https://github.com/connabyss/trawl/pull/100", "number": 100, "state": "closed",
+          "title": "docs(examples): Armstrong numbers", "user": {"login": "200msEthan"}, "pull_request": {},
+          "repository_url": "https://api.github.com/repos/connabyss/trawl",
+          "created_at": "2026-12-06T07:00:00Z", "updated_at": "2026-12-06T08:16:00Z",
+          "closed_at": "2026-12-06T08:16:00Z", "comments": 1}
+
+    class Fake(fd.Desk):
+        def search(self, q):
+            return [pr] if "is:pr" in q else []
+
+        def posts_for(self, item):
+            return "connabyss/trawl", [("200msEthan", fd.parse(item["created_at"]), "here it is"),
+                                       ("github-actions[bot]", fd.parse(item["closed_at"]), "Merged!")]
+
+    assert Fake(None).waiting(NOW, {})[0] == {}
+    cached = {pr["html_url"]: [pr["updated_at"], "200msEthan", "2026-12-06T07:00:00+00:00", True, False]}
+    assert Fake(None).waiting(NOW, cached)[0] == {}
+    fresh = dict(pr, created_at="2026-12-11T04:00:00Z", closed_at="2026-12-11T05:00:00Z",
+                 updated_at="2026-12-11T05:00:00Z")  # merged an hour ago
+    Fake.search = lambda self, q: [fresh] if "is:pr" in q else []
+    assert fresh["html_url"] in Fake(None).waiting(NOW, {})[0]  # a merge alone still isn't a reply
