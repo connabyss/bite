@@ -59,6 +59,21 @@ _spec = importlib.util.spec_from_file_location("team", HERE / "team.py")
 team = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(team)
 
+
+def _night_sort():
+    """Night Clerk's pull request rules (bot/night_sort.py), so the note and Night Clerk agree on what is CH's."""
+    sys.path.insert(0, str(HERE.parent / "bot"))
+    try:
+        got = importlib.util.spec_from_file_location("night_sort", HERE.parent / "bot" / "night_sort.py")
+        mod = importlib.util.module_from_spec(got)
+        got.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path.pop(0)
+
+
+ns = _night_sort()
+
 OWNER = "connabyss"
 HOME = "connabyss/bite"
 TITLE = "Robot manager: who's waiting on us"
@@ -620,12 +635,28 @@ class Desk(cd.GitHub):
                 bad = sorted({c["name"] for c in runs.get("check_runs") or [] if c.get("conclusion") in BAD_CI})
                 waiting = (self.call("GET", f"/repos/{repo}/actions/runs?head_sha={sha}&status=action_required")
                            or {}).get("total_count", 0)
-                return bad, waiting, (pr.get("user") or {}).get("login")
+                return bad, waiting, (pr.get("user") or {}).get("login"), held(pr)
+
+            def held(pr):
+                """Why only CH can OK this pull request, the same rules Night Clerk holds it by; "" when not."""
+                if pr.get("draft"):
+                    return ""
+                labels = sorted({x.get("name", "").lower() for x in pr.get("labels") or []} & ns.HOLD_LABELS)
+                if labels:
+                    return f"is labeled {labels[0]!r}"
+                files = self.pages(f"/repos/{repo}/pulls/{n}/files", cap=30)
+                why = ns.ch_files(files)
+                outside = is_outside((pr.get("user") or {}).get("login"))
+                return why if why and (outside or why.startswith("changes the version")) else ""
             got = self.safely(f"{name} PR {n} checks", look, None)
             if not got:
                 continue
-            bad, waiting, author = got
+            bad, waiting, author, hold = got
             label, url = f"{name} PR {n}", item["html_url"]
+            if hold:
+                rows.append((label, url, f"{author}'s pull request {hold}"
+                             + (", so it waits for CH's OK" if hold.startswith("is labeled") else "")
+                             + ". Owner: CH (only he can OK it)"))
             if waiting:
                 rows.append((label, url, f"{author}'s checks are waiting for a maintainer to approve the run "
                              "(Actions tab: Approve and run). Owner: CH (only a maintainer can approve it)"))

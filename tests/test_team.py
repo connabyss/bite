@@ -3,6 +3,7 @@
 import base64
 import importlib.util
 import json
+import re
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -401,3 +402,36 @@ def test_the_boards_own_words_pass_the_post_check():
     # 12-11 live read: the board's last line still said "night shift ping", one of our in-house words
     line = fd.ch_load([("night-clerk-bite[bot]", "u")] * 2)
     assert team.jargon(line) == [] and "daily note" in line
+
+
+def test_pull_requests_held_for_chs_ok_reach_the_note():
+    # coordinator 12-11: one robot pings CH, so the note must also carry what Night Clerk's 10 PM ping held for him
+    prs = {5: ("newcomer", [{"filename": ".github/workflows/x.yml"}], []),  # a newcomer's change to the robots
+           6: ("connabyss", [{"filename": ".github/workflows/x.yml"}], []),  # ours: check-in merges it
+           7: ("connabyss", [{"filename": "pyproject.toml", "patch": '-version = "1.0.13"\n+version = "1.0.14"'}], []),
+           8: ("newcomer", [{"filename": "README.md"}], [{"name": "do not merge"}]),
+           9: ("newcomer", [{"filename": "README.md"}], [])}
+
+    class Fake(fd.Desk):
+        def search(self, q):
+            return [{"number": n, "html_url": f"https://github.com/connabyss/bite/pull/{n}",
+                     "repository_url": "https://api.github.com/repos/connabyss/bite"} for n in prs]
+
+        def call(self, method, path, body=None):
+            n = int(re.search(r"/pulls/(\d+)", path).group(1)) if "/pulls/" in path else 0
+            if path.endswith(f"/pulls/{n}"):
+                who, _files, labels = prs[n]
+                return {"head": {"sha": f"s{n}"}, "user": {"login": who}, "labels": labels, "draft": False}
+            if "/check-runs" in path:
+                return {"check_runs": []}
+            return {"total_count": 0}
+
+        def pages(self, path, cap=5, strict=False):
+            return prs[int(re.search(r"/pulls/(\d+)/files", path).group(1))][1]
+
+    rows = Fake(None).pr_ci(NOW)
+    held = {r[0] for r in rows if r[2].endswith("Owner: CH (only he can OK it)")}
+    assert held == {"bite PR 5", "bite PR 7", "bite PR 8"}
+    note = fd.daily_note({"ci": rows}, "board")
+    assert "bite PR 5" in note and "bite PR 6" not in note and "bite PR 9" not in note
+    assert team.lint(BOT, note) == []
