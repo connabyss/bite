@@ -91,9 +91,9 @@ def test_pings_count_toward_ch_load_and_only_the_night_shift_one_is_expected():
     assert fd.pings_ch("@connabyss needs your OK")
     assert not fd.pings_ch("see `@connabyss` in code") and not fd.pings_ch("github.com/connabyss/bite")
     assert fd.expected_ping("@connabyss 2 things\n\n<sub>[night shift](https://x)</sub>")
-    assert fd.ch_load([]) == "**CH load, last 24 h:** 0. No robot pinged or assigned CH."
+    assert fd.ch_load([]) == "Robots that pinged or assigned CH in the last day: 0."
     assert fd.ch_load([("a[bot]", "u1"), ("b[bot]", "u2"), ("b[bot]", "u3")]).startswith(
-        "**CH load, last 24 h:** 3 times a robot pinged or assigned CH (b[bot] 2, a[bot] 1)")
+        "Robots that pinged or assigned CH in the last day: 3 (b[bot] 2, a[bot] 1)")
 
 
 def test_the_doorbell_rings_at_the_fuse_once_more_later_and_never_for_old_waits():
@@ -174,11 +174,12 @@ def test_a_ring_that_fails_is_tried_again_and_probation_rings_nobody():
 
 def test_the_board_says_all_quiet_and_keeps_its_stamp_when_nothing_changed():
     body = fd.render({"waiting": [], "ci": []}, {"rung": {}}, NOW)
-    assert "**All quiet:**" in body and "CH load, last 24 h:** 0" in body
+    assert "**All quiet.**" in body and "pinged or assigned CH in the last day: 0" in body
     later = fd.render({"waiting": [], "ci": []}, {"rung": {"k": ["t"]}}, NOW + timedelta(minutes=10))
     assert fd.same_board(body, later)
     busy = fd.render({"waiting": [("bite issue 392", "u", "stranger has waited 8 h")], "ci": []}, {}, NOW)
-    assert not fd.same_board(body, busy) and "### Waiting on a reply" in busy and "**1 thing needs a look:**" in busy
+    assert not fd.same_board(body, busy) and "**1 needs a look now:**" in busy
+    assert "| [bite issue 392](u) | stranger has waited 8 h |" in busy
 
 
 def test_robot_failures_fix_themselves_when_the_bots_app_can():
@@ -300,3 +301,34 @@ def test_a_pull_request_merged_days_ago_drops_off_the_board_even_from_the_cache(
                  updated_at="2026-12-11T05:00:00Z")  # merged an hour ago
     Fake.search = lambda self, q: [fresh] if "is:pr" in q else []
     assert fresh["html_url"] in Fake(None).waiting(NOW, {})[0]  # a merge alone still isn't a reply
+
+
+def test_the_board_shows_five_plain_rows_and_folds_the_rest():
+    # CH 12-11 on the first board (27 rows, "Owner: check-in" on each): "goddamn lol look at this"
+    waits = [(f"trawl PR {n}", f"u{n}", f"Mohamed has waited {n} min for a reply. Owner: check-in") for n in range(8)]
+    body = fd.render({"waiting": waits, "ci": [("bite PR 1", "c", "red check: test. Owner: dongheun89, with a hint "
+                                                                    "from check-in")],
+                      "older": [("trawl PR 100", "o", "200msEthan has waited 5 days for a reply. Owner: check-in")],
+                      "robots": [], "slips": []}, {}, NOW)
+    table = [ln for ln in body.splitlines() if ln.startswith("| [")]
+    assert len(table) == fd.SHOWN and table[0].startswith("| [bite PR 1](c)")  # red checks first
+    assert table[0].endswith("red check: test. For: dongheun89 (Claude helps) |")
+    assert "**9 need a look now:**" in body and "<summary>5 more (older waits and smaller things)</summary>" in body
+    assert "Owner:" not in body and "check-in" not in body and "CH load" not in body
+
+
+def test_the_board_lives_in_a_closed_issue():
+    calls = []
+
+    class Fake(fd.Desk):
+        def board_issue(self):
+            return {"number": 407, "state": "open", "body": "old"}
+
+        def repos(self):
+            return []
+
+        def call(self, method, path, body=None):
+            calls.append((method, path, body))
+
+    fd.run(Fake(None), False, False, now=NOW)
+    assert calls[-1][0] == "PATCH" and calls[-1][2]["state"] == "closed"

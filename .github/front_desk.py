@@ -2,7 +2,7 @@
 code, no AI, no key, $0 (Actions minutes are free on public repos).
 
 CH caught about ten slips himself on 12-11, the worst a stranger's post (bite issue 392) sitting unanswered for
-hours. This keeps ONE always-open issue in connabyss/bite, edited in place (edits notify nobody), listing:
+hours. This keeps ONE closed issue in connabyss/bite (off the open list), edited in place (edits notify nobody):
 
 - waiting: an issue, pull request or Discussion (open or closed, updated in the last week) where a person from
   outside spoke last and no person on our side has answered since. A bot's hello doesn't count as an answer.
@@ -222,49 +222,74 @@ def to_ring(waiting, rung, now):
     return ring, new
 
 
-SECTIONS = [("waiting", "Waiting on a reply"), ("ci", "Red or stuck CI"), ("robots", "Robot issues a stranger "
-            "would trip on"), ("slips", "Bot slips that got past Copy Desk")]
+SHOWN = 5  # rows in the board's table; the rest fold away (CH 12-11, on the first 27-row board: "goddamn lol")
+ORDER = ("ci", "waiting", "robots", "slips", "older")  # most urgent first; "older" = waits past a day
 
 
 def ch_load(asks):
     """One line: how many times robots asked for CH in the last day, and which robot each time."""
     if not asks:
-        return "**CH load, last 24 h:** 0. No robot pinged or assigned CH."
+        return "Robots that pinged or assigned CH in the last day: 0."
     by = {}
     for robot, _url in asks:
         by[robot] = by.get(robot, 0) + 1
     who = ", ".join(f"{r} {n}" for r, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
-    return (f"**CH load, last 24 h:** {len(asks)} time{'' if len(asks) == 1 else 's'} a robot pinged or assigned "
-            f"CH ({who}). Goal: just the one daily night shift ping.")
+    return (f"Robots that pinged or assigned CH in the last day: {len(asks)} ({who}). The goal is just the one "
+            "daily night shift ping.")
+
+
+def cell(text):
+    return (text or "").replace("|", "\\|").replace("\n", " ")
+
+
+def split_owner(text):
+    """'... . Owner: check-in (hint)' -> ('...', 'Claude'). Plain words for a stranger: no seat names."""
+    what, _sep, owner = text.rpartition(". Owner: ")
+    if not _sep:
+        return text, "Claude"
+    owner = owner.split(" (")[0].replace(", with a hint from check-in", " (Claude helps)")
+    return what, "Claude" if owner == "check-in" else owner
 
 
 def render(rows, state, now, errors=()):
     """rows: {section: [(label, url, text)]}, plus "fixed" (what it fixed itself) and "load" ((robot, url) each
-    time a robot asked for CH)."""
+    time a robot asked for CH). The SHOWN most urgent rows go in a short table; the rest fold into one details
+    block, so a stranger who lands here sees a few plain lines, not a wall."""
     fixed, load = rows.get("fixed", []), rows.get("load", [])
-    rows = {k: v for k, v in rows.items() if k not in ("fixed", "load")}
-    n = sum(len(v) for v in rows.values())
+    every = [r for key in ORDER for r in rows.get(key, [])]
+    now_rows = [r for key in ORDER if key != "older" for r in rows.get(key, [])]
     stamp = now.strftime("%Y-%m-%d %H:%M UTC")
-    lines = [MARK, "**Front desk** (plain code, no AI) looks at every public repo CH owns every 10 minutes for "
-             "anyone waiting on us and anything a stranger would trip on. "
-             + ("**All quiet:** nobody's waiting, CI is green and the robots are behaving." if not n else
-                f"**{n} thing{'' if n == 1 else 's'} need{'s' if n == 1 else ''} a look:**"), ""]
-    for key, head in SECTIONS:
-        if rows.get(key):
-            lines += [f"### {head}", ""] + [f"- [{label}]({url}): {text}" for label, url, text in rows[key]] + [""]
+    lines = [MARK, "**Front desk** checks CH's public repos every 10 minutes for anyone waiting on a reply from us, "
+             "and for red checks. It's a plain script, no AI.", ""]
+    if not every:
+        lines += ["**All quiet.** Nobody's waiting on us and every check is green.", ""]
+    else:
+        top = now_rows[:SHOWN]
+        if top:
+            lines += [f"**{len(now_rows)} need{'s' if len(now_rows) == 1 else ''} a look now:**", "",
+                      "| Where | What's going on |", "| --- | --- |"]
+            for label, url, text in top:  # two columns, so it fits a phone; Claude handles a row unless it says so
+                what, owner = split_owner(text)
+                lines.append(f"| [{cell(label)}]({url}) | {cell(what)}" + ("" if owner == "Claude" else
+                                                                           f". For: {cell(owner)}") + " |")
+            lines.append("")
+        else:
+            lines += ["**Nothing needs a look right now.**", ""]
+        rest = [r for r in every if r not in top]
+        if rest:
+            lines += [f"<details><summary>{len(rest)} more (older waits and smaller things)</summary>", ""]
+            lines += [f"- [{label}]({url}): {split_owner(text)[0]}" for label, url, text in rest] + ["", "</details>",
+                                                                                                    ""]
     if fixed:
-        lines += ["### Fixed by itself (last 24 h)", ""] + [f"- [{label}]({url}): {text}" for label, url, text
-                                                             in fixed] + [""]
-    lines += [ch_load(load), "", "Every row names its owner. Nothing here pings CH: what only he can do goes in "
-              "the night shift's one daily ping.", ""]
-    lines += [f"<sub>Board as of {stamp} (it only changes when the list does). A person waiting "
-              f"{FUSE_MINUTES} minutes wakes the check-in through the \"{DOORBELL_TITLE}\" pull request; the "
-              "slower checks (pinned and welcome posts, missing bots) are in the daily Stranger sweep issue. "
-              "Source: [.github/front_desk.py](https://github.com/connabyss/bite/blob/main/.github/front_desk.py)."
-              "</sub>"]
+        lines += [f"<details><summary>Fixed by itself in the last day: {len(fixed)}</summary>", ""]
+        lines += [f"- [{label}]({url}): {text}" for label, url, text in fixed] + ["", "</details>", ""]
+    lines += [ch_load(load), ""]
+    # plain lines, not <sub>: GitHub sets sub's line height to 0, so a wrapped one overprints itself on a phone
+    lines += [f"Board as of {stamp}. It changes only when the list does. "
+              "[Source](https://github.com/connabyss/bite/blob/main/.github/front_desk.py)"]
     if errors:
-        lines += ["", f"<sub>This run couldn't read everything ({len(errors)} failed read"
-                  f"{'' if len(errors) == 1 else 's'}; see the workflow log), so the list may be short.</sub>"]
+        lines += ["", f"This run couldn't read everything ({len(errors)} failed read"
+                  f"{'' if len(errors) == 1 else 's'}; see the workflow log), so the list may be short."]
     # escaped so a contributor's title can never close the comment or fake a second state block
     lines.append(f"<!-- front-desk-state {json.dumps(state, sort_keys=True).replace('<', chr(92) + 'u003c').replace('>', chr(92) + 'u003e')} -->")
     return "\n".join(lines)
@@ -371,7 +396,7 @@ class Desk(cd.GitHub):
             elif new_robot and not picked_up:
                 at = parse(item["created_at"])
                 out[key] = ((f"{repo} issue {item['number']}", key,
-                             f"{item['user']['login']} opened \"{(item.get('title') or '')[:70]}\" "
+                             f"A robot opened \"{(item.get('title') or '')[:70]}\" "
                              f"{age(minutes(now, at))} ago and nobody has picked it up. Owner: check-in (fix what "
                              "it reports, or close it saying why)"), at)
         return out, new_cache
@@ -408,7 +433,7 @@ class Desk(cd.GitHub):
     def row(label, url, found, now, title):
         who, at, bot = found
         text = (f"{who} has waited {age(minutes(now, at))} for a reply"
-                + (" (only a bot answered)" if bot else "") + (f" on \"{title[:70]}\"" if title else "")
+                + (" (only a bot answered)" if bot else "") + (f" on \"{title[:50]}{'…' if len(title) > 50 else ''}\"" if title else "")
                 + ". Owner: check-in")
         return (label, url, text), at
 
@@ -564,7 +589,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
     waiting, cache = desk.waiting(now, state.get("cache", {})) if repos else ({}, {})
     waiting.update(desk.discussions_waiting(repos, now))
     ordered = sorted(waiting.items(), key=lambda kv: kv[1][1])  # longest wait first
-    rows = {"waiting": [row for _k, (row, _at) in ordered], "ci": desk.safely("PR checks", lambda: desk.pr_ci(now), [])}
+    recent = [row for _k, (row, at) in ordered if minutes(now, at) <= RING_WITHIN_HOURS * 60]
+    rows = {"waiting": recent, "older": [row for _k, (row, at) in ordered if minutes(now, at) > RING_WITHIN_HOURS * 60], "ci": desk.safely("PR checks", lambda: desk.pr_ci(now), [])}
     if full:
         slow = {"main": desk.main_ci(repos),
                 "robots": desk.safely("robot issues", lambda: desk.robot_issues(None if dry else fixer), []),
@@ -614,10 +640,12 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
         if same_board(old, body):  # only the hidden state moved: keep the old stamp, so it says when the list did
             stamp = re.search(r"Board as of [^(]*", old)
             body = re.sub(r"Board as of [^(]*", lambda _m: stamp.group(0), body, count=1) if stamp else body
-        if body != old or issue.get("state") != "open":
-            desk.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"body": body, "state": "open"})
-    else:
-        desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body})
+        if body != old or issue.get("state") != "closed":
+            desk.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"body": body, "state": "closed"})
+    else:  # a closed issue: off the repo's open list, so strangers don't land on it, but one link away for us
+        made = desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body}) or {}
+        if made.get("number"):
+            desk.call("PATCH", f"/repos/{HOME}/issues/{made['number']}", {"state": "closed"})
     print(body)
     return body, ring_keys
 

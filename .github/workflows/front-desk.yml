@@ -1,7 +1,7 @@
 name: Front desk
 
 # Every 10 minutes, look at all of CH's public repos for a person waiting on a reply, red or stuck CI, robot
-# issues a stranger would trip on and bot slips (.github/front_desk.py), and keep ONE always-open issue here
+# issues a stranger would trip on and bot slips (.github/front_desk.py), and keep ONE closed issue here
 # up to date, edited in place. A person waiting 10 minutes wakes the check-in by a comment on the open
 # "Front desk doorbell" pull request (none open = log only). While the Stranger sweep issue is open, it re-checks
 # that too, so a fixed post clears in minutes. Plain code, no AI, no key: $0 on a public repo.
