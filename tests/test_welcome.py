@@ -249,9 +249,10 @@ def test_the_thank_you_quotes_their_own_first_sentence_and_knows_a_regular(tmp_p
 def quote(body, files=""):
     """Run the workflow's own "what changed" snippet on a PR description."""
     snip = FLOW.split('FILES="$files" python3 -c \'\n', 1)[1].split("\n          ' 2>/dev/null", 1)[0]
-    env = dict(os.environ, BODY=body, FILES=files)
+    # PYTHONIOENCODING: Windows prints with cp1252 otherwise, and the zero-width space after @ breaks it
+    env = dict(os.environ, BODY=body, FILES=files, PYTHONIOENCODING="utf-8")
     return subprocess.run([sys.executable, "-c", textwrap.dedent(snip)], env=env, check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
 def test_the_thank_you_quotes_their_first_real_sentence():
