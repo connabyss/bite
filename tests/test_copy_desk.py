@@ -586,6 +586,22 @@ def test_a_starter_word_that_describes_a_label_is_not_an_offer():
     assert cd.starter_flags(offer, facts, "connabyss/bite") == ["offers connabyss/trawl#84 as a starter, but it's closed"]
 
 
+def test_a_list_of_merged_pr_titles_that_mentions_starter_issues_offers_nothing():
+    # PF issue 81, 12-11 (Copy Desk note 7621333002, CH: "feels like a hallucination"): the Night Ledger listed
+    # PR 182 "... no starter issues for token errors" and, further down, PR 164 "33 more Today's loops (#49)".
+    # Copy Desk read the first as an offer and the second as offering the closed issue 49.
+    text = ("**Merged**\n"
+            "- #182 fix(discussions): edit the pinned posts with the bots' app; no starter issues for token errors"
+            "<br>Added logic to skip filing starter issues for token or secret errors.\n"
+            "- #180 fix(welcome): a quote no longer stops at \"e.g.\"\n"
+            "- #164 feat(page): 33 more Today's loops (#49)<br>The list of daily loops was extended.\n")
+    facts = cd.Facts("", {}, issues(past_forever_49=CLOSED))
+    assert cd.starter_flags(text, facts, "connabyss/past-forever") == []
+    # a real offer in a list item still covers that item
+    offer = "- Grab a good first issue: #49 needs 30 new Today's loops.\n- #164 the loops PR"
+    assert cd.starter_flags(offer, facts, "connabyss/past-forever") == ["offers issue 49 as a starter, but it's closed"]
+
+
 def test_a_merged_pull_request_named_near_starters_is_not_a_closed_starter():
     # bite issue 403, 12-11: trawl Discussion 89 links Mohamed's merged PR 166 as the newest contributor's work,
     # and the sweep called it "offers issue 166 as a starter, but it's closed"

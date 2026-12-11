@@ -554,9 +554,10 @@ REF_ANY = re.compile(r"(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/
 
 
 # words in front of a starter word that describe a label instead of offering anything: "offered as a good first
-# issue", "labeled help wanted", "still wearing the starter label"
-DESCRIBED = re.compile(r"(?i)\b(?:offered|labell?ed|marked|tagged|flagged|filed|shown|listed|carr(?:y|ies|ied)|"
-                       r"wear(?:s|ing)?|took|take|taking)\s+(?:as\s+)?(?:(?:a|an|the)\s+)?$")
+# issue", "labeled help wanted", "still wearing the starter label", and words that say no offer is made: "no starter
+# issues for token errors", "skip filing starter issues" (PF issue 81, 12-11: a merged PR's title said that)
+DESCRIBED = re.compile(r"(?i)\b(?:offered|labell?ed|marked|tagged|flagged|filed|filing|shown|listed|carr(?:y|ies|ied)|"
+                       r"wear(?:s|ing)?|took|take|taking|no|not|never|without)\s+(?:as\s+)?(?:(?:a|an|the|any)\s+)?$")
 
 
 def offer(line):
@@ -578,7 +579,9 @@ def starter_sections(text):
             # only what comes after the offer on its own line: "trawl 148 (... offered as a starter)" earlier in
             # the line is a mention, not an offer (bite PR 405's own description, 12-11)
             j, chunk = i + 1, [lines[i][m.start():]]
-            while j < len(lines):
+            # a starter word inside a list item offers only that item, not the rest of the list under it (a list
+            # of merged PRs where one title mentions starter issues, PF issue 81, 12-11)
+            while j < len(lines) and not ITEM.match(lines[i]):
                 ln = lines[j]
                 if re.match(r"^\s{0,3}#{1,6}\s", ln):
                     break
