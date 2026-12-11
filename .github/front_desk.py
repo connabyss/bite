@@ -62,6 +62,7 @@ FUSE_MINUTES = 10      # a stranger waiting this long rings the doorbell
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
 CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history
+WAIT_RULE = 2  # bump when last_word changes: cached answers from an older rule are read again
 CLOSED_SHOWN_HOURS = 24  # and a closed item drops off the board this long after its close (no five-day-old merges)
 RING_WITHIN_HOURS = 24  # an older wait is on the board but doesn't wake anyone (the check-in's daily look has it)
 # a short "thanks!" after we closed it needs no answer
@@ -427,7 +428,8 @@ class Desk(cd.GitHub):
             key = item["html_url"]
             hit = cache.get(key)
             new_robot = robot_opened(item, now)
-            if hit and hit[0] == item["updated_at"] and len(hit) > 4:
+            # an entry saved under an older waiting rule is read again, so a rule change shows on the next pass
+            if hit and hit[0] == item["updated_at"] and len(hit) > 5 and hit[5] == WAIT_RULE:
                 found = (hit[1], parse(hit[2]), hit[3]) if hit[1] else None
                 picked_up = hit[4]
             else:
@@ -439,7 +441,7 @@ class Desk(cd.GitHub):
                 # a robot's new issue is picked up once CH or Claude says anything on it
                 picked_up = any(who in ANSWERERS for who, _at, _b in got[1][1:])
             new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
-                                                      [None, None, False]) + [picked_up]
+                                                      [None, None, False]) + [picked_up, WAIT_RULE]
             # checked every pass, after caching: the cache keeps the real answer (so a rollback of this rule needs no
             # cache flush), and only the board forgets a long-closed item
             if found and long_closed(item.get("closed_at"), found[1], now):

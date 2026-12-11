@@ -316,7 +316,8 @@ def test_a_pull_request_merged_days_ago_drops_off_the_board_even_from_the_cache(
 
     out, cache = Fake(None).waiting(NOW, {})
     assert out == {} and cache[pr["html_url"]][1] == "200msEthan"  # the cache keeps the real answer
-    cached = {pr["html_url"]: [pr["updated_at"], "200msEthan", "2026-12-06T07:00:00+00:00", True, False]}
+    cached = {pr["html_url"]: [pr["updated_at"], "200msEthan", "2026-12-06T07:00:00+00:00", True, False,
+                                fd.WAIT_RULE]}
     assert Fake(None).waiting(NOW, cached)[0] == {}
     fresh = dict(pr, created_at="2026-12-11T04:00:00Z", closed_at="2026-12-11T05:00:00Z",
                  updated_at="2026-12-11T05:00:00Z")  # merged an hour ago
@@ -644,3 +645,25 @@ def test_a_new_weekly_robot_has_not_missed_a_run_yet():
     assert Fake(None).overdue(repos, NOW, {})[0] == []
     created["at"] = (NOW - timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%SZ")  # two Mondays came and went
     assert "has never run" in Fake(None).overdue(repos, NOW, {})[0][0][2]
+
+
+def test_a_wait_cached_under_the_old_rule_is_read_again():
+    # CodeRabbit on 409: the cache lives in the board, so a merged PR saved as "waiting" by the old rule kept
+    # showing (and could ring) until it aged out
+    pr = {"html_url": "https://github.com/connabyss/connabyss/pull/88", "number": 88, "state": "closed",
+          "title": "fix(room)", "user": {"login": "mohamednabel91"}, "pull_request": {},
+          "repository_url": "https://api.github.com/repos/connabyss/connabyss",
+          "created_at": "2026-12-11T02:00:00Z", "updated_at": "2026-12-11T04:12:00Z",
+          "closed_at": "2026-12-11T03:38:00Z", "comments": 1}
+
+    class Fake(fd.Desk):
+        def search(self, q):
+            return [pr] if "is:pr" in q else []
+
+        def posts_for(self, item):
+            return "connabyss/connabyss", [("mohamednabel91", fd.parse(item["created_at"]), "the fix"),
+                                           ("github-actions[bot]", fd.parse("2026-12-11T04:12:00Z"), "Merged!")]
+
+    old = {pr["html_url"]: [pr["updated_at"], "mohamednabel91", "2026-12-11T02:00:00+00:00", True, False]}
+    out, cache = Fake(None).waiting(NOW, old)
+    assert out == {} and cache[pr["html_url"]][1] is None and cache[pr["html_url"]][-1] == fd.WAIT_RULE
