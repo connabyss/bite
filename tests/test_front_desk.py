@@ -265,3 +265,13 @@ def test_a_new_robot_issue_waits_for_a_look_and_rings_like_a_person():
     board = dict(issue, title=fd.TITLE)
     Fake.search = lambda self, q: [board] if "is:issue" in q else []
     assert Fake(None).waiting(NOW, {})[0] == {}  # the board itself never rings
+
+
+def test_a_new_board_is_opened_even_when_github_answers_without_a_link():
+    class Bare(FakeDesk):
+        def call(self, method, path, body=None):
+            self.patched.append((method, body))
+            return {}  # a POST answer with no html_url used to crash the run after the board was made
+    desk = Bare(ring_works=True)
+    fd.run(desk, False, False, now=NOW, ring_on=False)
+    assert [m for m, _b in desk.patched] == ["POST"]
