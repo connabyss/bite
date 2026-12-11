@@ -584,3 +584,13 @@ def test_a_starter_word_that_describes_a_label_is_not_an_offer():
     # a real offer later on the same line still counts, but only for what it offers
     offer = "See trawl issue 148 for context. Grab one: https://github.com/connabyss/trawl/issues/84"
     assert cd.starter_flags(offer, facts, "connabyss/bite") == ["offers connabyss/trawl#84 as a starter, but it's closed"]
+
+
+def test_a_merged_pull_request_named_near_starters_is_not_a_closed_starter():
+    # bite issue 403, 12-11: trawl Discussion 89 links Mohamed's merged PR 166 as the newest contributor's work,
+    # and the sweep called it "offers issue 166 as a starter, but it's closed"
+    merged = dict(CLOSED, pull_request=True)
+    facts = cd.Facts("", {}, issues(trawl_166=merged, trawl_84=CLOSED))
+    text = ("Good first issues:\n- [issue 84](https://github.com/connabyss/trawl/issues/84)\n"
+            "- Newest contributor: [mohamednabel91](https://github.com/connabyss/trawl/pull/166)")
+    assert cd.starter_flags(text, facts, "connabyss/trawl") == ["offers issue 84 as a starter, but it's closed"]
