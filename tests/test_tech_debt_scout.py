@@ -218,6 +218,13 @@ def test_a_function_closed_long_ago_can_be_filed_again(monkeypatch, tmp_path):
     assert tds.scout("x/y", tmp_path, dry=False) == ("new", 99)
 
 
+def test_main_has_a_message_for_every_status_scout_returns(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
+    for status in ("none", "open", "closed", "dry", "new"):
+        monkeypatch.setattr(tds, "scout", lambda repo, root, dry, status=status: (status, 7))
+        assert tds.main([]) == 0
+
+
 class _Patch:
     """Just enough of pytest's monkeypatch for running this file on its own."""
     def __init__(self):

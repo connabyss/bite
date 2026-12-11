@@ -162,7 +162,7 @@ def main(argv):
         return 0
     repo = os.environ["GITHUB_REPOSITORY"]
     what, n = scout(repo, Path(__file__).resolve().parent.parent, "--dry-run" in argv)
-    print({"none": "no functions found", "open": f"already open: #{n}", "dry": "dry run, nothing filed",
+    print({"none": "no functions found", "open": f"already open: #{n}", "closed": f"closed recently, skipped: #{n}", "dry": "dry run, nothing filed",
            "new": f"filed #{n}"}[what])
     return 0
 
