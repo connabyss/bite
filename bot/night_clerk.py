@@ -904,7 +904,11 @@ class Clerk:
                 self.gh.delete_comment(repo, mine["id"])
             elif mine:
                 self.log(f"[dry run] would delete {repo} comment {mine['id']}")
-            self.retire_legacy(repo, comments, mark, mine, number)
+            # an older one-job comment for this section is cleared too: "moved into the card" would point at nothing
+            for c in comments:
+                if c is not mine and c["user"]["login"] == self.cfg["bot_login"] \
+                        and (c.get("body") or "").lstrip().startswith(mark) and not self.cfg["dry_run"]:
+                    self.gh.delete_comment(repo, c["id"])
             return
         if mine:
             self.write(self.gh.patch, f"/repos/{repo}/issues/comments/{mine['id']}", {"body": card})

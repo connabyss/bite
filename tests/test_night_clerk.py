@@ -1444,3 +1444,13 @@ def test_delete_is_only_for_comments():
     with pytest.raises(ValueError):
         g.delete_comment("connabyss/bite", "5/../../pulls/7")
     assert g.extra_rules == ()
+
+
+def test_clearing_never_points_an_old_note_at_a_deleted_card():
+    # CodeRabbit on bite 423: deleting the card and then marking an older note "moved into the card" points nowhere
+    card = {"id": 80, "user": CLERK, "updated_at": NEW, "body": nc.CARD + "\n" + nc.explain_back.MARK + "\nold read"}
+    legacy = {"id": 81, "user": CLERK, "updated_at": NEW, "body": nc.explain_back.MARK + "\nolder read"}
+    gh = FakeGitHub(comments={7: [card, legacy]})
+    clerk(gh).post_or_edit("connabyss/bite", 7, "", nc.explain_back.MARK)
+    assert gh.writes == [("DELETE", "/repos/connabyss/bite/issues/comments/80", None),
+                         ("DELETE", "/repos/connabyss/bite/issues/comments/81", None)]
