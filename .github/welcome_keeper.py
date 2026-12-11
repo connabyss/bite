@@ -464,8 +464,8 @@ def report(repo: str, problems: list[str], dry: bool, unsure: bool = False):
             f"taken out before posting, so no stranger sees it, and the template needs a fix so the line can come "
             f"back. An edit GitHub refused means that post still shows its old text.\n\n"
             + "\n".join(f"- {p}" for p in problems)
-            + "\n\nTemplates live in `.github/welcome/`. This issue closes itself once a run posts everything with "
-              "every link checked.")
+            + "\n\nThe robot is `.github/workflows/welcome-keeper.yml`; templates live in `.github/welcome/`. This issue "
+              "closes itself once a run posts everything with every link checked.")
     if dry:
         print("\nREPORT:\n" + body)
         return
