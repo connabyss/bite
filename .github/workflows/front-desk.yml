@@ -17,7 +17,7 @@ on:
   issues:
     types: [reopened, closed, edited, labeled, unlabeled, assigned, unassigned]
   discussion:
-    types: [edited, closed, deleted]
+    types: [edited, deleted]   # GitHub has no "closed" discussion event; the 10-minute pass sees closes
   workflow_dispatch:
 
 permissions: {}
@@ -61,7 +61,8 @@ jobs:
           FIX_TOKEN: ${{ steps.app.outputs.token }}
           FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
         run: python3 .github/front_desk.py ${{ github.event.schedule == '5 * * * *' && '--full' || '' }}
-      - if: always()
+      # Stranger sweep's own off switch stops this re-check too
+      - if: always() && vars.STRANGER_SWEEP_OFF != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/stranger_sweep.py --if-open

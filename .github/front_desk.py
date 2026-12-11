@@ -71,8 +71,8 @@ WHY_CH = re.compile(r"(?i)\b(only (?:CH|you|connabyss)|needs? (?:CH|you|connabys
 BAD_CI = {"failure", "timed_out", "startup_failure", "action_required"}
 DISCUSSIONS = """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
   discussions(first: 10, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title url updatedAt
-    createdAt closed author { login } comments(last: 10) { nodes { author { login } createdAt body
-      replies(last: 5) { nodes { author { login } createdAt body } } } } } } } }"""
+    createdAt closed closedAt author { login } comments(first: 100) { totalCount nodes { author { login } createdAt
+      body replies(first: 50) { totalCount nodes { author { login } createdAt body } } } } } } } }"""
 
 
 def parse(ts):
@@ -116,8 +116,14 @@ def raw_body(body):
     text = (body or "").strip()
     if not text:
         return False
-    if text[0] in "{[":
+    if text[0] == "{":
         return True
+    if text[0] == "[":  # a JSON list is a dump; a Markdown link like [Background](url) is words
+        try:
+            json.loads(text)
+            return True
+        except ValueError:
+            pass
     if re.search(r'"(message|documentation_url|status)"\s*:', text) and len(cd.prose_only(text).split()) < 25:
         return True
     fenced = sum(len(m.group(0)) for m in re.finditer(r"(?ms)^```.*?^```", text))
@@ -186,7 +192,7 @@ def to_ring(waiting, rung, now):
         key = f"{item}@{since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
         times = rung.get(key, [])
         waited = minutes(now, since)
-        if waited > RING_WITHIN_HOURS * 60 and not times:
+        if waited > RING_WITHIN_HOURS * 60:  # too old to wake anyone, however many rings it had
             new[key] = times
             continue
         due = 1 if waited >= FUSE_MINUTES else 0
@@ -241,7 +247,8 @@ def render(rows, state, now, errors=()):
     if errors:
         lines += ["", f"<sub>This run couldn't read everything ({len(errors)} failed read"
                   f"{'' if len(errors) == 1 else 's'}; see the workflow log), so the list may be short.</sub>"]
-    lines.append(f"<!-- front-desk-state {json.dumps(state, sort_keys=True)} -->")
+    # escaped so a contributor's title can never close the comment or fake a second state block
+    lines.append(f"<!-- front-desk-state {json.dumps(state, sort_keys=True).replace('<', chr(92) + 'u003c').replace('>', chr(92) + 'u003e')} -->")
     return "\n".join(lines)
 
 
@@ -268,7 +275,8 @@ class Desk(cd.GitHub):
             raise Incomplete(f"GraphQL: {got['errors'][0].get('message', got['errors'])}")
         return got.get("data") or {}
 
-    def pages(self, path, cap=5):
+    def pages(self, path, cap=5, strict=False):
+        """Up to cap pages of 100. strict: raise Incomplete instead of returning a cut-off list."""
         got, sep = [], "&" if "?" in path else "?"
         for page in range(1, cap + 1):
             batch = self.call("GET", f"{path}{sep}per_page=100&page={page}") or []
@@ -277,6 +285,8 @@ class Desk(cd.GitHub):
             got += batch
             if len(batch) < 100:
                 return got
+        if strict:
+            raise Incomplete(f"more than {cap * 100} results at {path}")
         return got
 
     def safely(self, what, fn, default):
@@ -301,13 +311,13 @@ class Desk(cd.GitHub):
         n = item["number"]
         posts = [((item.get("user") or {}).get("login"), parse(item["created_at"]), item.get("body") or "")]
         if item.get("comments"):
-            for c in self.pages(f"/repos/{repo}/issues/{n}/comments"):
+            for c in self.pages(f"/repos/{repo}/issues/{n}/comments", strict=True):
                 posts.append(((c.get("user") or {}).get("login"), parse(c["created_at"]), c.get("body") or ""))
         if item.get("pull_request"):
-            for r in self.pages(f"/repos/{repo}/pulls/{n}/reviews"):
+            for r in self.pages(f"/repos/{repo}/pulls/{n}/reviews", strict=True):
                 if r.get("submitted_at"):
                     posts.append(((r.get("user") or {}).get("login"), parse(r["submitted_at"]), r.get("body") or "x"))
-            for c in self.pages(f"/repos/{repo}/pulls/{n}/comments"):
+            for c in self.pages(f"/repos/{repo}/pulls/{n}/comments", strict=True):
                 posts.append(((c.get("user") or {}).get("login"), parse(c["created_at"]), c.get("body") or ""))
         return repo, posts
 
@@ -347,12 +357,19 @@ class Desk(cd.GitHub):
             for d in ((data.get("repository") or {}).get("discussions") or {}).get("nodes") or []:
                 if parse(d["updatedAt"]) < cutoff:
                     continue
+                cs = d.get("comments") or {}
+                if (cs.get("totalCount") or 0) > len(cs.get("nodes") or []) or any(
+                        ((c.get("replies") or {}).get("totalCount") or 0) > len((c.get("replies") or {}).get("nodes") or [])
+                        for c in cs.get("nodes") or []):
+                    self.errors.append(f"{name} Discussion {d['number']}: too long to read whole, skipped")
+                    continue
                 posts = [((d.get("author") or {}).get("login"), parse(d["createdAt"]), "x")]
                 for c in (d.get("comments") or {}).get("nodes") or []:
                     posts.append(((c.get("author") or {}).get("login"), parse(c["createdAt"]), c.get("body")))
                     for rp in (c.get("replies") or {}).get("nodes") or []:
                         posts.append(((rp.get("author") or {}).get("login"), parse(rp["createdAt"]), rp.get("body")))
-                found = last_word(posts, closed=d.get("closed"))
+                found = last_word(posts, closed=d.get("closed"),
+                                  closed_at=parse(d["closedAt"]) if d.get("closedAt") else None)
                 if found:
                     out[d["url"]] = self.row(f"{name} Discussion {d['number']}", d["url"], found, now, d.get("title"))
         return out
@@ -399,11 +416,24 @@ class Desk(cd.GitHub):
         for r in repos:
             repo, branch = r["full_name"], r.get("default_branch") or "main"
             got = self.safely(f"{r['name']} runs", lambda: self.call(
-                "GET", f"/repos/{repo}/actions/runs?branch={branch}&per_page=40&exclude_pull_requests=true"), {})
+                "GET", f"/repos/{repo}/actions/runs?branch={branch}&per_page=100&exclude_pull_requests=true"), {})
             latest = {}
             for run in (got or {}).get("workflow_runs") or []:
                 if run.get("event") in ("push", "schedule", "workflow_dispatch") and run.get("status") == "completed":
                     latest.setdefault(run["name"], run)
+            # a daily workflow can sit behind 100 runs of a busy one: ask each missing workflow for its own latest
+            flows = self.safely(f"{r['name']} workflows", lambda: self.call(
+                "GET", f"/repos/{repo}/actions/workflows?per_page=100"), {})
+            for wf in (flows or {}).get("workflows") or []:
+                if wf.get("state") != "active" or wf.get("name") in latest:
+                    continue
+                own = self.safely(f"{r['name']} {wf.get('name')} runs", lambda wf=wf: self.call(
+                    "GET", f"/repos/{repo}/actions/workflows/{wf['id']}/runs?branch={branch}&status=completed"
+                           "&per_page=5&exclude_pull_requests=true"), {})
+                for run in (own or {}).get("workflow_runs") or []:
+                    if run.get("event") in ("push", "schedule", "workflow_dispatch"):
+                        latest.setdefault(run["name"], run)
+                        break
             for wf, run in sorted(latest.items()):
                 if run.get("conclusion") in ("failure", "timed_out", "startup_failure"):
                     rows.append((f"{r['name']} {branch}", run["html_url"],
@@ -415,10 +445,13 @@ class Desk(cd.GitHub):
         """Rows for robot issues, after taking a starter label off a robot failure itself when fixer (a GitHub
         client with issue write on that repo) is given. Fixed ones go in self.fixed instead of the rows."""
         rows = []
+        day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for i in self.search(f"user:{OWNER} is:issue is:open archived:false"):
             repo = i["repository_url"].split("/repos/", 1)[1]
             label = f"{repo.split('/')[1]} issue {i['number']}"
-            if (i.get("user") or {}).get("login") in ROBOTS and OWNER in [a.get("login") for a in i.get("assignees") or []]:
+            # robots assign when they file, so "filed in the last day" keeps this count to the last 24 h
+            if ((i.get("user") or {}).get("login") in ROBOTS and i.get("created_at", "") >= day_ago
+                    and OWNER in [a.get("login") for a in i.get("assignees") or []]):
                 self.ch_asks.append((i["user"]["login"], i["html_url"]))
             for flag in robot_issue_flags(i):
                 if flag.startswith("is offered to strangers") and fixer:
@@ -472,7 +505,8 @@ class Desk(cd.GitHub):
 
     def doorbell(self):
         for p in self.pages(f"/repos/{HOME}/pulls?state=open", cap=2):
-            if (p.get("title") or "").startswith(DOORBELL_TITLE):
+            # only CH's own doorbell counts (Claude's cloud pull requests are his too), never a stranger's look-alike
+            if (p.get("title") or "").startswith(DOORBELL_TITLE) and (p.get("user") or {}).get("login") == OWNER:
                 return p["number"]
         return None
 
@@ -488,9 +522,12 @@ class Desk(cd.GitHub):
 
 def run(desk, full, dry, now=None, fixer=None, ring_on=False):
     now = now or datetime.now(timezone.utc)
-    issue = desk.safely("board issue", desk.board_issue, None)
-    m = STATE_RE.search((issue or {}).get("body") or "")
-    state = json.loads(m.group(1)) if m else {}
+    issue = desk.safely("board issue", desk.board_issue, False)  # False: the lookup failed; None: no board yet
+    found = STATE_RE.findall((issue or {}).get("body") or "")
+    try:
+        state = json.loads(found[-1]) if found else {}  # the real state is always the last block
+    except ValueError:
+        state = {}
     repos = desk.safely("repo list", desk.repos, [])
     # findings re-check on every pass until they clear, so a fix shows within minutes, not at the next hourly pass
     full = full or any(state.get("slow", {}).get(k) for k in ("main", "robots", "slips"))
@@ -538,6 +575,9 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
     if dry:
         print(body)
         print("would ring:", ring_keys)
+        return body, ring_keys
+    if issue is False:  # never open a second board because one read failed
+        print("couldn't look up the board this pass, so it wasn't written:\n" + body)
         return body, ring_keys
     if issue:
         old = issue.get("body") or ""

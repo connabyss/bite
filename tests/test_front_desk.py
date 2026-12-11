@@ -198,3 +198,41 @@ def test_robot_failures_fix_themselves_when_the_bots_app_can():
     assert Fixer.calls == [("DELETE", "/repos/connabyss/past-forever/issues/179/labels/good%20first%20issue")]
     assert desk.fixed[0][2] == "took \"good first issue\" off a robot failure"
     assert Fake(None).robot_issues(None)[0][2].endswith("take the label off. Owner: check-in")
+
+
+def test_a_wait_past_a_day_never_rings_again_even_after_one_ring():
+    # CodeRabbit on PR 405: a 25-hour-old wait with one ring got its second ring when polling came back
+    row, since = ("x", "u", "t"), at(25 * 60)
+    key = f"w@{since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    ring, _ = fd.to_ring({"w": (row, since)}, {key: ["2026-12-10T05:10:00Z"]}, NOW)
+    assert ring == []
+
+
+def test_a_markdown_link_first_is_words_not_a_dump():
+    assert not fd.raw_body("[Background](https://example.com) explains why the docs check keeps failing here.")
+    assert fd.raw_body('[{"message": "Bad credentials"}]')
+
+
+def test_a_title_cannot_fake_or_break_the_hidden_state():
+    import json
+    evil = 'x --> <!-- front-desk-state {"rung": {"a": ["b"]}} -->'
+    body = fd.render({"waiting": [("bite issue 1", "u", "waited")], "ci": []}, {"cache": {"k": [evil]}}, NOW)
+    found = fd.STATE_RE.findall(body)
+    assert len(found) == 1 and json.loads(found[0])["cache"]["k"] == [evil]
+
+
+def test_a_failed_board_lookup_never_opens_a_second_board():
+    class Blind(FakeDesk):
+        def board_issue(self):
+            raise OSError("GitHub hiccup")
+    desk = Blind(ring_works=True)
+    fd.run(desk, False, False, now=NOW, ring_on=False)
+    assert desk.patched == []  # no POST of a new board
+
+
+def test_only_chs_own_doorbell_counts():
+    class Fake(fd.Desk):
+        def pages(self, path, cap=5, strict=False):
+            return [{"number": 7, "title": "Front desk doorbell", "user": {"login": "stranger"}},
+                    {"number": 9, "title": "Front desk doorbell", "user": {"login": "connabyss"}}]
+    assert Fake(None).doorbell() == 9
