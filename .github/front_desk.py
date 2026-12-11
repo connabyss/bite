@@ -219,6 +219,11 @@ def to_ring(waiting, rung, now):
             ring.append(item)
             times = times + [now.strftime("%Y-%m-%dT%H:%M:%SZ")]
         new[key] = times
+    # a wait that left the board (closed a day ago) keeps its ring history for two days, so if it comes back (a
+    # reopen) it never rings a third time
+    for key, times in rung.items():
+        if key not in new and times and minutes(now, parse(times[-1])) <= 2 * RING_WITHIN_HOURS * 60:
+            new[key] = times
     return ring, new
 
 
@@ -385,10 +390,12 @@ class Desk(cd.GitHub):
                                   closed_at=parse(item["closed_at"]) if item.get("closed_at") else None)
                 # a robot's new issue is picked up once CH or Claude says anything on it
                 picked_up = any(who in ANSWERERS for who, _at, _b in got[1][1:])
-            if found and long_closed(item.get("closed_at"), now):  # checked every pass: the cache can't see time pass
-                found = None
             new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
                                                       [None, None, False]) + [picked_up]
+            # checked every pass, after caching: the cache keeps the real answer (so a rollback of this rule needs no
+            # cache flush), and only the board forgets a long-closed item
+            if found and long_closed(item.get("closed_at"), now):
+                found = None
             repo = item["repository_url"].rsplit("/", 1)[1]
             kind = "PR" if item.get("pull_request") else "issue"
             if found:

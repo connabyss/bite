@@ -294,7 +294,8 @@ def test_a_pull_request_merged_days_ago_drops_off_the_board_even_from_the_cache(
             return "connabyss/trawl", [("200msEthan", fd.parse(item["created_at"]), "here it is"),
                                        ("github-actions[bot]", fd.parse(item["closed_at"]), "Merged!")]
 
-    assert Fake(None).waiting(NOW, {})[0] == {}
+    out, cache = Fake(None).waiting(NOW, {})
+    assert out == {} and cache[pr["html_url"]][1] == "200msEthan"  # the cache keeps the real answer
     cached = {pr["html_url"]: [pr["updated_at"], "200msEthan", "2026-12-06T07:00:00+00:00", True, False]}
     assert Fake(None).waiting(NOW, cached)[0] == {}
     fresh = dict(pr, created_at="2026-12-11T04:00:00Z", closed_at="2026-12-11T05:00:00Z",
@@ -332,3 +333,27 @@ def test_the_board_lives_in_a_closed_issue():
 
     fd.run(Fake(None), False, False, now=NOW)
     assert calls[-1][0] == "PATCH" and calls[-1][2]["state"] == "closed"
+
+
+def test_a_discussion_closed_a_day_ago_drops_off_but_a_fresh_close_stays():
+    def disc(n, closed_at):
+        return {"number": n, "url": f"https://github.com/connabyss/trawl/discussions/{n}", "title": "q",
+                "createdAt": "2026-12-10T04:00:00Z", "updatedAt": closed_at, "closed": True, "closedAt": closed_at,
+                "author": {"login": "stranger"}, "comments": {"totalCount": 0, "nodes": []}}
+
+    class Fake(fd.Desk):
+        def graphql(self, query, **variables):
+            return {"repository": {"discussions": {"nodes": [disc(1, "2026-12-10T05:00:00Z"),
+                                                             disc(2, "2026-12-11T05:00:00Z")]}}}
+
+    out = Fake(None).discussions_waiting([{"has_discussions": True, "full_name": "connabyss/trawl"}], NOW)
+    assert list(out) == ["https://github.com/connabyss/trawl/discussions/2"]
+
+
+def test_a_wait_that_left_the_board_keeps_its_rings_so_a_reopen_never_rings_a_third_time():
+    key = f"u@{at(300).strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    rung = {key: [at(290).strftime("%Y-%m-%dT%H:%M:%SZ"), at(180).strftime("%Y-%m-%dT%H:%M:%SZ")]}
+    _ring, kept = fd.to_ring({}, rung, NOW)
+    assert kept == rung
+    ring, _ = fd.to_ring({"u": (("l", "u", "t"), at(300))}, kept, NOW)
+    assert ring == []
