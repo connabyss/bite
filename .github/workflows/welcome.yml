@@ -211,7 +211,7 @@ jobs:
               if taken=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[] | "\(.title) \(.body)"' 2>/dev/null); then
                 taken=" $(printf '%s' "$taken" | grep -oE '#[0-9]+' | tr -d '#' | tr '\n' ' ')"
                 open=$(printf '%s\n' "$open" | while IFS=$'\t' read -r num rest; do
-                  case "$taken" in *" $num "*) ;; *) [ -n "$num" ] && printf '%s\t%s\n' "$num" "$rest" ;; esac
+                  if [ -n "$num" ] && [[ $taken != *" $num "* ]]; then printf '%s\t%s\n' "$num" "$rest"; fi
                 done)
               else
                 open=""
