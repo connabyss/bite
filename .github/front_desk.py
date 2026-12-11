@@ -267,6 +267,7 @@ def to_ring(waiting, rung, now):
 
 
 BOARD_SEARCH = (f"https://github.com/{HOME}/issues?q=" + "is%3Aissue+in%3Atitle+%22Front+desk%22")  # finds it closed too
+STAMP_RE = r"Board as of \d{4}-\d\d-\d\d \d\d:\d\d UTC"  # the stamp only, never the hidden state after it
 SHOWN = 5  # rows in the board's table; the rest fold away (CH 12-11, on the first 27-row board: "goddamn lol")
 ORDER = ("ci", "waiting", "robots", "slips", "overdue", "older")  # most urgent first; "older" = waits past a day
 
@@ -343,7 +344,7 @@ def render(rows, state, now, errors=()):
 
 def same_board(old, new):
     """True when two boards differ only in their time stamp and the ring times (no need to edit)."""
-    strip = lambda b: re.sub(r"Board as of [^(]*", "", STATE_RE.sub("", b or ""))
+    strip = lambda b: re.sub(STAMP_RE, "", STATE_RE.sub("", b or ""))
     return strip(old) == strip(new)
 
 
@@ -556,7 +557,7 @@ class Desk(cd.GitHub):
     def overdue(self, repos, now, crons, nudge=None):
         """Robots (workflows with a schedule) whose last run is over twice their schedule ago. GitHub drops many
         scheduled runs (12-11: hourly ones ran 1 to 4 times a day), so where it can, it starts one itself
-        (nudge(repo, workflow_id) -> True) and says so. crons: {workflow id: [updated_at, [cron], dispatchable]},
+        (nudge(repo, workflow_id, branch) -> True) and says so. crons: {workflow id: [updated_at, [cron], dispatchable]},
         a cache, so each file is read only when it changes. Returns (rows, fixed, new cache)."""
         rows, fixed, cache = [], [], {}
         for r in repos:
@@ -593,8 +594,10 @@ class Desk(cd.GitHub):
                     continue
                 said = "has never run" if since is None else f"last ran {age(since)} ago"
                 what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
-                if hit[2] and nudge and self.safely(f"start {wf.get('name')}", lambda wf=wf: nudge(repo, wf["id"]),
-                                                     False):
+                # only robots due at least daily: a weekly one (CodeQL, scorecard) is reported, since a hand start
+                # could cancel a scan already running; it starts on the branch whose file and history were checked
+                if hit[2] and nudge and gap <= 1440 and self.safely(
+                        f"start {wf.get('name')}", lambda wf=wf: nudge(repo, wf["id"], branch), False):
                     fixed.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or "",
                                   what + ", so it started a run itself"))
                     continue
@@ -705,7 +708,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
                 "robots": desk.safely("robot issues", lambda: desk.robot_issues(None if dry else fixer), []),
                 "slips": desk.slips(repos, now)}
         o_rows, o_fixed, crons = desk.safely("stopped robots", lambda: desk.overdue(
-            repos, now, state.get("crons", {}), None if dry else nudge), ([], [], state.get("crons", {})))
+            repos, now, state.get("crons", {}), None if dry else nudge),
+            ([tuple(r) for r in state.get("slow", {}).get("overdue", [])], [], state.get("crons", {})))  # keep last
         slow["overdue"] = o_rows
         desk.fixed += o_fixed
         slow["load"] = [list(a) for a in desk.ch_asks]
@@ -754,8 +758,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
     if issue:
         old = issue.get("body") or ""
         if same_board(old, body):  # only the hidden state moved: keep the old stamp, so it says when the list did
-            stamp = re.search(r"Board as of [^(]*", old)
-            body = re.sub(r"Board as of [^(]*", lambda _m: stamp.group(0), body, count=1) if stamp else body
+            stamp = re.search(STAMP_RE, old)
+            body = re.sub(STAMP_RE, lambda _m: stamp.group(0), body, count=1) if stamp else body
         if body != old or issue.get("state") != "closed":
             desk.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"body": body, "state": "closed"})
     else:  # a closed issue: off the repo's open list, so strangers don't land on it, but one link away for us
@@ -774,13 +778,12 @@ def main(argv=None):
     fix = os.environ.get("FIX_TOKEN")  # the bots app's token: write on the repos it's installed on
     own, other = os.environ.get("GITHUB_TOKEN"), os.environ.get("NUDGE_TOKEN")  # NUDGE: the app with actions write
 
-    def nudge(repo, workflow_id):
+    def nudge(repo, workflow_id, branch):
         """Start one run of a robot GitHub's cron skipped. Here with this job's token; elsewhere only if the bots
         app may run Actions there (no NUDGE_TOKEN: it reports instead)."""
         token = own if repo == HOME else other
         if not token:
             return False
-        branch = (Desk(token).call("GET", f"/repos/{repo}") or {}).get("default_branch") or "main"
         Desk(token).call("POST", f"/repos/{repo}/actions/workflows/{workflow_id}/dispatches", {"ref": branch})
         return True
 

@@ -1,6 +1,7 @@
 """Offline checks for .github/front_desk.py (the 10-minute look for anyone waiting on us), built from the slips
 CH caught himself on 12-11."""
 import importlib.util
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -422,6 +423,7 @@ def test_the_desk_starts_its_own_next_pass_instead_of_trusting_cron():
     assert "sleep 420" in nxt and "workflow_dispatch:" in wf
     sweep = wf.split("\n  sweep:\n", 1)[1].split("\n  next:\n")[0]
     assert "actions: write" not in sweep  # only the desk may start workflows
+    assert "FRONT_DESK_OFF" in sweep  # the desk's off switch stops the sweep re-check too
     assert "cancel-in-progress: false" in wf  # one run waits at most; a newer one replaces it, so chains never pile up
 
 
@@ -455,7 +457,7 @@ def test_a_robot_cron_skipped_is_started_here_and_reported_elsewhere():
 
     repos = [{"name": "bite", "full_name": "connabyss/bite"}, {"name": "trawl", "full_name": "connabyss/trawl"}]
     nudged = []
-    rows, fixed, cache = Fake(None).overdue(repos, NOW, {}, lambda repo, wid: nudged.append(repo) or repo == fd.HOME)
+    rows, fixed, cache = Fake(None).overdue(repos, NOW, {}, lambda repo, wid, branch: nudged.append(repo) or (branch == "main" and repo == fd.HOME))
     assert nudged == ["connabyss/bite", "connabyss/trawl"]
     assert [f[0] for f in fixed] == ["bite welcome"] and "started a run itself" in fixed[0][2]
     assert len(rows) == 1 and rows[0][0] == "trawl welcome" and "last ran 6 h 40 min ago" in rows[0][2]
@@ -526,8 +528,52 @@ def test_a_robot_is_never_started_on_a_guess_or_when_its_hand_start_is_a_dry_run
 
     repos = [{"name": "bite", "full_name": "connabyss/bite"}]
     nudged = []
-    assert Fake(None).overdue(repos, NOW, {}, lambda r, w: nudged.append(r) or True)[:2] == ([], [])  # unreadable
+    assert Fake(None).overdue(repos, NOW, {}, lambda r, w, b: nudged.append(r) or True)[:2] == ([], [])  # unreadable
     runs["answer"] = {"workflow_runs": []}
-    rows, fixed, _ = Fake(None).overdue(repos, NOW, {}, lambda r, w: nudged.append(r) or True)
+    rows, fixed, _ = Fake(None).overdue(repos, NOW, {}, lambda r, w, b: nudged.append(r) or True)
     assert nudged == [] and fixed == [] and "has never run" in rows[0][2]  # reported, not started as a dry run
     assert fd.cron_gap(["0 0 1 * *"]) is None  # monthly: no call
+
+
+
+def test_a_new_board_is_closed_right_after_it_opens():
+    calls = []
+
+    class Fake(FakeDesk):
+        def call(self, method, path, body=None):
+            calls.append((method, path, body))
+            return {"number": 501} if method == "POST" else {}
+
+    fd.run(Fake(ring_works=True), False, False, now=NOW)
+    writes = [(m, p, b) for m, p, b in calls if m in ("POST", "PATCH")]
+    assert writes[-1] == ("PATCH", f"/repos/{fd.HOME}/issues/501", {"state": "closed"})
+
+
+def test_a_quiet_board_still_saves_its_new_hidden_state():
+    # CodeRabbit on 406: the old stamp pattern ran to the first "(", which the new footer no longer has, so keeping
+    # the old stamp also copied the old hidden state back and the new state was never saved
+    old = fd.render({"waiting": []}, {"last_full": "old"}, NOW - timedelta(hours=2))
+    new = fd.render({"waiting": []}, {"last_full": "new"}, NOW)
+    assert fd.same_board(old, new)
+    stamp = re.search(fd.STAMP_RE, old).group(0)
+    kept = re.sub(fd.STAMP_RE, lambda _m: stamp, new, count=1)
+    assert '"last_full": "new"' in kept and "04:00 UTC" in kept
+
+
+def test_a_weekly_robot_is_reported_never_started():
+    import base64
+    weekly = base64.b64encode(b'on:\n  schedule:\n    - cron: "41 7 * * 1"\n  workflow_dispatch:\n').decode()
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 4, "name": "codeql", "state": "active", "path": ".github/workflows/c.yml",
+                                       "updated_at": "u"}]}
+            if "/contents/" in path:
+                return {"content": weekly}
+            return {"workflow_runs": []}
+
+    nudged = []
+    rows, fixed, _ = Fake(None).overdue([{"name": "bite", "full_name": "connabyss/bite", "default_branch": "dev"}],
+                                        NOW, {}, lambda r, w, b: nudged.append(b) or True)
+    assert nudged == [] and fixed == [] and "codeql" in rows[0][2]

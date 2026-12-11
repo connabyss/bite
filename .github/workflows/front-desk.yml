@@ -84,7 +84,9 @@ jobs:
   sweep:
     needs: desk
     # Stranger sweep's own off switch stops this re-check too
-    if: always() && github.repository == 'connabyss/bite' && vars.STRANGER_SWEEP_OFF != 'true'
+    if: >-
+      always() && github.repository == 'connabyss/bite' && vars.FRONT_DESK_OFF != 'true' &&
+      vars.STRANGER_SWEEP_OFF != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:  # the same as stranger-sweep.yml
