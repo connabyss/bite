@@ -460,7 +460,7 @@ def event(st, now, kind, f, note=""):
 
 
 def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda repo: False,
-        notes_fix=lambda repo: False):
+        notes_fix=lambda repo: False, clock=None):
     """One sort pass over every repo. gh_for(repo) is the night shift's client (may merge, update a branch, ask
     GraphQL); fixer(f, verdict) runs night_fix.py on one of our own pull requests and
     returns {"kind", "line"} or None.
@@ -470,6 +470,8 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
         return []
     st["next_sort"] = now + every
     dry_run, lines, board = bool(cfg.get("dry_run", True)), [], []
+    clock = clock or (lambda: now)  # the live bot passes time.time: earlier jobs in a pass can take many minutes
+    keep = set()  # seen_heads entries to keep: every PR in a listing that read, plus every repo that didn't
     for repo in cfg.get("night_sort_repos") or []:
         repo = repo.lower()
         try:
@@ -477,7 +479,9 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
             open_prs = gh.pages(f"/repos/{repo}/pulls?state=open&sort=created&direction=asc", 3)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             log(f"~ night shift: couldn't list {repo}'s pull requests this pass: {e}")
+            keep |= {k for k in st.get("seen_heads") or {} if k.startswith(repo + "#")}
             continue
+        keep |= {f"{repo}#{p.get('number')}" for p in open_prs}
         merged = in_flight = False
         for p in open_prs:
             if stopped():
@@ -489,9 +493,9 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                 seen = st.setdefault("seen_heads", {})
                 key = f"{repo}#{f['pr']}"
                 if (seen.get(key) or [None])[0] != f["sha"]:
-                    seen[key] = [f["sha"], now]
+                    seen[key] = [f["sha"], clock()]
                 f["pushed"] = max(f.get("pushed") or 0, seen[key][1])
-                v = sort(f, cfg, now)
+                v = sort(f, cfg, clock())
                 board.append({**{k: f.get(k) for k in ("repo", "pr", "title", "url", "author", "sha", "opened", "draft")},
                               **v})
                 if v["bucket"] == "merge" and not merged:
@@ -532,10 +536,8 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
                 log(f"~ night shift: {repo}#{p.get('number')} skipped this pass: {e}")
     st["sorted"] = {"t": now, "board": board}
-    listed = {f"{b['repo']}#{b['pr']}" for b in board}
-    for key in [k for k in st.get("seen_heads") or {} if k not in listed and k.split("#")[0] in
-                [r.lower() for r in cfg.get("night_sort_repos") or []]]:
-        del st["seen_heads"][key]  # closed or merged
+    for key in [k for k in st.get("seen_heads") or {} if k not in keep]:
+        del st["seen_heads"][key]  # closed or merged (a PR whose read failed this pass is still listed, so kept)
     return lines
 
 

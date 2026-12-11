@@ -198,12 +198,12 @@ def suite(box, cfg_repo):
 def model_fix(box, f, cfg_repo, ask, log, first_output, system=FIX_SYSTEM, intro="Failing test output (end)"):
     """Up to MAX_TRIES rounds of: the model proposes edits, the full suite judges. Returns (passed, why)."""
     pr_files = {x["filename"] for x in f["files"] if not TEST_FILE.search(x["filename"])}
-    sources = ""
-    for path in sorted(pr_files):
-        if (box.dir / path).is_file() and not NEVER_TOUCH.search(path):
-            sources += f"\n--- {path}\n{box.read(path)[:8000]}"
     output, why = first_output, "no edits"
     for n in range(1, MAX_TRIES + 1):
+        sources = ""  # read again each try: the model has no memory, so it must see its own last edit
+        for path in sorted(pr_files):
+            if (box.dir / path).is_file() and not NEVER_TOUCH.search(path):
+                sources += f"\n--- {path}\n{box.read(path)[:8000]}"
         try:
             answer = ask(system, f"{intro}:\n{output}\n\nFiles you may change:{sources[:16000]}", EDIT_SCHEMA)
         except (OSError, ValueError, KeyError) as e:
@@ -334,8 +334,10 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
             if p.get("state") != "open" or head != rec["after"]:
                 st["fix_watch"].remove(rec)  # merged, closed, never pushed, or pushed past: nothing of ours to undo
                 continue
-            state, red = night_sort.check_state(*night_sort.check_runs(gh, repo, head),
-                                                night_sort.commit_statuses(gh, repo, head))
+            runs, total = night_sort.check_runs(gh, repo, head)
+            state, red = night_sort.check_state(runs, total)
+            if state != "red":  # a finished red check run undoes it at once; statuses only add more ways to be red
+                state, red = night_sort.check_state(runs, total, night_sort.commit_statuses(gh, repo, head))
             if state == "waiting":
                 continue
             if state == "green":

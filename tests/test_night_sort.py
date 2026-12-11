@@ -1,8 +1,10 @@
 """night_sort.py + night_fix.py: the night shift sorts every open pull request itself (merge / fix / wait / hold),
 merges at most one per repo per pass pinned to the commit it checked, tries fixes on our own pull requests only in
 a sandbox where the full test suite judges, and pings the owner once a day. No key, no network: GitHub is faked."""
+import json
 import sys
 import time
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1241,3 +1243,130 @@ def test_notes_fixes_stay_off_unless_the_repo_turns_notes_fixes_on(tmp_path):
     cfg = {"night_fix": {REPO: {"test": "TESTS", "model_fix": True}}, "night_fix_dir": tmp_path}
     assert nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", cfg, None, print, lambda: False, {},
                   r) is None and r.cmds == []
+
+
+
+# ---------------------------------------------------------------- CodeRabbit round 2
+
+def test_the_quiet_clock_reads_a_fresh_time_not_the_start_of_the_pass():
+    gh = GH({1: pr(1)})
+    t = [NOW + 35 * 60]  # earlier jobs in this pass took 35 minutes
+    st = {}
+    so.run({**CFG, "quiet_minutes": 20}, st, NOW, print, lambda r: gh, lambda f, v: None, lambda: False, ns.NEVER,
+           "connabyss", lambda r: True, clock=lambda: t[0])
+    assert st["seen_heads"][f"{REPO}#1"][1] == NOW + 35 * 60
+    st["next_sort"] = 0
+    t[0] = NOW + 36 * 60  # one real minute after it was first seen
+    so.run({**CFG, "quiet_minutes": 20}, st, NOW + 36 * 60, print, lambda r: gh, lambda f, v: None, lambda: False,
+           ns.NEVER, "connabyss", lambda r: True, clock=lambda: t[0])
+    assert not [c for c in gh.calls if c[0] == "PUT"]
+
+
+def test_a_pr_whose_read_failed_or_a_repo_that_wouldnt_list_keeps_its_quiet_clock():
+    gh = GH({1: pr(1)})
+    st = {"seen_heads": {f"{REPO}#1": [SHA, NOW - 60], "connabyss/trawl#5": [SHA, NOW - 60],
+                         f"{REPO}#9": [SHA, NOW - 60]}}
+    gh.graphql = lambda q, v: (_ for _ in ()).throw(OSError("timeout"))  # PR 1's facts fail this pass
+
+    def gh_for(repo):
+        if repo == "connabyss/trawl":
+            raise OSError("down")
+        return gh
+    so.run({**CFG, "night_sort_repos": [REPO, "connabyss/trawl"]}, st, NOW, print, gh_for, lambda f, v: None,
+           lambda: False, ns.NEVER, "connabyss")
+    assert set(st["seen_heads"]) == {f"{REPO}#1", "connabyss/trawl#5"}  # PR 9 is gone from the listing: pruned
+
+
+class Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return json.dumps(self.data).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_a_status_read_the_token_may_not_make_falls_back_to_the_public_api(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout=30):
+        seen.append(req.full_url)
+        return Resp({"statuses": [{"context": "ci/legacy", "state": "failure"}], "total_count": 1})
+    monkeypatch.setattr(so.urllib.request, "urlopen", urlopen)
+
+    class NoPerm:
+        def get(self, path):
+            raise urllib.error.HTTPError(path, 403, "Resource not accessible by integration", {}, None)
+    got = so.commit_statuses(NoPerm(), REPO, SHA)
+    assert got == [{"context": "ci/legacy", "state": "failure"}]
+    assert seen == [f"https://api.github.com/repos/{REPO}/commits/{SHA}/status?per_page=100&page=1"]
+
+
+def test_when_both_status_reads_fail_the_pr_is_skipped_and_never_merged(monkeypatch):
+    def urlopen(req, timeout=30):
+        raise urllib.error.URLError("rate limited")
+    monkeypatch.setattr(so.urllib.request, "urlopen", urlopen)
+    gh = GH({1: pr(1)})
+    old = gh.get
+
+    def get(path):
+        if "/status?" in path:
+            raise urllib.error.HTTPError(path, 403, "no", {}, None)
+        return old(path)
+    gh.get = get
+    st, logs, _ = sort_pass(gh)
+    assert not [c for c in gh.calls if c[0] == "PUT"] and any("skipped this pass" in x for x in logs)
+
+
+def test_the_fix_watch_undoes_a_fix_whose_runs_are_green_but_a_commit_status_is_red(tmp_path):
+    after = "f" * 40
+    rec = {"repo": REPO, "pr": 1, "branch": "b", "before": SHA, "after": after, "kind": "lint", "why": "w",
+           "title": "t", "url": "u"}
+    gh = GH({1: pr(1, sha=after)})
+    gh.statuses = [{"context": "ci/legacy", "state": "error"}]
+    st = {"fix_watch": [dict(rec)]}
+    r = Runner(sha=after)
+    nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
+    assert len(pushes(r)) == 1 and st["fix_watch"] == []
+    gh.statuses = [{"context": "ci/legacy", "state": "pending"}]  # pending: keep watching, push nothing
+    st, r = {"fix_watch": [dict(rec)]}, Runner(sha=after)
+    nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
+    assert pushes(r) == [] and len(st["fix_watch"]) == 1
+
+
+def test_a_red_check_run_undoes_the_fix_even_when_statuses_cannot_be_read(tmp_path):
+    after = "f" * 40
+    st = {"fix_watch": [{"repo": REPO, "pr": 1, "branch": "b", "before": SHA, "after": after, "kind": "lint",
+                         "why": "w", "title": "t", "url": "u"}]}
+    gh = GH({1: pr(1, sha=after)})
+    old = gh.get
+
+    def get(path):
+        if "/status?" in path:
+            raise AssertionError("statuses must not be needed when a check run is already red")
+        if "/check-runs" in path:
+            return {"total_count": 1, "check_runs": [{"name": "tests", "status": "completed", "conclusion": "failure"}]}
+        return old(path)
+    gh.get = get
+    r = Runner(sha=after)
+    nf.watch(gh, lambda repo: "tok", st, NOW, print, lambda: False, {"dry_run": False, "night_fix_dir": tmp_path}, r)
+    assert len(pushes(r)) == 1
+
+
+def test_the_second_model_try_sees_the_file_as_its_first_edit_left_it(tmp_path):
+    asks = []
+
+    def ask(system, user, schema):
+        asks.append(user)
+        if len(asks) == 1:
+            return {"why": "a", "edits": [{"path": "bite.py", "find": "y = 1", "replace": "y = 2"}]}
+        return {"why": "b", "edits": [{"path": "bite.py", "find": "y = 2", "replace": "y = 3"}]}
+    r = Runner(suite=(1, 0), files={"bite.py": "y = 1\n"})
+    got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**NOTESCFG, "night_fix_dir": tmp_path},
+                 ask, print, lambda: False, {}, r)
+    assert "y = 2" in asks[1].split("Files you may change:")[1] and got["kind"] == "pushed"

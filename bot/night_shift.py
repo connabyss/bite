@@ -247,7 +247,7 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         got = (cfg.get("night_fix") or {}).get(repo) or {}
         return bool(got.get("test") and got.get("notes_fix"))
 
-    lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable, notes_fix)
+    lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable, notes_fix, clock)
     night_sort.issues(cfg, st, now, log, issues, stopped)  # bot-raised issues, for the ping
     try:  # what's Claude's turn, kept in one edited comment on the handoff issue for the next session
         night_sort.claude_queue(cfg, st, now, log, issues, stopped)
