@@ -1,0 +1,238 @@
+"""PR desk: the friendly front of every pull request. Runs from .github/workflows/pr-desk.yml as a sweep over
+the open pull requests (no pull_request_target: GitHub blocks it on public repos). Fixed text, no AI, standard
+library plus the `gh` CLI. It never fails a pull request and never blocks a merge.
+
+1. A friendly check. When an outside contributor's title isn't a Conventional Commit, or "How you checked it" is
+   empty, it posts ONE comment saying what's missing. When both are fixed, that same comment turns into a check
+   mark. It never posts a second one.
+2. Auto-claim. When a pull request says "Fixes #N" (or closes/resolves) for an open starter issue ("good first
+   issue" or "help wanted"), the issue gets one "Taken by @x in PR N" comment, and @x is assigned when GitHub allows
+   it. Every other robot (the thank-you's "Want another?" offer, the starter shelf, stale-claims) already treats a
+   comment or an assignee as a claim. If the pull request closes without merging, the issue says it's open again
+   and the assignment we made is taken back.
+
+Same file in bite, trawl and Past Forever: fix it in all three.
+Local dry run: GITHUB_REPOSITORY=connabyss/<repo> python .github/pr_desk.py --dry-run
+"""
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+
+CHECK = "<!-- pr-desk:check -->"
+ASSIGNED = "<!-- pr-desk:assigned -->"  # on a claim note when the desk itself assigned them
+STARTER_LABELS = {"good first issue", "help wanted"}
+CLOSED_DAYS = 3  # a pull request closed unmerged this recently frees its claims
+START = dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc)  # the friendly note is for pull requests opened from here on
+TYPES = "feat|fix|docs|style|refactor|perf|test|tests|build|ci|chore|revert|i18n"
+TITLE = re.compile(rf"^({TYPES})(\([^()\s][^()]*\))?!?: \S", re.I)
+REF = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.I)
+HOW = re.compile(r"^#{1,6}\s*how (?:you|it was|i) (?:checked|tested)", re.I | re.M)
+
+
+def title_ok(title):
+    return bool(TITLE.match((title or "").strip()))
+
+
+def how_you_checked(body):
+    """What they wrote under "How you checked it" (comments and the template's own lines taken out), or None when
+    the heading isn't there at all."""
+    body = re.sub(r"<!--.*?-->", "", body or "", flags=re.S)
+    m = HOW.search(body)
+    if not m:
+        return None
+    rest = body[m.end():].split("\n", 1)[1] if "\n" in body[m.end():] else ""
+    lines = []
+    for line in rest.splitlines():
+        t = line.strip()
+        if re.match(r"^#{1,6}\s", t):
+            break  # the next section
+        if re.match(r"^[-*]\s+\[[ xX]\]", t) or not re.sub(r"[\s,.;:#&]|\band\b|\b(fixe[sd]|fix|close[sd]?|resolve[sd]?)\b|\d",
+                                                           "", t, flags=re.I):
+            continue  # the template's boxes and the "Fixes #N" line, filled in or not
+        if t:
+            lines.append(t)
+    return "\n".join(lines)
+
+
+def problems(title, body):
+    out = []
+    if not title_ok(title):
+        out.append("The title should be a short [Conventional Commit](https://www.conventionalcommits.org/), like "
+                   "`fix: handle an empty file` or `docs: add the Spanish README`. It becomes the line in the "
+                   "release notes.")
+    if not how_you_checked(body):
+        out.append('"How you checked it" is empty. One line with the command you ran and what it printed is '
+                   "plenty (or a screenshot, for something you can see).")
+    return out
+
+
+def check_text(left):
+    if not left:
+        return f"{CHECK}\n✅ Title and \"How you checked it\" both look good. Thanks!"
+    items = "\n".join(f"- {x}" for x in left)
+    return (f"{CHECK}\nThanks for this! {'One small thing' if len(left) == 1 else 'Two small things'}, whenever "
+            f"you get a minute:\n\n{items}\n\nNothing here blocks your pull request. This note turns into a check "
+            f"mark once {'it is' if len(left) == 1 else 'both are'} in.")
+
+
+def fix_refs(title, body):
+    text = re.sub(r"<!--.*?-->", "", f"{title or ''}\n{body or ''}", flags=re.S)
+    return sorted({int(n) for n in REF.findall(text)})
+
+
+def parse(ts):
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def claim_mark(pr):
+    return f"<!-- pr-desk:claim:{pr} -->"
+
+
+def unclaim_mark(pr):
+    return f"<!-- pr-desk:unclaim:{pr} -->"
+
+
+class GH:
+    """The few GitHub calls the desk makes, through `gh api`. Tests swap in a fake with the same methods."""
+
+    def __init__(self, repo, dry=False):
+        self.repo, self.dry = repo, dry
+
+    def _api(self, *args, data=None):
+        cmd = ["gh", "api", *args]
+        if data is not None:
+            cmd += ["--input", "-"]
+        out = subprocess.run(cmd, input=json.dumps(data) if data is not None else None,
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out) if out.strip() else None
+
+    def _pages(self, path, limit=None):
+        out, page = [], 1
+        while True:
+            batch = self._api(f"{path}&per_page=100&page={page}")
+            out += batch
+            if len(batch) < 100 or (limit and len(out) >= limit):
+                return out
+            page += 1
+
+    def comments(self, n):
+        return self._pages(f"repos/{self.repo}/issues/{n}/comments?sort=created")
+
+    def pulls(self, state):
+        if state == "open":
+            return self._pages(f"repos/{self.repo}/pulls?state=open")
+        return self._pages(f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc", limit=100)
+
+    def issue(self, n):
+        return self._api(f"repos/{self.repo}/issues/{n}")
+
+    def post(self, n, body):
+        print(f"comment on {n}: {body.splitlines()[-1][:80]}")
+        if not self.dry:
+            self._api(f"repos/{self.repo}/issues/{n}/comments", data={"body": body})
+
+    def edit(self, comment_id, body):
+        print(f"edit comment {comment_id}: {body.splitlines()[-1][:80]}")
+        if not self.dry:
+            self._api("-X", "PATCH", f"repos/{self.repo}/issues/comments/{comment_id}", data={"body": body})
+
+    def assign(self, n, who):
+        """True when GitHub really assigned them (it quietly drops people it won't assign)."""
+        print(f"assign @{who} to {n}")
+        if self.dry:
+            return False
+        got = self._api(f"repos/{self.repo}/issues/{n}/assignees", data={"assignees": [who]})
+        return who in [a["login"] for a in (got or {}).get("assignees", [])]
+
+    def unassign(self, n, who):
+        print(f"unassign @{who} from {n}")
+        if not self.dry:
+            self._api("-X", "DELETE", f"repos/{self.repo}/issues/{n}/assignees", data={"assignees": [who]})
+
+
+def ours(comment, mark):
+    """A comment the desk itself posted: the workflow's bot wrote it and it carries the mark, so nobody can fake one
+    by pasting the mark."""
+    return (comment.get("user") or {}).get("type") == "Bot" and mark in (comment.get("body") or "")
+
+
+def friendly_check(gh, pr, owner):
+    who = pr["user"]["login"]
+    if pr["user"].get("type") == "Bot" or who == owner or pr.get("state") != "open":
+        return
+    mine = [c for c in gh.comments(pr["number"]) if ours(c, CHECK)]
+    left = problems(pr.get("title"), pr.get("body"))
+    text = check_text(left)
+    if mine:
+        if mine[0].get("body") != text:
+            gh.edit(mine[0]["id"], text)
+    elif left:
+        gh.post(pr["number"], text)
+
+
+def claims(gh, pr, state):
+    who, n = pr["user"]["login"], pr["number"]
+    if pr["user"].get("type") == "Bot":
+        return
+    for ref in fix_refs(pr.get("title"), pr.get("body")):
+        if ref == n:
+            continue
+        try:
+            issue = gh.issue(ref)
+        except subprocess.CalledProcessError:
+            continue  # not an issue here (a number from another repo, or deleted)
+        if "pull_request" in issue or not STARTER_LABELS & {lb["name"].lower() for lb in issue.get("labels", [])}:
+            continue
+        said = gh.comments(ref)
+        claimed = any(ours(c, claim_mark(n)) for c in said)
+        if state == "closed":
+            if pr.get("merged_at") or not claimed or any(ours(c, unclaim_mark(n)) for c in said):
+                continue  # a merge closes the issue by itself; we only take back a claim we made
+            if issue.get("state") != "open":
+                continue
+            if who in [a["login"] for a in issue.get("assignees", [])] and any(
+                    ours(c, claim_mark(n)) and ASSIGNED in c.get("body", "") for c in said):
+                gh.unassign(ref, who)  # only an assignment the desk made: a maintainer's own stays
+            gh.post(ref, f"{unclaim_mark(n)}\nPull request #{n} closed without merging, so this one is open to "
+                         f"everyone again.")
+            continue
+        if claimed or issue.get("state") != "open":
+            continue
+        already = who in [a["login"] for a in issue.get("assignees", [])]
+        mark = claim_mark(n) + (ASSIGNED if not already and gh.assign(ref, who) else "")
+        gh.post(ref, f"{mark}\nTaken: @{who} is fixing this in #{n}. Looking for one of your own? "
+                     f"The other [good first issues](https://github.com/{gh.repo}/labels/good%20first%20issue) are "
+                     f"open to anyone.")
+
+
+def sweep(gh, owner, now):
+    """Every open pull request, plus the ones closed in the last few days (to free their claims)."""
+    since = now - dt.timedelta(days=CLOSED_DAYS)
+    todo = [(pr, "open") for pr in gh.pulls("open")]
+    todo += [(pr, "closed") for pr in gh.pulls("closed") if pr.get("closed_at") and parse(pr["closed_at"]) >= since]
+    for pr, state in todo:
+        steps = [lambda: claims(gh, pr, state)]
+        if state == "open" and parse(pr["created_at"]) >= START:
+            steps.insert(0, lambda: friendly_check(gh, pr, owner))  # pull requests from before the desk get no note
+        for step in steps:
+            try:
+                step()
+            except subprocess.CalledProcessError as e:  # a reminder, never a gate: say what failed and carry on
+                print(f"::warning::PR desk, pull request {pr['number']}: a GitHub call failed: "
+                      f"{(e.stderr or '').strip()[:200]}")
+
+
+def main():
+    if os.environ.get("PR_DESK_OFF", "").lower() == "true":
+        print("PR_DESK_OFF is true: doing nothing.")
+        return 0
+    repo = os.environ["GITHUB_REPOSITORY"]
+    sweep(GH(repo, dry="--dry-run" in sys.argv), repo.split("/")[0], dt.datetime.now(dt.timezone.utc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
