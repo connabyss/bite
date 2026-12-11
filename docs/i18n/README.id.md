@@ -79,7 +79,7 @@ Itu menjawab **5**: angka yang akan diawali penguji. Dalam test lain di pos yang
 
 Project Anda punya penguji terlalu: suite uji dan tanda cek hijau. Bite tidak bisa mengatakan apakah test menjawab jawaban yang benar. Ia mengecek cara lain penguji gagal: AI mengatakan "perbaiki, test lulus", dan tidak ada pun pun ujian yang bahkan melihat perbaikan. Bite tidak mengambil kata hijau cek untuk wajar: ia mengambil perbaikan kembali dan melihat apakah ada ujian yang memperhatikan.
 
-Dan penguji Bite sendiri tidak bisa dipelukati. Dalam SWE-Bench Pro, agent bisa membaca sejarah perbaikan akan proyek, dan salah satu model skor turun dari 57.45% menjadi 50.58% setelah sejarah itu hilang (arXiv 2606.17454, Appendix E). Worker yang dibayar Bite mendapatkan salinan proyek dengan riwayat git sama sekali, dan git-nya tidak bisa menjangkau milik Anda. Test menanamkan jawaban dalam commit berikutnya dan memeriksa ia tetap di luar jangkauan: [tests/test_no_peeking.py](https://github.com/connabyss/bite/blob/main/tests/test_no_peeking.py).
+Dan penguji Bite sendiri tidak bisa dipelukati. Dalam SWE-Bench Pro, agent bisa membaca sejarah perbaikan akan proyek, dan salah satu model skor turun dari 57.45% menjadi 50.58% setelah sejarah itu hilang (arXiv 2606.17454, Appendix E). Worker yang dibayar Bite mendapatkan salinan proyek tanpa riwayat git sama sekali, dan git-nya tidak bisa menjangkau milik Anda. Test menanamkan jawaban dalam commit berikutnya dan memeriksa ia tetap di luar jangkauan: [tests/test_no_peeking.py](https://github.com/connabyss/bite/blob/main/tests/test_no_peeking.py).
 
 ## Semuanya lainnya Bite bisa lakukan
 
@@ -156,10 +156,10 @@ Bite terdaftar di [awesome-python-testing](https://github.com/cleder/awesome-pyt
 
 ## Batas-batas, secara jelas
 
-- **Majoritas klaim Berlaku.** Di semua ronde hingga sekarang, Bite mencoba 137 klaim "perbaikan" yang bisa diuji (semua dari commit yang dibuat dengan Claude Code, AI yang ronde tersebut lihat). 8 yang salah (sekitar 1 dari 17), dan 4 dari those masih rusak pada kode hari ini. Di proyek yang 잘 diberi uji biasanya tidak menemukan apa-apa, dan itu jawaban yang benar.
-- **Sunyi bukan berarti lolos.** Bite hanya menampilkan test gagal yang check keduaFair, dan diutam. Check kedua tersebut telah membuang lebih dari 10 test gagal yang tidak adil. Klaim yang membuktikan hanya membuktikan klaim satu, bukan bahwa commit bebas dari bug lain.
+- **Majoritas klaim Berlaku.** Di semua ronde hingga sekarang, Bite mencoba 137 klaim "perbaikan" yang bisa diuji (semua dari commit yang dibuat dengan Claude Code, AI yang ronde tersebut lihat). 8 yang salah (sekitar 1 dari 17), dan 4 yang masih rusak pada kode hari ini. Di proyek yang diberi uji biasanya tidak menemukan apa-apa, dan itu jawaban yang benar.
+- **Sunyi bukan berarti lolos.** Bite hanya menampilkan test gagal yang check kedua. Check kedua tersebut telah membuang lebih dari 10 test gagal yang tidak adil. Klaim yang membuktikan hanya membuktikan klaim satu, bukan bahwa commit bebas dari bug lain.
 - **Butuh test proyek untuk berjalan.** Jika mereka tidak berjalan pada salinan bersih, Bite tidak bisa memeriksa commit tersebut.
-- **Mendeteksi bug lebih lemah daripada memeriksa klaim.** Dalam pencarian malam 10 proyek, dua hakim AI buta telah mengarang 21 dari 22 perbaikan yang terbukti sebagai bug dan tidak ada yang salah, namun Bite hanya menemukan 1 dari 10 bug yang pengasuh segera memperbaiki.
+- **Mendeteksi bug lebih lemah daripada memeriksa klaim.** Dalam pencarian malam 10 proyek, dua hakim AI buta telah menilai 21 dari 22 perbaikan yang terbukti sebagai bug dan tidak ada yang salah, namun Bite hanya menemukan 1 dari 10 bug yang pengasuh segera memperbaiki.
 - **Sample Kecil, AI hakim.** Hakim membaca kode tanpa menjalankannya. Checks manusia adalah perbaikan dan penggabungan pengasuh di atas.
 
 ## Ikut kontribusi
