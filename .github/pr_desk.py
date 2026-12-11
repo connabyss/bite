@@ -136,6 +136,9 @@ class GH:
     def issue(self, n):
         return self._api(f"repos/{self.repo}/issues/{n}")
 
+    def comment(self, comment_id):
+        return self._api(f"repos/{self.repo}/issues/comments/{comment_id}")
+
     def post(self, n, body):
         print(f"comment on {n}: {body.splitlines()[-1][:80]}")
         if not self.dry:
@@ -180,7 +183,9 @@ def friendly_check(gh, pr, owner, now):
     mine = [c for c in said if ours(c, CHECK)]
     hello = [c for c in said if ours(c, HELLO) and THANKED not in c.get("body", "")]
     if mine and END in mine[0].get("body", ""):  # our section inside the hello
-        body = mine[0]["body"]
+        body = (gh.comment(mine[0]["id"]) or {}).get("body", "")  # read it again right before the edit
+        if THANKED in body or CHECK not in body or END not in body:
+            return  # the welcome bot just turned it into the thank-you: that edit wins
         new = body[:body.index(CHECK)] + text + END + body[body.index(END) + len(END):]
         if new != body:
             gh.edit(mine[0]["id"], new)
@@ -188,7 +193,9 @@ def friendly_check(gh, pr, owner, now):
         if mine[0].get("body") != text:
             gh.edit(mine[0]["id"], text)
     elif left and hello:
-        body = hello[0]["body"]
+        body = (gh.comment(hello[0]["id"]) or {}).get("body", "")  # read it again right before the edit
+        if THANKED in body or HELLO not in body:
+            return  # merged in between: the thank-you stays as the welcome bot wrote it
         cut = body.index(HELLO)
         gh.edit(hello[0]["id"], body[:cut].rstrip() + "\n\n" + text + END + "\n" + body[cut:])
     elif left:
@@ -209,25 +216,34 @@ def claims(gh, pr, state, now):
         if "pull_request" in issue or not STARTER_LABELS & {lb["name"].lower() for lb in issue.get("labels", [])}:
             continue
         said = gh.comments(ref)
-        claimed = any(ours(c, claim_mark(n)) for c in said)
+        # the latest of our own claim and release notes for this pull request says where it stands, so a pull
+        # request that closes, gets its claim lifted and then reopens is claimed again (once)
+        moves = [c for c in said if ours(c, claim_mark(n)) or ours(c, unclaim_mark(n))]
+        active = moves[-1] if moves and ours(moves[-1], claim_mark(n)) else None
         if state == "closed":
-            if pr.get("merged_at") or not claimed or any(ours(c, unclaim_mark(n)) for c in said):
+            if pr.get("merged_at") or not active:
                 continue  # a merge closes the issue by itself; we only take back a claim we made
             if now - parse(pr["closed_at"]) < UNCLAIM_AFTER or issue.get("state") != "open":
                 continue  # give a fix landed another way time to close the issue; a closed issue needs no word
-            if who in [a["login"] for a in issue.get("assignees", [])] and any(
-                    ours(c, claim_mark(n)) and ASSIGNED in c.get("body", "") for c in said):
+            if who in [a["login"] for a in issue.get("assignees", [])] and ASSIGNED in active.get("body", ""):
                 gh.unassign(ref, who)  # only an assignment the desk made: a maintainer's own stays
-            gh.post(ref, f"{unclaim_mark(n)}\nPull request #{n} closed without merging, so this one is open to "
-                         f"everyone again.")
+            # only this pull request's claim ends: someone else who said "I'll take this" here keeps theirs, so the
+            # words stay clear of the stale-claims robot's "open to everyone again" (welcome_keeper reads that one)
+            gh.post(ref, f"{unclaim_mark(n)}\nPull request #{n} closed without merging, so its claim on this "
+                         f"issue is lifted.")
             continue
-        if claimed or issue.get("state") != "open":
+        if active or issue.get("state") != "open":
             continue
         already = who in [a["login"] for a in issue.get("assignees", [])]
-        mark = claim_mark(n) + (ASSIGNED if not already and gh.assign(ref, who) else "")
-        gh.post(ref, f"{mark}\nTaken: @{who} is fixing this in #{n}. Looking for one of your own? "
-                     f"The other [good first issues](https://github.com/{gh.repo}/labels/good%20first%20issue) are "
-                     f"open to anyone.")
+        assigned = not already and gh.assign(ref, who)
+        try:
+            gh.post(ref, f"{claim_mark(n) + (ASSIGNED if assigned else '')}\nTaken: @{who} is fixing this in #{n}. "
+                         f"Looking for one of your own? The other [good first issues]"
+                         f"(https://github.com/{gh.repo}/labels/good%20first%20issue) are open to anyone.")
+        except subprocess.CalledProcessError:
+            if assigned:  # no note to say the desk assigned them: undo it, so the next sweep starts clean
+                gh.unassign(ref, who)
+            raise
 
 
 def sweep(gh, owner, now):

@@ -43,6 +43,9 @@ class FakeGH:
             raise subprocess.CalledProcessError(1, "gh", stderr="Not Found")
         return self.issues[n]
 
+    def comment(self, cid):
+        return next((c for cs in self.said.values() for c in cs if c["id"] == cid), None)
+
     def post(self, n, body):
         self.said.setdefault(n, []).append({"id": self.next_id, "user": BOT, "body": body})
         self.next_id += 1
@@ -200,7 +203,7 @@ def test_closed_unmerged_frees_the_issue_and_takes_back_only_our_assignment():
     desk.sweep(gh, "connabyss", NOW)
     desk.sweep(gh, "connabyss", NOW)
     bodies = [c["body"] for c in gh.said[31]]
-    assert len(bodies) == 2 and "closed without merging, so this one is open to everyone again" in bodies[1]
+    assert len(bodies) == 2 and "closed without merging, so its claim on this issue is lifted" in bodies[1]
     assert gh.issues[31]["assignees"] == [] and gh.log.count(("unassign", 31)) == 1
 
 
@@ -219,7 +222,67 @@ def test_a_fix_landed_another_way_frees_nothing_and_says_nothing():
     assert len(gh.said[31]) == 1 and ("unassign", 31) not in gh.log  # closed issue: no "open to everyone again"
     gh.issues[31]["state"] = "open"  # the same close with the issue still open does free it, once the wait is over
     desk.sweep(gh, "connabyss", NOW + dt.timedelta(hours=3))
-    assert len(gh.said[31]) == 2 and "open to everyone again" in gh.said[31][1]["body"]
+    assert len(gh.said[31]) == 2 and "its claim on this issue is lifted" in gh.said[31][1]["body"]
+
+
+def test_the_release_never_reads_like_the_whole_issue_is_free():
+    # CodeRabbit on trawl PR 169: "open to everyone again" is the stale-claims robot's words, and the welcome keeper
+    # reads them as "every claim here is over", so someone else's "I'll take this" would be dropped too
+    p = pr()
+    gh = FakeGH([p], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    p["state"], p["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [], [p]
+    desk.sweep(gh, "connabyss", NOW)
+    assert not desk_freed(gh.said[31][-1]["body"])
+
+
+def desk_freed(text):
+    keeper = (ROOT / ".github" / "welcome_keeper.py").read_text(encoding="utf-8")
+    import re
+    return bool(re.search(re.search(r'FREED = re.compile\(r"([^"]+)"\)', keeper).group(1), text))
+
+
+def test_a_reopened_pull_request_claims_its_issue_again_once():
+    p = pr()
+    gh = FakeGH([p], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    p["state"], p["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [], [p]
+    desk.sweep(gh, "connabyss", NOW)  # lifted
+    p["state"], p["closed_at"] = "open", None
+    gh.open, gh.closed = [p], []
+    desk.sweep(gh, "connabyss", NOW)
+    desk.sweep(gh, "connabyss", NOW)
+    bodies = [c["body"] for c in gh.said[31]]
+    assert len(bodies) == 3 and bodies[2].startswith(desk.claim_mark(7)) and gh.issues[31]["assignees"] == [{"login": "amy"}]
+    p["state"], p["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [], [p]
+    desk.sweep(gh, "connabyss", NOW)  # the renewed claim is lifted again on the next close
+    assert len(gh.said[31]) == 4 and gh.issues[31]["assignees"] == []
+
+
+def test_an_assignment_with_no_note_to_record_it_is_undone():
+    # CodeRabbit on trawl PR 169: assigned, then the note failed; the retry would post a note without the mark,
+    # and a later close would leave the desk's own assignment behind
+    class NoPost(FakeGH):
+        def post(self, n, body):
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+    gh = NoPost([pr()], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == [] and ("unassign", 31) in gh.log
+
+
+def test_a_hello_the_welcome_bot_just_turned_into_a_thank_you_is_left_alone():
+    # CodeRabbit on trawl PR 169: the desk read the hello, the PR merged, the welcome bot wrote the thank-you, and
+    # the desk's edit put the old hello back. It reads the comment again right before editing.
+    p = pr(title="Update", created="2026-12-19T00:00:00Z")
+    gh = FakeGH([p])
+    gh.said[7] = [{"id": 90, "user": BOT, "body": "Hi @amy " + desk.HELLO}]
+    real = gh.comment
+    gh.comment = lambda cid: dict(real(cid), body="Merged. Thanks @amy. " + desk.THANKED + desk.HELLO)
+    desk.sweep(gh, "connabyss", NOW)
+    assert ("edit", 90) not in gh.log and ("post", 7) not in gh.log
 
 
 def test_a_maintainers_assignment_stays_when_the_pull_request_closes():
