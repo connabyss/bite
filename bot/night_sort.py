@@ -925,7 +925,7 @@ def ping(cfg, st, now, log, gh_for, owner, stopped):
     # when he's needed; the board and the profile tiles show them meanwhile.
     mine = [b for b in board if b["bucket"] == "hold" and b.get("needs") == "ch"]
     if not mine and not any(b.get("bucket") == "ch" for b in old):
-        st["last_ping_day"], st["last_ping"] = day, now
+        st["last_ping_day"] = day  # last_ping stays put: the next real ping still lists tonight's merges
         return None
     when = t.strftime("%a %b %d, %I %p").replace(" 0", " ")
     body = ping_body(owner, when, board, events, got.get("board") or [], got.get("unread") or [], now,

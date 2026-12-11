@@ -337,7 +337,23 @@ def test_no_ping_to_say_nothing_needs_ch_even_on_a_busy_night():
         {"repo": REPO, "pr": 7, "title": "x", "url": "u", "bucket": "hold", "why": "w", "needs": "claude"}]
     st = {"sorted": {"board": busy}, "events": EVENTS}
     assert so.ping(cfg, st, NOW, print, lambda r: gh, "connabyss", lambda: False) is None and gh.calls == []
-    assert "Nothing needs you" not in so.ping_body("connabyss", "Wed Dec 9, 10 PM", BOARD, EVENTS)
+    old = [{"repo": REPO, "pr": 9, "title": "t", "bucket": "ch", "why": "w", "url": "u", "opened": NOW - 86400}]
+    body = so.ping({**cfg, "dry_run": False}, {"issues": {"board": old, "unread": []}}, NOW, print,
+                   lambda r: gh, "connabyss", lambda: False)  # empty PR board, one old issue for CH: a real ping
+    assert body and len(gh.calls) == 1 and "Nothing needs you" not in body
+
+
+def test_a_quiet_night_keeps_its_merges_for_the_next_real_ping():
+    # CodeRabbit on bite 422: a skipped night moved last_ping on, so a 9 PM merge never showed in the next ping
+    cfg = {**CFG, "utc_offset_hours": -5, "ping_issue": {"repo": REPO, "number": 380}}
+    merged = [{"t": NOW - 3600, "kind": "merged", "repo": REPO, "pr": 77, "title": "quiet night merge", "url": "u", "note": ""}]
+    st = {"events": merged, "last_ping": NOW - 2 * 86400}
+    assert so.ping(cfg, st, NOW, print, lambda r: GH({}), "connabyss", lambda: False) is None
+    st["issues"] = {"board": [{"repo": REPO, "pr": 9, "title": "t", "bucket": "ch", "why": "w", "url": "u",
+                               "opened": NOW - 86400}], "unread": []}
+    st.pop("last_ping_day")
+    body = so.ping(cfg, st, NOW + 86400, print, lambda r: GH({}), "connabyss", lambda: False)
+    assert body and "quiet night merge" in body
 
 
 # ---------------------------------------------------------------- the sandbox

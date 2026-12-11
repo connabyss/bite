@@ -222,11 +222,40 @@ def test_a_loop_the_house_already_sent_is_never_sent_again(monkeypatch, tmp_path
     assert c.opened == [] and "already sent" in c.logs[-1]  # read from GitHub the first time, spacing ignored
 
 
-def test_a_new_loop_is_remembered_so_tomorrow_cannot_repeat_it(monkeypatch, tmp_path):
+def test_two_models_the_same_night_cannot_send_the_same_loop(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [LOOP, LOOP, LOOP, LOOP])
+    c = Clerk()
+    s.run(c, s.REPO)
+    assert len(c.opened) == 1 and "already sent" in c.logs[-1]
+
+
+def test_a_loop_github_took_is_not_resent_after_a_lost_reply(monkeypatch, tmp_path):
+    # CodeRabbit on bite 422: GitHub can take the issue while its reply is lost, so nothing local remembers it.
+    # The house re-reads its past attacks from GitHub every night, so tomorrow still knows.
     monkeypatch.setattr(s, "HERE", tmp_path)
     fake(monkeypatch, [LOOP])
     c = Clerk(models=("openai/gpt-oss-20b",))
+
+    def lost(fn, path, data):
+        c.listed.append({"body": data["body"], "created_at": "2026-12-08T09:00:00Z"})
+        raise OSError("connection reset")
+    c.write = lost
     s.run(c, s.REPO)
-    assert len(c.opened) == 1 and c.state["siege_sent"] == [s.same(LOOP)]
-    assert s.attack(Path("clone"), "u", "m", asker=lambda u, m: LOOP, runner=lambda c, x: (True, "ok"),
-                    seen=set(c.state["siege_sent"]))[0] is None
+    tomorrow = Clerk(models=("openai/gpt-oss-20b",))
+    tomorrow.listed.extend(c.listed)
+    tomorrow.state = c.state  # the same saved state the PC keeps between nights
+    tomorrow.local_time = lambda: datetime.datetime(2026, 12, 9, 5)
+    fake(monkeypatch, [LOOP, LOOP, LOOP])
+    s.run(tomorrow, s.REPO)
+    assert tomorrow.opened == [] and "already sent" in tomorrow.logs[-1]
+
+
+def test_the_house_reads_up_to_1000_past_attacks():
+    asked = []
+    c = Clerk()
+    c.gh.pages = lambda path, limit=10: asked.append(limit) or []
+    s.sent_before(c, s.REPO)
+    assert asked == [10]
+
+

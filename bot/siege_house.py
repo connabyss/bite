@@ -149,17 +149,16 @@ def already_opened(gh, repo, me, model, start, end):
     return False
 
 
-def sent_before(clerk, repo):
-    """Every loop the house has sent. The first time, read from its own past attack issues on GitHub."""
-    if "siege_sent" not in clerk.state:
-        me = clerk.cfg.get("bot_login", "night-clerk-bite[bot]")
-        old = []
-        for it in clerk.gh.pages(f"/repos/{repo}/issues?creator={me}&state=all&labels=siege", limit=3):
-            m = re.search(r"### Your loop\s*```text\n(.*?)\n```", str(it.get("body") or ""), re.S)
-            if m:
-                old.append(same(m.group(1)))
-        clerk.state["siege_sent"] = old
-    return clerk.state["siege_sent"]
+def sent_before(clerk, repo, pages=10):
+    """The loops the house has sent, read fresh from its own past attack issues on GitHub every night (the newest
+    1,000). GitHub is the record, so a reply lost after GitHub took an attack can't make the house forget it."""
+    me = clerk.cfg.get("bot_login", "night-clerk-bite[bot]")
+    old = []
+    for it in clerk.gh.pages(f"/repos/{repo}/issues?creator={me}&state=all&labels=siege", limit=pages):
+        m = re.search(r"### Your loop\s*```text\n(.*?)\n```", str(it.get("body") or ""), re.S)
+        if m:
+            old.append(same(m.group(1)))
+    return old
 
 
 def run(clerk, repo):
@@ -216,8 +215,7 @@ def run(clerk, repo):
             clerk.log(f"Siege house: couldn't open {model}'s attack ({e})")
             continue
         st["done"].append(model)
-        sent.append(same(src))
-        del sent[:-300]
+        sent.append(same(src))  # the next model tonight can't send it either
         clerk.log(f"Siege house: {model} attacked ({said})")
 
 
