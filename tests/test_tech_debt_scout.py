@@ -1,6 +1,7 @@
 """Offline checks for .github/tech_debt_scout.py: made-up repos in a temp folder, no network. Runs under pytest or on
 its own (python3 tests/<this file>)."""
 
+import datetime as dt
 import importlib.util
 from contextlib import contextmanager
 from pathlib import Path
@@ -190,6 +191,31 @@ def test_scout_raises_when_issue_creation_returns_none(monkeypatch, tmp_path):
     monkeypatch.setattr(tds, "gh", lambda *args, **kwargs: None)
     with raises(RuntimeError):
         tds.scout("x/y", tmp_path, dry=False)
+
+
+def fake_issues(monkeypatch, opened=(), closed=()):
+    """fake_github, but pages() answers differently for open and closed issues."""
+    calls = fake_github(monkeypatch)
+    monkeypatch.setattr(tds, "pages", lambda path: list(closed if "state=closed" in path else opened))
+    return calls
+
+
+def closed_issue(mark, days_ago, number=7, user=tds.BOT):
+    when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)
+    return {**bot_issue(mark, number, user), "closed_at": when.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def test_a_function_closed_recently_is_not_filed_again(monkeypatch, tmp_path):
+    mark = one_long_function(tmp_path)
+    calls = fake_issues(monkeypatch, closed=[closed_issue(mark, 1)])
+    assert tds.scout("x/y", tmp_path, dry=False) == ("closed", 7)
+    assert not any(a == ("repos/x/y/issues",) for a, _ in calls)
+
+
+def test_a_function_closed_long_ago_can_be_filed_again(monkeypatch, tmp_path):
+    mark = one_long_function(tmp_path)
+    fake_issues(monkeypatch, closed=[closed_issue(mark, 90)])
+    assert tds.scout("x/y", tmp_path, dry=False) == ("new", 99)
 
 
 class _Patch:
