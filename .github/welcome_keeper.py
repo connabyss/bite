@@ -43,8 +43,13 @@ def gh(*args, data=None):
     cmd = ["gh", "api", *args]
     if data is not None:
         cmd += ["--input", "-"]
-    out = subprocess.run(cmd, input=json.dumps(data) if data is not None else None,
-                         capture_output=True, text=True, check=True).stdout
+    r = subprocess.run(cmd, input=json.dumps(data) if data is not None else None, capture_output=True, text=True)
+    if r.returncode:  # say what GitHub said, so a failed run can be read without guessing
+        raise subprocess.CalledProcessError(r.returncode, cmd[:3], output=r.stdout,
+                                            stderr=(r.stderr or "") + (r.stdout or ""))
+    out = r.stdout
+    if '"errors"' in out[:200] and args and args[0] == "graphql":  # GraphQL can answer 200 with an error inside
+        raise subprocess.CalledProcessError(1, cmd[:3], output=out, stderr=out)
     return json.loads(out) if out.strip() else None
 
 
@@ -506,7 +511,11 @@ def main(argv=None) -> int:
         stamp = re.sub(r"\n<!-- welcome-keeper sha=\w+ -->$", "", live["body"].strip())
         if marks and hashlib.sha256(stamp.encode()).hexdigest()[:12] != marks[-1]:
             print(f"Discussion {post['discussion']}: someone edited it by hand; the template wins, so it's replaced")
-        update_discussion(live["node_id"], body)
+        try:
+            update_discussion(live["node_id"], body)
+        except subprocess.CalledProcessError as e:
+            print(f"Discussion {post['discussion']}: GitHub refused the edit: {(e.stderr or '').strip()[:500]}")
+            raise
         print(f"Discussion {post['discussion']}: updated")
     report(repo, problems, args.dry_run, unsure)
     return 0
