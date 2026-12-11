@@ -1,0 +1,68 @@
+name: welcome keeper
+
+# Keeps the pinned Discussions true (.github/welcome_keeper.py): each post is rebuilt from its template in
+# .github/welcome/ plus live GitHub data, every link is checked, and anything stale is taken out before a stranger
+# sees it (one report issue says what). A hand edit to a post is replaced: change the template instead.
+# It runs within about a minute of anything the posts talk about changing, and once a day for outside links.
+# It only reads the API and edits Discussions: it never checks out or runs anyone's pull request code.
+on:
+  issues:
+    types: [opened, closed, reopened, assigned, unassigned, labeled, unlabeled]
+  issue_comment:
+    types: [created]          # "I'd like to take this" takes an issue off the Grab one list
+  push:
+    branches: [main]          # a merge: new contributor, new template
+  release:
+    types: [published]
+  schedule:
+    - cron: "41 */6 * * *"    # every 6 hours: outside links can die
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/welcome_keeper.py"
+      - ".github/welcome/**"
+      - ".github/workflows/welcome-keeper.yml"
+
+permissions: {}
+
+concurrency:
+  group: welcome-keeper-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: true   # the newest run rebuilds everything, so an older one has nothing left to add
+
+jobs:
+  check:
+    # On a pull request that changes the keeper: print what it would post, with read-only access.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      discussions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/welcome_keeper.py --dry-run
+
+  keep:
+    if: >-
+      github.event_name != 'pull_request' && github.repository == 'connabyss/bite' &&
+      (github.event_name != 'issue_comment' || (!github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write        # the one report issue
+      discussions: write   # the posts themselves
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Rebuild, check and post
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/welcome_keeper.py

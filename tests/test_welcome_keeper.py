@@ -1,0 +1,127 @@
+"""Offline checks for .github/welcome_keeper.py: made-up issues and pages, no network. Runs under pytest or on its own
+(python3 tests/<this file>)."""
+import importlib.util
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "welcome_keeper", Path(__file__).resolve().parent.parent / ".github" / "welcome_keeper.py")
+wk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wk)
+
+REPO = "someone/thing"
+
+
+def issue(n, *labels, assignees=(), state="open", pr=False):
+    i = {"number": n, "title": f"Issue {n}", "html_url": f"https://github.com/{REPO}/issues/{n}", "state": state,
+         "labels": [{"name": lb} for lb in labels], "assignees": [{"login": a} for a in assignees]}
+    if pr:
+        i["pull_request"] = {}
+    return i
+
+
+def test_grab_offers_only_open_untaken_starters_good_first_first():
+    picked = wk.pick_grab([
+        issue(1, "help wanted"),
+        issue(2, "good first issue", "difficulty: easy"),
+        issue(3, "good first issue", assignees=["alice"]),      # taken
+        issue(4, "good first issue", state="closed"),           # done
+        issue(5, "help wanted", "help wanted: robot"),          # a robot seat, not a starter
+        issue(6, "good first issue", pr=True),                   # a pull request
+        issue(7, "enhancement"),                                 # not offered
+    ])
+    assert [i["number"] for i in picked] == [2, 1]
+    text = wk.grab_lines(picked, REPO)
+    assert "[Issue 2](https://github.com/someone/thing/issues/2) (easy)" in text
+
+
+def test_a_claim_in_a_comment_or_an_open_pr_takes_an_issue_off_the_shelf():
+    asks = [{"user": {"login": "mohamed", "type": "User"},
+             "body": "Hi, I'd like to take this one if it's still free."}]
+    chat = [{"user": {"login": "bob", "type": "User"}, "body": "Does this also cover negative numbers?"}]
+    assert wk.claimed(asks, "owner") and not wk.claimed(chat, "owner")
+    assert wk.claimed([{"user": {"login": "owner", "type": "User"}, "body": "It's yours, @sam."}], "owner")
+    assert wk.pr_refs([{"title": "feat: trace (#5)", "body": "Closes https://github.com/x/y/issues/9"}]) == {5, 9}
+    shelf = [issue(5, "good first issue"), issue(9, "good first issue"), issue(2, "good first issue")]
+    assert [i["number"] for i in wk.pick_grab(shelf, taken=lambda i: i["number"] in {5, 9})] == [2]
+
+
+def test_an_empty_shelf_asks_for_ideas_instead_of_showing_nothing():
+    assert "Post it in Ideas" in wk.grab_lines([], REPO)
+
+
+def test_a_template_asking_for_an_unknown_fact_fails_loudly():
+    try:
+        wk.render("hi {{nope}}", {})
+    except KeyError as e:
+        assert "nope" in str(e)
+    else:
+        raise AssertionError("an unknown placeholder must not be posted as is")
+    assert wk.render("v{{ release }}", {"release": "1"}) == "v1"
+    assert wk.wanted("{{a}} and {{ b }}") == {"a", "b"}
+
+
+def test_stale_links_are_taken_out_lines_dropped_and_words_kept():
+    md = ("Intro with [a closed thing](https://x.io/1) inside.\n"
+          "- [Grab this](https://x.io/1) (easy)\n"
+          "- [Still fine](https://x.io/2)\n"
+          "Bare https://x.io/1 too.")
+    out = wk.take_out(md, {"https://x.io/1"})
+    assert "Grab this" not in out                       # a list line built on a dead link goes
+    assert "Intro with a closed thing inside." in out   # a sentence keeps its words
+    assert "[Still fine](https://x.io/2)" in out
+    assert "https://x.io/1" not in out
+
+
+def test_links_finds_markdown_and_bare_urls_once():
+    md = "See [a](https://a.io/x). Also https://b.io/y, and [a again](https://a.io/x)."
+    assert wk.links(md) == ["https://a.io/x", "https://b.io/y"]
+
+
+def test_pr_titles_read_as_plain_words():
+    assert wk.plain_title("feat(lib): add lcm to stdlib (#52)") == "add lcm to stdlib"
+    assert wk.plain_title("Fix detection of skipped Node.js tests") == "fix detection of skipped Node.js tests"
+    assert wk.plain_title("README in French") == "README in French"
+
+
+def test_cases_tally_and_breakers_come_from_the_repo_files():
+    assert wk.cases_tally("x\n**Open 2 · Reproduced 1 · Resolved 0 · Confirmed 0**\n") == \
+        "Open 2 · Reproduced 1 · Resolved 0 · Confirmed 0"
+    hall = ("## Finds\n([fix](u))\n## Breakers\n1. A ([fix](u1))\n2. Not a break ([the record](u2))\n"
+            "3. B ([fix](u3))\n## Later\n([fix](u4))")
+    assert wk.breakers(hall) == 2
+    assert wk.word(8) == "eight"
+
+
+def test_fresh_catch_line_shows_the_record_to_beat_or_the_winner():
+    body = ("<!-- fresh-catch: 2026-12-11-1 -->\n**9, 18, 27, 36, 45, 54, 63, 71, 72, 81, 90, 99, ...**\n"
+            "in fewer than **37 tokens**, the length")
+    i = {"title": "Fresh Catch 2026-12-11-1", "html_url": "https://github.com/x/y/issues/155", "body": body}
+    line = wk.fresh_catch_line(i, {}, REPO)
+    assert "9, 18, 27, 36, 45, 54, 63, 71, 72, 81, ..." in line and "90" not in line
+    assert "the robot's 37 tokens" in line and "Be the first" in line
+    won = wk.fresh_catch_line(i, {"2026-12-11-1": {"tokens": 30, "login": "bob", "url": "u"}}, REPO)
+    assert "30 tokens, by [bob](u)" in won and "Be the first" not in won
+    assert "no challenge is open" in wk.fresh_catch_line(None, {}, REPO)
+
+
+def test_a13_line_reads_the_newest_hunt_status():
+    old = {"body": '<!-- hunt-status:{"chunks_done":1,"chunks":10,"cleared_to":5,"state":"running"} -->'}
+    new = {"body": '<!-- hunt-status:{"chunks_done":438,"chunks":2463,"cleared_to":19010709825264,"state":"running"} -->'}
+    line = wk.a13_line([old, new], "https://github.com/x/y/issues/127")
+    assert "438 of 2,463 chunks done, no a(13) below 19,010,709,825,264 yet" in line
+
+
+def test_siege_line_says_plainly_when_only_the_house_robot_attacked():
+    bot = {"login": "night-clerk-bite[bot]", "type": "Bot"}
+    issues = [{"user": bot, "labels": [{"name": "siege"}, {"name": "siege: held"}]},
+              {"user": bot, "labels": [{"name": "siege"}, {"name": "siege: needs a look"}]}]
+    assert "2 attacks so far (1 held, 1 needed a look), all from my own robot" in wk.siege_line(issues, REPO)
+    issues.append({"user": {"login": "alice", "type": "User"}, "labels": [{"name": "siege: held"}]})
+    assert "from 1 person and my robot" in wk.siege_line(issues, REPO)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
