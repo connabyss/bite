@@ -47,7 +47,8 @@ def fake(monkeypatch, answers, runs=True):
 
     def ask(url, model):
         asked.append(model)
-        return answers.pop(0) if answers else LOOP
+        # each model thinks up its own loop unless a test says otherwise (two equal loops are a repeat now)
+        return answers.pop(0) if answers else (LOOP if len(asked) == 2 else LOOP.replace("x = 3", f"x = {len(asked) + 3}"))
 
     monkeypatch.setattr(s, "ask", ask)
     monkeypatch.setattr(s.pf_teammate, "run_pf", lambda clone, src: (runs, "can't see the end" if runs else "error: bad"))
@@ -207,3 +208,25 @@ def test_a_fenced_answer_with_a_space_after_the_backticks_is_still_a_loop():
 def test_by_default_only_the_model_the_other_jobs_keep_loaded_attacks():
     import night_clerk
     assert night_clerk.DEFAULTS["siege_models"] == ["openai/gpt-oss-20b"]
+
+
+def test_a_loop_the_house_already_sent_is_never_sent_again(monkeypatch, tmp_path):
+    # 12-11 structure audit: gpt-oss-20b sent "x = 2 / x = x ^ x" three nights running (PF issues 142, 160, 165)
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    old = "x = 2\nforever: x = x ^ x\nshow x"
+    fake(monkeypatch, [old, " x = 2\n\nforever:  x = x ^ x\nshow x ", old])
+    c = Clerk(models=("openai/gpt-oss-20b",))
+    c.listed.append({"body": "### Your loop\n\n```text\n" + old + "\n```\n\n### Which AI wrote it?\n\ngpt-oss-20b\n",
+                     "created_at": "2026-12-07T09:00:00Z"})
+    s.run(c, s.REPO)
+    assert c.opened == [] and "already sent" in c.logs[-1]  # read from GitHub the first time, spacing ignored
+
+
+def test_a_new_loop_is_remembered_so_tomorrow_cannot_repeat_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "HERE", tmp_path)
+    fake(monkeypatch, [LOOP])
+    c = Clerk(models=("openai/gpt-oss-20b",))
+    s.run(c, s.REPO)
+    assert len(c.opened) == 1 and c.state["siege_sent"] == [s.same(LOOP)]
+    assert s.attack(Path("clone"), "u", "m", asker=lambda u, m: LOOP, runner=lambda c, x: (True, "ok"),
+                    seen=set(c.state["siege_sent"]))[0] is None
