@@ -153,13 +153,19 @@ def read_log(gh, repo="connabyss/bite"):
         if e.code == 404:
             return []
         raise
-    text = base64.b64decode((cur or {}).get("content") or "").decode("utf-8")
+    return _rows(base64.b64decode((cur or {}).get("content") or "").decode("utf-8"))
+
+
+def _rows(text):
+    """The log's rows; a broken line is skipped, never a reason to stop writing the log."""
     out = []
-    for ln in text.splitlines():
+    for ln in (text or "").splitlines():
         try:
-            out.append(json.loads(ln))
+            o = json.loads(ln)
         except ValueError:
             continue
+        if isinstance(o, dict):
+            out.append(o)
     return out
 
 
@@ -183,7 +189,7 @@ def merge(old_text, rows, now):
             o = json.loads(ln)
         except ValueError:
             continue
-        if o.get("when", "") >= cutoff:
+        if isinstance(o, dict) and o.get("when", "") >= cutoff:
             keep.append(ln)
             links.add(o.get("link"))
     fresh = [json.dumps(r, separators=(",", ":"), sort_keys=True) for r in rows
@@ -215,7 +221,7 @@ def append(gh, rows, now=None, repo="connabyss/bite"):
             new = merge(old, rows, now)
             if new is None:
                 return 0
-            before = {json.loads(ln).get("link") for ln in old.splitlines() if ln.strip().startswith("{")}
+            before = {row.get("link") for row in _rows(old)}
             body = {"message": "Team log", "branch": BRANCH, "content": base64.b64encode(new.encode("utf-8")).decode()}
             if sha:
                 body["sha"] = sha

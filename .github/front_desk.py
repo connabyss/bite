@@ -63,6 +63,7 @@ HOME = "connabyss/bite"
 TITLE = "Robot manager: who's waiting on us"
 OLD_TITLES = {"Front desk: who's waiting on us"}  # the board's name before 12-11; renamed on the next write
 NOTE_MARK = "<!-- manager-note -->"
+NOTE_BY = "github-actions[bot]"  # the job token posts the note; a marker from anyone else proves nothing
 NOTE_HOUR = 22  # 10 PM in New York: CH gets off work then (12-09)
 DOORBELL_TITLE = "Front desk doorbell"
 MARK = "<!-- front-desk -->"
@@ -816,8 +817,13 @@ class Desk(cd.GitHub):
     def sent_today(self, number, day):
         """True when a manager note is already on the board for this New York day (its board update may have
         failed after the send)."""
-        return any(NOTE_MARK in (c.get("body") or "") and new_york(parse(c["created_at"])).date().isoformat() == day
-                   for c in self.pages(f"/repos/{HOME}/issues/{number}/comments", cap=3))
+        # only tonight's comments (GitHub lists oldest first, so a long board would hide them past a page cap), only
+        # the manager's own (anyone can comment on the board), and a cut-off list raises: that's "can't tell"
+        start = datetime.fromisoformat(day).replace(tzinfo=new_york(datetime.now(timezone.utc)).tzinfo)
+        since = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return any(NOTE_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") == NOTE_BY
+                   and new_york(parse(c["created_at"])).date().isoformat() == day
+                   for c in self.pages(f"/repos/{HOME}/issues/{number}/comments?since={since}", strict=True))
 
     def budget(self, on_items, cap=15):
         """A stranger's pull request with more than team.BUDGET comments from our robots (CodeRabbit doesn't count)."""
@@ -871,6 +877,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     full = full or any(state.get("slow", {}).get(k) for k in ("main", "robots", "slips"))
     last_full = state.get("last_full")  # the chain starts quick passes; an hour since the last full one makes this one full
     full = full or not last_full or minutes(now, parse(last_full)) >= 60
+    full = full or bool(state.get("note_retry"))  # tonight's note couldn't go out last pass: try again now
     waiting, cache = desk.waiting(now, state.get("cache", {})) if repos else ({}, {})
     waiting.update(desk.discussions_waiting(repos, now))
     ordered = sorted(waiting.items(), key=lambda kv: kv[1][1])  # longest wait first
@@ -917,7 +924,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     rows["fixed"] = [(f[0], f[1], f[2]) for f in fixed]
     rows["load"] = [tuple(a) for a in slow.get("load", [])]
     board_url = (issue or {}).get("html_url") or BOARD_SEARCH
-    note_state = {k: state[k] for k in ("noted", "practice_note") if state.get(k)}
+    note_state = {k: state[k] for k in ("noted", "practice_note", "note_retry") if state.get(k)}
     if full and not dry and desk.team_rows:
         added = desk.safely("team log", lambda: team.append(desk, desk.team_rows, now), 0)
         print(f"team log: +{added}")
@@ -932,14 +939,14 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         elif ping_on and issue and (sent := desk.safely("sent today", lambda: desk.sent_today(issue["number"], day),
                                                         None)) is not False:
             if sent is None:  # couldn't tell: try again next pass rather than risk a second note
-                note_state = {}
+                note_state = {"note_retry": True}
             print("manager: tonight's note was already sent" if sent else "manager: couldn't check the board; next pass")
         elif ping_on and issue:
             if desk.safely("note", lambda: desk.call("POST", f"/repos/{HOME}/issues/{issue['number']}/comments",
                                                      {"body": note}) or True, False):
                 print("manager: sent tonight's note")
             else:
-                note_state = {}  # try again next pass
+                note_state = {"note_retry": True}  # try again next pass
         else:
             note_state["practice_note"] = note.replace(f"@{OWNER}", OWNER)  # never a live mention, even hidden
             print("manager (practice, MANAGER_PING is not true): would have sent\n" + note)

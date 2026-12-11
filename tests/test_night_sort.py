@@ -1596,7 +1596,7 @@ def test_a_newcomers_pr_with_two_robot_comments_gets_no_third():
     # the robot team's comment budget (structure audit 12-11): bite 413 got two greetings plus Bite's check
     f = facts(ours=False, author="someone", files=[{"filename": ".github/workflows/x.yml"}])
     v = so.sort(f, CFG)
-    full = [{"id": 1, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- welcome:first-pr -->"},
+    full = [{"id": 1, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- copy-desk -->"},
             {"id": 2, "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "<!-- bite-check -->"},
             {"id": 3, "user": {"login": "coderabbitai[bot]", "type": "Bot"}, "body": "review"}]
     gh = GH({}, comments={f["pr"]: full})

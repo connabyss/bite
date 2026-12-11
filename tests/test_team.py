@@ -318,13 +318,51 @@ def test_real_rows_that_only_ch_can_do_reach_the_note_and_claudes_work_does_not(
 
 
 def test_a_note_already_on_the_board_tonight_is_never_sent_twice():
+    asked = []
+
     class Sent(Board):
         def pages(self, path, cap=None, strict=False):
-            return [{"created_at": "2026-12-12T03:06:00Z", "body": fd.NOTE_MARK + "\nsent"}]
+            asked.append((path, strict))
+            return [{"created_at": "2026-12-12T03:06:00Z", "body": fd.NOTE_MARK + "\nsent", "user": {"login": fd.NOTE_BY}}]
 
     desk = Sent()
     fd.run(desk, True, False, now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc), ping_on=True)
     assert not [p for p in desk.posted if p[1].endswith("/comments")]
+    # tonight's comments only (a long board lists oldest first), and a cut-off list is "can't tell", not "not sent"
+    assert asked == [("/repos/connabyss/bite/issues/407/comments?since=2026-12-11T05:00:00Z", True)]  # midnight in New York
+
+
+def test_someone_elses_marker_on_the_board_doesnt_stop_the_note():
+    # CodeRabbit on bite 424: anyone can comment on the board, so only the manager's own note counts
+    class Fake(Board):
+        def pages(self, path, cap=None, strict=False):
+            return [{"created_at": "2026-12-12T03:06:00Z", "body": fd.NOTE_MARK, "user": {"login": "stranger"}}]
+
+    desk = Fake()
+    fd.run(desk, True, False, now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc), ping_on=True)
+    assert len([p for p in desk.posted if p[1].endswith("/comments")]) == 1
+
+
+def test_a_note_that_couldnt_go_out_is_tried_on_the_next_quick_pass():
+    # CodeRabbit on bite 424: without this, a failed board read at 11 PM waited a whole day
+    class Down(Board):
+        def pages(self, path, cap=None, strict=False):
+            raise fd.Incomplete("cut off")
+
+    body, _ = fd.run(Down(), True, False, now=datetime(2026, 12, 12, 4, 0, tzinfo=timezone.utc), ping_on=True)
+    state = fd.STATE_RE.search(body).group(1)
+    assert '"note_retry": true' in state and '"noted"' not in state
+    again = Board()
+    again.board_issue = lambda: {"number": 407, "html_url": "u", "title": fd.TITLE, "state": "closed",
+                                 "body": f"<!-- front-desk-state {state} -->"}
+    fd.run(again, False, False, now=datetime(2026, 12, 12, 4, 10, tzinfo=timezone.utc), ping_on=True)  # a quick pass
+    assert len([p for p in again.posted if p[1].endswith("/comments")]) == 1
+
+
+def test_a_broken_line_in_the_log_never_stops_new_rows():
+    old = "{broken\n" + json.dumps(r("old")) + "\n"
+    gh = FakeGitHub(text=old)
+    assert team.append(gh, [r("new")], NOW) == 1
 
 
 def test_the_stranger_sweep_finds_the_renamed_board():
