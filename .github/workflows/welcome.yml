@@ -300,7 +300,22 @@ jobs:
           $ASK_MARK"
             fi
             if [ -n "$body" ]; then
-              echo "Commenting on #$number for @$author"
-              gh api "repos/$REPO/issues/$number/comments" -f body="$(printf '%s\n' "$body" | sed 's/^          //')" --silent
+              body=$(printf '%s\n' "$body" | sed 's/^          //')
+              # a merge turns the first-PR hello into the thank-you (the hidden marks stay), so a stranger's first
+              # pull request ends with one robot comment instead of two (fluff audit 12-11)
+              hello=""
+              if [ "$merged" != "-" ]; then
+                hello=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
+                  --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$hi_mark\"))) | .id" | head -n 1)
+              fi
+              if [ -n "$hello" ]; then
+                echo "Turning the hello on #$number into the thank-you for @$author"
+                gh api -X PATCH "repos/$REPO/issues/comments/$hello" -f body="$body
+          $hi_mark
+          $ASK_MARK" --silent
+              else
+                echo "Commenting on #$number for @$author"
+                gh api "repos/$REPO/issues/$number/comments" -f body="$body" --silent
+              fi
             fi
           done <<<"$recent"

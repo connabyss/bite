@@ -22,6 +22,10 @@ import subprocess
 import sys
 
 CHECK = "<!-- pr-desk:check -->"
+END = "<!-- /pr-desk:check -->"  # closes the note when it sits inside the welcome bot's hello
+HELLO = "<!-- welcome:first-pr -->"  # the welcome bot's hello on a first pull request (welcome.yml)
+THANKED = "<!-- welcome:merged -->"  # ... after the welcome bot turned it into the thank-you
+GRACE = dt.timedelta(minutes=15)
 ASSIGNED = "<!-- pr-desk:assigned -->"  # on a claim note when the desk itself assigned them
 STARTER_LABELS = {"good first issue", "help wanted"}
 CLOSED_DAYS = 3  # a pull request closed unmerged this recently frees its claims
@@ -159,16 +163,31 @@ def ours(comment, mark):
     return (comment.get("user") or {}).get("type") == "Bot" and mark in (comment.get("body") or "")
 
 
-def friendly_check(gh, pr, owner):
+def friendly_check(gh, pr, owner, now):
+    """One note at most. On a first pull request it goes inside the welcome bot's hello (which the welcome bot later
+    edits into the thank-you), so a stranger sees one robot comment, not three (fluff audit 12-11)."""
     who = pr["user"]["login"]
     if pr["user"].get("type") == "Bot" or who == owner or pr.get("state") != "open":
         return
-    mine = [c for c in gh.comments(pr["number"]) if ours(c, CHECK)]
+    if now - parse(pr["created_at"]) < GRACE:
+        return  # give the welcome bot's hello time to land first, so the note can ride along inside it
+    said = gh.comments(pr["number"])
     left = problems(pr.get("title"), pr.get("body"))
     text = check_text(left)
-    if mine:
+    mine = [c for c in said if ours(c, CHECK)]
+    hello = [c for c in said if ours(c, HELLO) and THANKED not in c.get("body", "")]
+    if mine and END in mine[0].get("body", ""):  # our section inside the hello
+        body = mine[0]["body"]
+        new = body[:body.index(CHECK)] + text + END + body[body.index(END) + len(END):]
+        if new != body:
+            gh.edit(mine[0]["id"], new)
+    elif mine:
         if mine[0].get("body") != text:
             gh.edit(mine[0]["id"], text)
+    elif left and hello:
+        body = hello[0]["body"]
+        cut = body.index(HELLO)
+        gh.edit(hello[0]["id"], body[:cut].rstrip() + "\n\n" + text + END + "\n" + body[cut:])
     elif left:
         gh.post(pr["number"], text)
 
@@ -216,7 +235,7 @@ def sweep(gh, owner, now):
     for pr, state in todo:
         steps = [lambda: claims(gh, pr, state)]
         if state == "open" and parse(pr["created_at"]) >= START:
-            steps.insert(0, lambda: friendly_check(gh, pr, owner))  # pull requests from before the desk get no note
+            steps.insert(0, lambda: friendly_check(gh, pr, owner, now))  # pull requests from before the desk get no note
         for step in steps:
             try:
                 step()

@@ -123,6 +123,27 @@ def test_one_friendly_note_then_a_check_mark_and_never_a_second_note():
     assert text.endswith("✅ Title and \"How you checked it\" both look good. Thanks!")
 
 
+def test_on_a_first_pull_request_the_note_rides_inside_the_welcome_hello():
+    p = pr(title="Update the README")
+    gh = FakeGH([p])
+    hello = "Hi @amy, thanks for your first pull request!\n\n<sub>This hello is automatic.</sub>\n" + desk.HELLO + "\n<!-- ask -->"
+    gh.said[7] = [{"id": 5, "user": BOT, "body": hello}]
+    desk.sweep(gh, "connabyss", NOW)
+    [body] = [c["body"] for c in gh.said[7]]  # still one comment
+    assert body.startswith("Hi @amy") and "Conventional Commit" in body and body.endswith(desk.HELLO + "\n<!-- ask -->")
+    p["title"] = "docs: update the README"
+    desk.sweep(gh, "connabyss", NOW)
+    [body] = [c["body"] for c in gh.said[7]]
+    assert "✅ Title" in body and "Conventional Commit" not in body and body.count(desk.CHECK) == 1
+    assert body.startswith("Hi @amy") and body.endswith(desk.HELLO + "\n<!-- ask -->")
+
+
+def test_a_brand_new_pull_request_waits_for_the_hello_first():
+    gh = FakeGH([pr(title="Update", created="2026-12-19T23:55:00Z")])
+    desk.sweep(gh, "connabyss", NOW)
+    assert note(gh) == []
+
+
 def test_a_good_pull_request_gets_no_note_at_all():
     gh = FakeGH([pr()])
     desk.sweep(gh, "connabyss", NOW)

@@ -66,7 +66,7 @@ def test_the_owner_and_bots_are_never_welcomed_on_issues():
 def test_pull_request_checks_never_overlap_and_read_every_page():
     pr_job = FLOW.split("  pull-requests:\n", 1)[1]
     assert "group: welcome-pull-requests" in pr_job and "cancel-in-progress: false" in pr_job
-    assert pr_job.count("gh api --paginate") == 5  # the PR list, each PR's comments, a merged PR's files, reviews, open PRs naming a starter
+    assert pr_job.count("gh api --paginate") == 6  # the PR list, each PR's comments, a merged PR's files, reviews, open PRs naming a starter, the hello to edit
 
 
 def test_an_owner_comment_after_the_merge_counts_as_the_thank_you():
@@ -80,6 +80,9 @@ args="$*"
 case "$args" in
   *"pulls?state=all"*) printf '%s' "$FAKE_PULLS" ;;
   *"issues/8/comments?per_page"*) echo '<!-- welcome:first-pr -->' ;;
+  *"issues/21/comments?per_page"*".id"*) echo 4242 ;;
+  *"issues/21/comments?per_page"*) echo 'Hi @pia <!-- welcome:first-pr -->' ;;
+  *"-X PATCH"*) printf '%s\n===\n' "$args" >> "$FAKE_LOG" ;;
   *"issues/9/comments?per_page"*) echo '<!-- welcome:merged -->' ;;
   *"issues/13/comments?per_page"*) echo "Hi @hal, thanks for your first pull request to Bite! 🎉" ;;
   *"issues/14/comments?per_page"*) echo "Merged! Thank you, @ivy 🙌" ;;
@@ -126,14 +129,22 @@ def test_hourly_check_greets_and_thanks_once_and_skips_the_owner(tmp_path):
              + "19\tned\tUser\topen\t-" + t
              # merged weeks ago and never thanked, but just got a comment so it's "recently updated": a thank-you
              # now would land weeks late, so nothing
-             + "20\tola\tUser\tclosed\t2026-11-10T01:00:00Z" + t)
+             + "20\tola\tUser\tclosed\t2026-11-10T01:00:00Z" + t
+             # merged after a hello: the hello itself becomes the thank-you, so it's one robot comment, not two
+             + "21\tpia\tUser\tclosed\t2026-12-02T01:00:00Z" + t)
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
                OWNER_LOGIN="connabyss", EASY="E", GUIDE="G", DISCUSS="D", AUTO="auto", ASK="what brought you here?", ASK_MARK="<!-- welcome:asked-door -->", NAME="Bite",
                RELEASE_NOTE="Next release.", PLAYGROUND="^playground/", PLAY_URL="P", TREE="T", SINCE="2026-12-01T12:00:00Z",
                FAKE_PULLS=pulls, FAKE_LOG=str(log))
     subprocess.run(["bash", "-c", PR_SCRIPT], env=env, check=True, capture_output=True, text=True)
     posts = log.read_text(encoding="utf-8").split("===\n")[:-1]
-    assert len(posts) == 3
+    assert len(posts) == 4
+    edit = [p for p in posts if "-X PATCH" in p]
+    assert len(edit) == 1 and "repos/connabyss/bite/issues/comments/4242" in edit[0]
+    assert "Thanks @pia." in edit[0] and "<!-- welcome:merged -->" in edit[0]
+    assert "<!-- welcome:first-pr -->" in edit[0] and "<!-- welcome:asked-door -->" in edit[0]  # marks kept
+    assert not any("issues/21/comments -f" in p for p in posts)
+    posts = [p for p in posts if "-X PATCH" not in p]
     assert "issues/5/comments" in posts[0] and "first pull request to Bite" in posts[0]
     assert "<!-- welcome:first-pr -->" in posts[0]
     # one optional question for first-timers, marked so the Insights run in connabyss/connabyss finds the answer
