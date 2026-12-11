@@ -59,6 +59,7 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           FIX_TOKEN: ${{ steps.app.outputs.token }}
+          FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
         run: python3 .github/front_desk.py ${{ github.event.schedule == '5 * * * *' && '--full' || '' }}
       - if: always()
         env:

@@ -26,10 +26,14 @@ def test_a_strangers_post_nobody_answered_is_waiting():
 def test_a_reply_from_our_side_or_closing_answers_it():
     assert fd.last_word([("stranger", at(60), "hi"), ("connabyss", at(30), "on it")]) is None
     assert fd.last_word([("stranger", at(60), "hi"), ("claude[bot]", at(30), "on it")]) is None
-    # merged or closed after they spoke: the merge was the answer
-    assert fd.last_word([("stranger", at(60), "ready for review")], closed=True, closed_at=at(10)) is None
-    # but speaking after the close still waits
+    # a merge or a close is not a reply: Mohamed's comment on his merged PR still waits for a person (12-11)
+    assert fd.last_word([("mohamed", at(60), "pushed the fix")], closed=True, closed_at=at(10))[0] == "mohamed"
     assert fd.last_word([("stranger", at(5), "it still crashes")], closed=True, closed_at=at(10))[0] == "stranger"
+    # ... and neither is a bot's thank-you after the merge
+    merged = [("mohamed", at(60), "pushed the fix"), ("github-actions[bot]", at(9), "Thanks for the PR!")]
+    assert fd.last_word(merged, closed=True, closed_at=at(10)) == ("mohamed", at(60), True)
+    # a wait that started days before the close is history, not a live wait
+    assert fd.last_word([("stranger", at(5 * 1440), "hi")], closed=True, closed_at=at(10)) is None
 
 
 def test_a_short_thanks_on_a_closed_item_needs_no_answer():

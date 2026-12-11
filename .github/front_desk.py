@@ -17,7 +17,8 @@ hours. This keeps ONE always-open issue in connabyss/bite, edited in place (edit
 Waking the check-in costs nothing while nobody waits: when a stranger has waited FUSE_MINUTES (and again once
 after REMIND_MINUTES), it posts one short comment on the open pull request titled "Front desk doorbell" in
 connabyss/bite, which the check-in Claude session watches, and deletes its older rings there. No doorbell pull
-request open = log only (probation): the issue still updates, nobody is woken. It never pings CH and never posts
+request open, or the repository variable FRONT_DESK_RING not set to true = log only (probation): the issue still
+updates and the run log says "would have rung", nobody is woken. It never pings CH and never posts
 anywhere else.
 
 The daily stranger sweep (stranger_sweep.py) keeps the slow checks: pinned and welcome posts, unowned robot
@@ -58,6 +59,7 @@ ROBOTS = {"github-actions[bot]", "night-clerk-bite[bot]", "connabyss-bots[bot]"}
 FUSE_MINUTES = 10      # a stranger waiting this long rings the doorbell
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
+CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history
 RING_WITHIN_HOURS = 24  # an older wait is on the board but doesn't wake anyone (the check-in's daily look has it)
 # a short "thanks!" after we closed it needs no answer
 THANKS = re.compile(r"(?i)^\W*(thanks?( you)?|thx|ty|cheers|awesome|great|nice|perfect|lgtm|done|merged)\b.{0,60}$",
@@ -89,8 +91,9 @@ def is_outside(login):
 def last_word(posts, closed=False, closed_at=None):
     """posts: (login, time, body) in any order, the item's own opening post included. Returns (login, time,
     bot_answered) for the outside person still waiting, or None when nobody is. A person on our side speaking
-    after them answers it; a bot speaking after them doesn't (bot_answered says one did). Closing or merging it
-    after they spoke answers it too, and a short thanks on a closed item needs no answer."""
+    after them answers it; a bot speaking after them doesn't (bot_answered says one did), and neither does a merge
+    or a close: the check-in once read "his PR merged" as a reply to Mohamed (12-11). A short thanks on a closed
+    item needs no answer, and on a closed item only the last CLOSED_DAYS count (older ones are history)."""
     who = at = None
     bot_after = False
     for login, when, body in sorted(posts, key=lambda p: p[1]):
@@ -103,7 +106,7 @@ def last_word(posts, closed=False, closed_at=None):
             who, at, bot_after = login, when, False
         elif who:
             bot_after = True
-    if who and closed_at and at <= closed_at:
+    if who and closed and closed_at and at < closed_at - timedelta(days=CLOSED_DAYS):
         return None
     return (who, at, bot_after) if who else None
 
@@ -481,7 +484,7 @@ class Desk(cd.GitHub):
                         None)
 
 
-def run(desk, full, dry, now=None, fixer=None):
+def run(desk, full, dry, now=None, fixer=None, ring_on=False):
     now = now or datetime.now(timezone.utc)
     issue = desk.safely("board issue", desk.board_issue, None)
     m = STATE_RE.search((issue or {}).get("body") or "")
@@ -531,12 +534,13 @@ def run(desk, full, dry, now=None, fixer=None):
     else:
         board_url = desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body})["html_url"]
     if ring_keys:
-        pr = desk.safely("doorbell", desk.doorbell, None)
+        pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
         lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
         if pr:
             desk.ring(pr, lines, board_url)
         else:
-            print("probation (no open doorbell pull request): would have rung for\n" + "\n".join(lines))
+            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is not true'}): "
+                  "would have rung for\n" + "\n".join(lines))
     print(body)
     return body, ring_keys
 
@@ -547,7 +551,8 @@ def main(argv=None):
     ap.add_argument("--dry", action="store_true", help="print the board, write nothing")
     a = ap.parse_args(argv)
     fix = os.environ.get("FIX_TOKEN")  # the bots app's token: write on the repos it's installed on
-    run(Desk(os.environ.get("GITHUB_TOKEN")), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None)
+    run(Desk(os.environ.get("GITHUB_TOKEN")), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,
+        ring_on=os.environ.get("FRONT_DESK_RING") == "true")
     return 0
 
 
