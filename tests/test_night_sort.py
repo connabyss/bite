@@ -1623,5 +1623,5 @@ def test_the_notes_to_newcomers_use_no_in_house_words():
     so.outside_hello(gh, f, so.sort(f, CFG), False, print)
     so.outside_note(gh, f, {"why": "test is red", "bucket": "fix"}, False, print)
     for c in gh.calls:
-        text = re.sub(r"<!--.*?-->", "", c[2]["body"])
+        text = re.sub(r"<!--.*?-->", "", c[2]["body"], flags=re.S)
         assert "night shift" not in text.lower()
