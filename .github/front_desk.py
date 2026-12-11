@@ -363,7 +363,7 @@ class Incomplete(Exception):
 class Desk(cd.GitHub):
     def __init__(self, token, repo=HOME):
         super().__init__(token, repo)
-        self.errors = []
+        self.errors, self.stale = [], set()
         self.fixed = []      # (label, url, what) it fixed itself this pass
         self.ch_asks = []    # (robot, url) each time a robot pinged CH in the last day
 
@@ -372,6 +372,10 @@ class Desk(cd.GitHub):
         if got.get("errors"):
             raise Incomplete(f"GraphQL: {got['errors'][0].get('message', got['errors'])}")
         return got.get("data") or {}
+
+    def out_of_time(self):
+        if not any(e.startswith("out of time") for e in self.errors):
+            self.errors.append("out of time reading waits; the rest are read on the next pass")
 
     @staticmethod
     def clock():
@@ -445,9 +449,10 @@ class Desk(cd.GitHub):
                 picked_up = hit[4]
                 if not fresh:
                     new_cache[key] = hit
+                    self.stale.add(key)  # shown, but an old answer never rings anyone
+                    self.out_of_time()
             elif late:
-                if not any(e.startswith("out of time") for e in self.errors):
-                    self.errors.append("out of time reading waits; the rest are read on the next pass")
+                self.out_of_time()
                 continue
             else:
                 got = self.safely(key, lambda: self.posts_for(item), None)
@@ -756,7 +761,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
         rows["slips"] = [tuple(r) for r in slow.get("slips", [])]
         rows["overdue"] = [tuple(r) for r in slow.get("overdue", [])]
         crons = state.get("crons", {})
-    ring_keys, rung = to_ring(waiting, state.get("rung", {}), now)
+    stale = getattr(desk, "stale", set())  # waits shown from an old answer this pass: a fresh read must ring
+    ring_keys, rung = to_ring({k: v for k, v in waiting.items() if k not in stale}, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
     if ring_keys and not dry:
         pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None

@@ -697,3 +697,22 @@ def test_out_of_time_old_answers_stand_in_and_the_rest_wait_for_the_next_pass():
     assert read == [1]  # only the first was read before time ran out
     assert item(2)["html_url"] in out and cache[item(2)["html_url"]] == old  # stands in, kept to be read again
     assert item(3)["html_url"] not in cache and any(e.startswith("out of time") for e in desk.errors)
+    # CodeRabbit on 411: an old answer may show, but never rings, and the board says it's behind even when nothing
+    # was skipped
+    assert desk.stale == {item(2)["html_url"]}
+    ticks = iter([0, 10_000, 10_000])
+    only_old = Slow(None)
+    only_old.search = lambda q: [item(2)] if "is:issue" in q else []
+    only_old.waiting(NOW, {item(2)["html_url"]: old})
+    assert only_old.errors and only_old.stale == {item(2)["html_url"]}
+
+
+def test_a_wait_shown_from_an_old_answer_never_rings():
+    class Behind(FakeDesk):
+        def waiting(self, now, cache):
+            self.stale.add("u")
+            return {"u": (("bite issue 392", "u", "waited"), at(30))}, {}
+
+    desk = Behind(ring_works=True)
+    _, ring = fd.run(desk, False, False, now=NOW, ring_on=True)
+    assert ring == [] and desk.rang == []
