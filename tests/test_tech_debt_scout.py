@@ -2,7 +2,17 @@
 its own (python3 tests/<this file>)."""
 
 import importlib.util
+from contextlib import contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def raises(expected_exception):
+    try:
+        yield
+    except expected_exception:
+        return
+    raise AssertionError(f"Expected {expected_exception.__name__} to be raised")
 
 spec = importlib.util.spec_from_file_location(
     "tech_debt_scout",
@@ -167,6 +177,19 @@ def test_the_off_switch(monkeypatch):
 
 def test_the_footer_is_small_print_like_the_other_bots():
     assert tds.FOOTER.strip().startswith("<sub>") and tds.FOOTER.strip().endswith("</sub>")
+
+
+def test_pages_stops_when_gh_returns_none(monkeypatch):
+    monkeypatch.setattr(tds, "gh", lambda *args, **kwargs: None)
+    assert list(tds.pages("repos/x/y/issues")) == []
+
+
+def test_scout_raises_when_issue_creation_returns_none(monkeypatch, tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setattr(tds, "pages", lambda path: [])
+    monkeypatch.setattr(tds, "gh", lambda *args, **kwargs: None)
+    with raises(RuntimeError):
+        tds.scout("x/y", tmp_path, dry=False)
 
 
 class _Patch:
