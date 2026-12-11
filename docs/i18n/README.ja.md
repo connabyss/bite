@@ -167,7 +167,7 @@ jobs:
 **有料ステップ（任意）。** 自分の Anthropic API キーがあれば、Bite はコミットの主張そのものを確かめる小さなテストを書いて
 実行します。`--budget` で 1 回の実行の支出に上限をかけられます（既定は $1）。Anthropic の Agent SDK で動くので、
 API キーが必要で、Claude のログインやプランは決して使いません（Anthropic の Agent SDK の規則：
-https://code.claude.com/docs/en/agent-sdk/overview）。設定方法：[インストールガイド](https://github.com/connabyss/bite/blob/main/docs/install.md)。
+<https://code.claude.com/docs/en/agent-sdk/overview>）。設定方法：[インストールガイド](https://github.com/connabyss/bite/blob/main/docs/install.md)。
 
 ## Bite の更新
 

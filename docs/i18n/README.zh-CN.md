@@ -167,7 +167,7 @@ jobs:
 **付费步骤（可选）。** 用你自己的 Anthropic API key，Bite 会针对一个 commit 的确切说法写一个小测试
 并运行它；`--budget` 限制一次运行的花费（默认 $1）。它基于 Anthropic 的 Agent SDK 运行，所以需要
 API key，绝不会使用 Claude 的登录或订阅（Anthropic 的 Agent SDK 规定：
-https://code.claude.com/docs/en/agent-sdk/overview）。设置方法：[安装指南](https://github.com/connabyss/bite/blob/main/docs/install.md)。
+<https://code.claude.com/docs/en/agent-sdk/overview>）。设置方法：[安装指南](https://github.com/connabyss/bite/blob/main/docs/install.md)。
 
 ## 更新 Bite
 
