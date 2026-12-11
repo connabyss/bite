@@ -236,3 +236,32 @@ def test_only_chs_own_doorbell_counts():
             return [{"number": 7, "title": "Front desk doorbell", "user": {"login": "stranger"}},
                     {"number": 9, "title": "Front desk doorbell", "user": {"login": "connabyss"}}]
     assert Fake(None).doorbell() == 9
+
+
+def test_a_new_robot_issue_waits_for_a_look_and_rings_like_a_person():
+    # 12-11: github-actions opened connabyss issue 101 "Listings out of date" and nobody saw it before CH
+    issue = {"html_url": "https://github.com/connabyss/connabyss/issues/101", "number": 101, "state": "open",
+             "title": "Listings out of date", "user": {"login": "github-actions[bot]"},
+             "repository_url": "https://api.github.com/repos/connabyss/connabyss",
+             "created_at": "2026-12-11T05:44:00Z", "updated_at": "2026-12-11T05:44:00Z", "comments": 0}
+
+    class Fake(fd.Desk):
+        replies = []
+
+        def search(self, q):
+            return [issue] if "is:issue" in q else []
+
+        def posts_for(self, item):
+            return "connabyss/connabyss", [("github-actions[bot]", fd.parse(item["created_at"]), "x")] + self.replies
+
+    out, cache = Fake(None).waiting(NOW, {})
+    row, since = out[issue["html_url"]]
+    assert "nobody has picked it up" in row[2] and "Owner: check-in" in row[2]
+    ring, _ = fd.to_ring(out, {}, NOW)
+    assert ring == [issue["html_url"]]
+    Fake.replies = [("connabyss", at(5), "on it")]
+    assert Fake(None).waiting(NOW, {})[0] == {}  # picked up
+    Fake.replies = []
+    board = dict(issue, title=fd.TITLE)
+    Fake.search = lambda self, q: [board] if "is:issue" in q else []
+    assert Fake(None).waiting(NOW, {})[0] == {}  # the board itself never rings

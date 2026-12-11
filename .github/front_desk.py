@@ -6,6 +6,8 @@ hours. This keeps ONE always-open issue in connabyss/bite, edited in place (edit
 
 - waiting: an issue, pull request or Discussion (open or closed, updated in the last week) where a person from
   outside spoke last and no person on our side has answered since. A bot's hello doesn't count as an answer.
+  Also any issue a robot opened in the last day that neither CH nor Claude has said anything on yet (12-11:
+  "Listings out of date" sat until CH found it himself).
 - CI: an open pull request with a failed check, or whose checks wait for a maintainer's OK to run (a first-time
   contributor's workflows), and a default branch whose latest run of a workflow failed.
 - robot issues: an open issue a robot filed that is raw (a JSON dump), assigned to CH, or offered as a starter
@@ -14,7 +16,7 @@ hours. This keeps ONE always-open issue in connabyss/bite, edited in place (edit
   has two, or a bot tells CH "opened as you" on someone else's pull request (Copy Desk fixes these live in repos
   that run it; anything still here got past it).
 
-Waking the check-in costs nothing while nobody waits: when a stranger has waited FUSE_MINUTES (and again once
+Waking the check-in costs nothing while nobody waits: when a stranger (or a robot's new issue) has waited FUSE_MINUTES (and again once
 after REMIND_MINUTES), it posts one short comment on the open pull request titled "Front desk doorbell" in
 connabyss/bite, which the check-in Claude session watches, and deletes its older rings there. No doorbell pull
 request open, or the repository variable FRONT_DESK_RING not set to true = log only (probation): the issue still
@@ -86,6 +88,15 @@ def is_bot(login):
 
 def is_outside(login):
     return bool(login) and login not in ANSWERERS and login not in cd.OWNERS and not is_bot(login)
+
+
+def robot_opened(item, now):
+    """True for an open issue a robot filed in the last RING_WITHIN_HOURS: it wakes the check-in like a waiting
+    person does, because nobody else reads it (12-11: "Listings out of date" sat until CH found it). The board
+    itself is left out."""
+    who = (item.get("user") or {}).get("login")
+    return (is_bot(who) and not item.get("pull_request") and item.get("state") == "open"
+            and item.get("title") != TITLE and minutes(now, parse(item["created_at"])) <= RING_WITHIN_HOURS * 60)
 
 
 def last_word(posts, closed=False, closed_at=None):
@@ -330,20 +341,30 @@ class Desk(cd.GitHub):
         for item in items:
             key = item["html_url"]
             hit = cache.get(key)
-            if hit and hit[0] == item["updated_at"]:
+            new_robot = robot_opened(item, now)
+            if hit and hit[0] == item["updated_at"] and len(hit) > 4:
                 found = (hit[1], parse(hit[2]), hit[3]) if hit[1] else None
+                picked_up = hit[4]
             else:
                 got = self.safely(key, lambda: self.posts_for(item), None)
                 if got is None:
                     continue
                 found = last_word(got[1], closed=item.get("state") == "closed",
                                   closed_at=parse(item["closed_at"]) if item.get("closed_at") else None)
+                # a robot's new issue is picked up once CH or Claude says anything on it
+                picked_up = any(who in ANSWERERS for who, _at, _b in got[1][1:])
             new_cache[key] = [item["updated_at"]] + ([found[0], found[1].isoformat(), found[2]] if found else
-                                                      [None, None, False])
+                                                      [None, None, False]) + [picked_up]
+            repo = item["repository_url"].rsplit("/", 1)[1]
+            kind = "PR" if item.get("pull_request") else "issue"
             if found:
-                repo = item["repository_url"].rsplit("/", 1)[1]
-                kind = "PR" if item.get("pull_request") else "issue"
                 out[key] = self.row(f"{repo} {kind} {item['number']}", key, found, now, item.get("title"))
+            elif new_robot and not picked_up:
+                at = parse(item["created_at"])
+                out[key] = ((f"{repo} issue {item['number']}", key,
+                             f"{item['user']['login']} opened \"{(item.get('title') or '')[:70]}\" "
+                             f"{age(minutes(now, at))} ago and nobody has picked it up. Owner: check-in (fix what "
+                             "it reports, or close it saying why)"), at)
         return out, new_cache
 
     def discussions_waiting(self, repos, now):
