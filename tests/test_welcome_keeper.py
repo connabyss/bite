@@ -113,6 +113,66 @@ def test_reading_past_the_page_limit_stops_instead_of_guessing():
     assert len(calls) == 2
 
 
+class _Swap:
+    """Swap module functions for fakes inside a with block (no network)."""
+    def __init__(self, **fakes):
+        self.fakes, self.old = fakes, {}
+
+    def __enter__(self):
+        for k, v in self.fakes.items():
+            self.old[k] = getattr(wk, k)
+            setattr(wk, k, v)
+
+    def __exit__(self, *a):
+        for k, v in self.old.items():
+            setattr(wk, k, v)
+
+
+def test_a_closed_issue_here_is_stale_but_a_closed_report_elsewhere_is_history():
+    closed = {"state": "closed", "state_reason": "completed"}
+    with _Swap(gh_or_none=lambda path: closed):
+        assert "closed" in wk.check_link("https://github.com/x/y/issues/5", "x/y")
+        assert wk.check_link("https://github.com/other/p/issues/335", "x/y") is None
+    with _Swap(gh_or_none=lambda path: None):
+        assert "doesn't exist" in wk.check_link("https://github.com/other/p/issues/335", "x/y")
+
+
+def test_outside_contributors_skip_the_owner_and_bots_and_read_deep():
+    seen = {}
+
+    def fake_pages(path, limit=10):
+        seen["limit"] = limit
+        return [{"merged_at": "2026-12-01T00:00:00Z", "user": {"login": "x", "type": "User"}},
+                {"merged_at": "2026-12-02T00:00:00Z", "user": {"login": "bot[bot]", "type": "Bot"}},
+                {"merged_at": None, "user": {"login": "carol", "type": "User"}},
+                {"merged_at": "2026-12-03T00:00:00Z", "user": {"login": "dana", "type": "User"},
+                 "title": "feat: a thing (#3)", "html_url": "u"}]
+    with _Swap(pages=fake_pages):
+        f = wk.Facts("x/y", {})
+        assert f.f_contributors() == "1 person"
+        assert "[dana]" in f.f_newest_contributor() and "a thing" in f.f_newest_contributor()
+    assert seen["limit"] >= 30
+
+
+def test_the_first_report_makes_its_label_then_the_issue():
+    calls = []
+
+    def fake_gh(*args, data=None):
+        calls.append((args, data))
+        if args[0].endswith("/labels"):
+            raise wk.subprocess.CalledProcessError(1, "gh", stderr="already_exists")
+        return {}
+    with _Swap(gh=fake_gh, pages=lambda path, limit=10: []):
+        wk.report("x/y", ["Discussion 1: https://x.io/gone (it answers 404)"], dry=False)
+    paths = [a[0] for a, _ in calls]
+    assert paths == ["repos/x/y/labels", "repos/x/y/issues"]          # label first; "already there" is fine
+    assert calls[1][1]["labels"] == ["welcome-keeper"] and calls[1][1]["assignees"] == ["x"]
+    calls.clear()
+    with _Swap(gh=fake_gh, pages=lambda path, limit=10: []):
+        wk.report("x/y", [], dry=False, unsure=True)
+    assert calls == []                                                  # nothing to close, nothing posted
+
+
 def test_links_finds_markdown_and_bare_urls_once():
     md = "See [a](https://a.io/x). Also https://b.io/y, and [a again](https://a.io/x)."
     assert wk.links(md) == ["https://a.io/x", "https://b.io/y"]
