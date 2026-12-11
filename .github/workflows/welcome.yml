@@ -117,12 +117,18 @@ jobs:
             said=$(BODY="$body" FILES="$files" python3 -c '
           import os, re
           body = re.sub(r"<!--.*?-->", "", os.environ["BODY"], flags=re.S)
-          skip = re.compile(r"^(#|_requested by|assisted-by|co-authored-by|tests?:|- \[|\* \[|\||```|---|https?://\S+$|\*\*[^*]+\*\*:?$|.{0,80}:$)", re.I)
+          skip = re.compile(r"^(#+\s|_requested by|assisted-by|co-authored-by|tests?:|- \[|\* \[|\||```|---|https?://\S+$|\*\*[^*]+\*\*:?$|.{0,80}:$)", re.I)
           ref = re.compile(r"^(fix(es|ed)?|close[sd]?|resolve[sd]?|part of|refs?):?(\s*,?\s*(and\s+)?[\w./-]*#\d+)+\.?$", re.I)
           lead = re.compile(r"^((fix(es|ed)?|close[sd]?|resolve[sd]?)\s+[\w./-]*#\d+[.,;]?\s*)+", re.I)
           out, text, para = "", "", []
+          fenced = False
           for line in body.splitlines() + [""]:
               t = line.strip().lstrip("> ").strip()
+              if t.startswith(("```", "~~~")):
+                  fenced = not fenced  # a code block (a command, a log) is never their description
+                  t = ""
+              elif fenced:
+                  t = ""
               if re.match(r"^[-*+] +\[[ xX]\]", t):
                   t = ""  # a checklist item is never their description
               bullet = re.match(r"^[-*+] +", t)

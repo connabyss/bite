@@ -264,3 +264,5 @@ def test_the_thank_you_quotes_their_first_real_sentence():
     assert quote("Closes #3 and #4.\n\nAdds a word.\n") == "> Adds a word."
     assert quote("", "tests/test_x.py\ndocs/User Guide.md\n") == "It changes `User Guide.md`."
     assert quote("Thanks @bob for this one.\n") == "> Thanks @​bob for this one."
+    assert quote("#123 now handles empty input.\n") == "> #123 now handles empty input."  # not a heading
+    assert quote("```\npython tool.py --check\n```\n\nIt checks the tool.\n") == "> It checks the tool."  # not code
