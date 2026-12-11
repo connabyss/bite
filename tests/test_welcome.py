@@ -185,18 +185,19 @@ case "$args" in
   *"is:issue"*) echo "${FAKE_TALK:-0}" ;;
   *"is:merged merged:<"*) echo "$FAKE_BEFORE" ;;
   *"labels=good%20first%20issue"*) printf '%s' "$FAKE_OPEN" ;;
+  *"pulls?state=open"*) [ "$FAKE_PRS" = FAIL ] && exit 1; printf '%s' "$FAKE_PRS" ;;
   *"is:pull-request is:merged"*) printf 'fix(recent): skip a revert in the same run\nfeat: guess deno test\n' ;;
 esac
 '''
 
 
-def thank(tmp_path, title, before, open_issues, body="", talk=0):
+def thank(tmp_path, title, before, open_issues, body="", talk=0, prs=""):
     gh = tmp_path / "gh"
     gh.write_text(FAKE_GH_ONE, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite", NAME="Bite",
                EASY="E", RELEASE_NOTE="", PLAYGROUND="", PLAY_URL="", TREE="T", FAKE_BEFORE=str(before),
-               FAKE_OPEN=open_issues, FAKE_BODY=body, FAKE_TALK=str(talk))
+               FAKE_OPEN=open_issues, FAKE_BODY=body, FAKE_TALK=str(talk), FAKE_PRS=prs)
     script = FN + 'thanks_mark="<!-- welcome:merged -->"\nthank_you 7 amy 2026-12-02T01:00:00Z "$1" "52"\n'
     return subprocess.run(["bash", "-c", script, "x", title], env=env, check=True, capture_output=True,
                           text=True).stdout
@@ -221,6 +222,24 @@ def test_no_match_still_names_one_open_starter_and_ordinary_merges_skip_the_mile
     out = thank(tmp_path, "fix: a thing", 2, "31\tTidy the README badges\thttps://x/31\n")
     assert out.startswith("Merged, your 3rd across these repos. Thanks @amy.") and "room/" not in out
     assert "[Tidy the README badges](https://x/31) is open, and nobody has picked it up yet." in out
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the workflow step is bash")
+def test_a_starter_an_open_pull_request_already_fixes_is_not_offered(tmp_path):
+    # 12-11 (CH caught it on bite 417): the thank-you offered issue 415 as "nobody has picked it up yet" while
+    # PR 416 ("Fixes #415") was open. A claim can be a pull request, not only a comment or an assignee.
+    issues = "415\tAdd the README in Indonesian\thttps://x/415\n31\tTidy the README badges\thttps://x/31\n"
+    out = thank(tmp_path, "fix: a thing", 2, issues, prs="docs(i18n): Indonesian README Fixes #415\n")
+    assert "x/415" not in out and "[Tidy the README badges](https://x/31) is open" in out
+    # #4150 is not #415: only the whole number counts
+    out = thank(tmp_path, "fix: a thing", 2, issues, prs="something Fixes #4150\n")
+    assert "x/415)" in out or "x/31)" in out
+    # every starter taken: the plain list, never a taken one
+    out = thank(tmp_path, "fix: a thing", 2, issues, prs="Fixes #415 and #31\n")
+    assert "x/415" not in out and "x/31" not in out and "[good first issues](E)" in out
+    # pull requests unreadable: offer none rather than one that may be taken
+    out = thank(tmp_path, "fix: a thing", 2, issues, prs="FAIL")
+    assert "x/415" not in out and "x/31" not in out and "[good first issues](E)" in out
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the workflow step is bash")
