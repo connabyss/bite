@@ -730,9 +730,8 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False, public=None):
         if fresh is None:
             log(f"~ night shift: couldn't check {key} is still open, so no nudge this pass")
             continue
-        if not fresh:  # merged, closed or back to draft since the sort: nothing to ask
-            done[key] = now
-            continue
+        if not fresh:  # merged, closed or back to draft since the sort: nothing to ask now, and nothing recorded,
+            continue   # so a PR that's reopened or marked ready again still gets its one nudge
         files = ""
         if not b.get("bucket") and b["repo"] not in SITE_REPOS:  # a watched PR: its files say why it needs CH
             path = f"/repos/{b['repo']}/pulls/{b['pr']}/files"

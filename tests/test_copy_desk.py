@@ -618,6 +618,11 @@ def test_a_list_of_merged_pr_titles_that_mentions_starter_issues_offers_nothing(
             "- #164 feat(page): 33 more Today's loops (#49)<br>The list of daily loops was extended.\n")
     facts = cd.Facts("", {}, issues(past_forever_49=CLOSED))
     assert cd.starter_flags(text, facts, "connabyss/past-forever") == []
+    # each half of the fix on its own (CodeRabbit on 419): "no" before a starter word, outside any list...
+    assert cd.starter_flags("No starter issues left after #49 merged.", facts, "connabyss/past-forever") == []
+    # ...and a real starter word in one list item doesn't reach the items under it
+    sibling = "- #190 docs: list the starter issues on the README\n- #164 feat(page): 33 more Today's loops (#49)"
+    assert cd.starter_flags(sibling, facts, "connabyss/past-forever") == []
     # a real offer in a list item still covers that item
     offer = "- Grab a good first issue: #49 needs 30 new Today's loops.\n- #164 the loops PR"
     assert cd.starter_flags(offer, facts, "connabyss/past-forever") == ["offers issue 49 as a starter, but it's closed"]

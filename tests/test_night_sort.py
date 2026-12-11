@@ -1464,9 +1464,13 @@ def test_the_fast_lane_never_nudges_a_pr_that_merged_since_the_sort_or_one_of_ou
     st = {"sorted": {"board": [held, ours, bot]}}
     assert so.nudge(CFG, st, NOW, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == []
     assert gh.calls == []
-    assert so.nudge(CFG, st, NOW + 3600, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == []  # for good
+    assert so.nudge(CFG, st, NOW + 3600, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == []  # still shut
+    assert f"{REPO}#417" not in st["nudged"]  # nothing recorded: if it's reopened, it still gets its one nudge
+    gh.prs[417] = pr(417, author="someone")  # reopened
+    assert so.nudge(CFG, st, NOW + 7200, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == [f"{REPO}#417"]
+    gh.calls.clear()
     st["sorted"]["board"].append({**held, "pr": 418})  # an outside PR that's really still open still gets one
-    assert so.nudge(CFG, st, NOW, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == [f"{REPO}#418"]
+    assert so.nudge(CFG, st, NOW + 7200, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == [f"{REPO}#418"]
 
     class Down(GH):
         def get(self, path):
