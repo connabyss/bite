@@ -19,6 +19,11 @@ on:
   discussion:
     types: [edited, deleted]   # GitHub has no "closed" discussion event; the 10-minute pass sees closes
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Also the hourly checks (main CI, robot issues, slips, stopped robots)"
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -38,7 +43,7 @@ jobs:
       pull-requests: write  # ring on the doorbell pull request
       discussions: read     # who's waiting in Discussions
       checks: read          # red checks on open pull requests
-      actions: read         # runs waiting for approval, main's latest runs
+      actions: write        # runs waiting for approval, main's latest runs; start a skipped robot here
     env:
       HAS_BOTS_APP_KEY: ${{ secrets.BOTS_APP_KEY != '' }}
     steps:
@@ -52,6 +57,17 @@ jobs:
           private-key: ${{ secrets.BOTS_APP_KEY }}
           owner: ${{ github.repository_owner }}
           permission-issues: write
+      # the same app, asked for Actions write too, to start robots GitHub's cron skipped in CH's other repos. If the
+      # app isn't allowed Actions, this step fails quietly and the desk only reports them.
+      - id: nudge
+        if: vars.BOTS_APP_CLIENT_ID != '' && env.HAS_BOTS_APP_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.BOTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOTS_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
@@ -59,8 +75,13 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           FIX_TOKEN: ${{ steps.app.outputs.token }}
+          NUDGE_TOKEN: ${{ steps.nudge.outputs.token }}
           FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
-        run: python3 .github/front_desk.py ${{ (github.event.schedule == '5 * * * *' || github.event_name == 'workflow_dispatch') && '--full' || '' }}
+          FULL: ${{ github.event.schedule == '5 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
+        # the full pass once an hour: the hourly cron, a hand-started run, or the chained pass in the hour's first 10 min
+        run: |
+          if [ "$FULL" = "true" ] || [ "$(date -u +%M)" -lt 10 ]; then python3 .github/front_desk.py --full
+          else python3 .github/front_desk.py; fi
       # Stranger sweep's own off switch stops this re-check too
       - if: always() && vars.STRANGER_SWEEP_OFF != 'true'
         env:
@@ -87,4 +108,4 @@ jobs:
       - name: Wait, then start the next pass
         run: |
           sleep 420
-          gh workflow run front-desk.yml --ref main
+          gh workflow run front-desk.yml --ref main -f full=false

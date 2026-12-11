@@ -131,6 +131,40 @@ def long_closed(closed_at, waiting_since, now):
             and minutes(now, waiting_since) > CLOSED_SHOWN_HOURS * 60)
 
 
+def _field(spec, lo, hi):
+    """The values one cron field allows: *, */n, a-b, a,b,c and a-b/n."""
+    out = set()
+    for part in spec.split(","):
+        rng, _, step = part.partition("/")
+        a, b = (lo, hi) if rng == "*" else (int(rng.split("-")[0]), int(rng.split("-")[-1]))
+        out.update(range(a, b + 1, int(step) if step else 1))
+    return out
+
+
+def cron_gap(crons):
+    """Minutes between runs of a schedule, the longest gap in a day (minute and hour fields), or a week when it only
+    runs on some days. None when it can't be read."""
+    try:
+        fires = set()
+        weekly = False
+        for c in crons:
+            mi, ho, dom, mo, dow = c.split()
+            weekly |= dom != "*" or mo != "*" or dow != "*"
+            fires |= {h * 60 + m for h in _field(ho, 0, 23) for m in _field(mi, 0, 59)}
+    except (ValueError, IndexError):
+        return None
+    if not fires:
+        return None
+    if weekly:
+        return 7 * 1440
+    f = sorted(fires)
+    return max(b - a for a, b in zip(f, f[1:] + [f[0] + 1440]))
+
+
+CRON_RE = re.compile(r"""^\s*-\s*cron:\s*["']([^"']+)["']""", re.M)
+OVERDUE_MIN_MINUTES = 180  # under this, GitHub's ordinary cron lateness is no news
+
+
 def raw_body(body):
     """True when a robot's issue is mostly a machine dump (JSON, a bare API error) rather than words."""
     text = (body or "").strip()
@@ -231,7 +265,7 @@ def to_ring(waiting, rung, now):
 
 BOARD_SEARCH = (f"https://github.com/{HOME}/issues?q=" + "is%3Aissue+in%3Atitle+%22Front+desk%22")  # finds it closed too
 SHOWN = 5  # rows in the board's table; the rest fold away (CH 12-11, on the first 27-row board: "goddamn lol")
-ORDER = ("ci", "waiting", "robots", "slips", "older")  # most urgent first; "older" = waits past a day
+ORDER = ("ci", "waiting", "robots", "slips", "overdue", "older")  # most urgent first; "older" = waits past a day
 
 
 def ch_load(asks):
@@ -506,6 +540,61 @@ class Desk(cd.GitHub):
                                  f"the latest \"{wf}\" run on {branch} failed. Owner: check-in"))
         return rows
 
+    def file_or_none(self, path):
+        """A file's contents, or None when it's gone (GitHub keeps listing a deleted workflow as active)."""
+        try:
+            return self.call("GET", path)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+
+    # ---- robots that stopped running ----
+    def overdue(self, repos, now, crons, nudge=None):
+        """Robots (workflows with a schedule) whose last run is over twice their schedule ago. GitHub drops many
+        scheduled runs (12-11: hourly ones ran 1 to 4 times a day), so where it can, it starts one itself
+        (nudge(repo, workflow_id) -> True) and says so. crons: {workflow id: [updated_at, [cron], dispatchable]},
+        a cache, so each file is read only when it changes. Returns (rows, fixed, new cache)."""
+        rows, fixed, cache = [], [], {}
+        for r in repos:
+            repo, branch = r["full_name"], r.get("default_branch") or "main"
+            flows = self.safely(f"{r['name']} workflows", lambda: self.call(
+                "GET", f"/repos/{repo}/actions/workflows?per_page=100"), {})
+            for wf in (flows or {}).get("workflows") or []:
+                if wf.get("state") != "active" or not str(wf.get("path", "")).startswith(".github/workflows/"):
+                    continue
+                key = str(wf["id"])
+                hit = crons.get(key)
+                if hit and hit[0] == wf.get("updated_at"):
+                    cache[key] = hit
+                else:
+                    import base64
+                    f = self.safely(f"{r['name']} {wf['path']}", lambda wf=wf: self.file_or_none(
+                        f"/repos/{repo}/contents/{wf['path']}?ref={branch}"), None)
+                    if not f:
+                        continue
+                    text = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
+                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text), "workflow_dispatch" in text]
+                gap = cron_gap(hit[1]) if hit[1] else None
+                if not gap:
+                    continue
+                runs = self.safely(f"{r['name']} {wf.get('name')} last run", lambda wf=wf: self.call(
+                    "GET", f"/repos/{repo}/actions/workflows/{wf['id']}/runs?branch={branch}&per_page=1"), {})
+                last = ((runs or {}).get("workflow_runs") or [None])[0]
+                since = minutes(now, parse(last["created_at"])) if last else None
+                if since is not None and since <= max(2 * gap, OVERDUE_MIN_MINUTES):
+                    continue
+                said = "has never run" if since is None else f"last ran {age(since)} ago"
+                what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
+                if hit[2] and nudge and self.safely(f"start {wf.get('name')}", lambda wf=wf: nudge(repo, wf["id"]),
+                                                     False):
+                    fixed.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or "",
+                                  what + ", so it started a run itself"))
+                    continue
+                rows.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or f"https://github.com/{repo}/actions",
+                             what + ". Owner: check-in (start it, or fix its schedule)"))
+        return rows, fixed, cache
+
     # ---- robots and slips ----
     def robot_issues(self, fixer=None):
         """Rows for robot issues, after taking a starter label off a robot failure itself when fixer (a GitHub
@@ -586,7 +675,7 @@ class Desk(cd.GitHub):
                         None)
 
 
-def run(desk, full, dry, now=None, fixer=None, ring_on=False):
+def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
     now = now or datetime.now(timezone.utc)
     issue = desk.safely("board issue", desk.board_issue, False)  # False: the lookup failed; None: no board yet
     found = STATE_RE.findall((issue or {}).get("body") or "")
@@ -606,14 +695,20 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
         slow = {"main": desk.main_ci(repos),
                 "robots": desk.safely("robot issues", lambda: desk.robot_issues(None if dry else fixer), []),
                 "slips": desk.slips(repos, now)}
+        o_rows, o_fixed, crons = desk.safely("stopped robots", lambda: desk.overdue(
+            repos, now, state.get("crons", {}), None if dry else nudge), ([], [], state.get("crons", {})))
+        slow["overdue"] = o_rows
+        desk.fixed += o_fixed
         slow["load"] = [list(a) for a in desk.ch_asks]
         rows["ci"] += slow["main"]
-        rows["robots"], rows["slips"] = slow["robots"], slow["slips"]
+        rows["robots"], rows["slips"], rows["overdue"] = slow["robots"], slow["slips"], slow["overdue"]
     else:  # keep the hourly checks' rows from the last full pass
         slow = state.get("slow", {})
         rows["ci"] += [tuple(r) for r in slow.get("main", [])]
         rows["robots"] = [tuple(r) for r in slow.get("robots", [])]
         rows["slips"] = [tuple(r) for r in slow.get("slips", [])]
+        rows["overdue"] = [tuple(r) for r in slow.get("overdue", [])]
+        crons = state.get("crons", {})
     ring_keys, rung = to_ring(waiting, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
     if ring_keys and not dry:
@@ -634,7 +729,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
     fixed += [[*f, now.strftime("%Y-%m-%dT%H:%M:%SZ")] for f in desk.fixed]
     rows["fixed"] = [(f[0], f[1], f[2]) for f in fixed]
     rows["load"] = [tuple(a) for a in slow.get("load", [])]
-    new_state = {"cache": cache, "rung": rung, "fixed": fixed,
+    new_state = {"cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}}
     body = render(rows, new_state, now, desk.errors)
     if desk.errors:
@@ -667,8 +762,20 @@ def main(argv=None):
     ap.add_argument("--dry", action="store_true", help="print the board, write nothing")
     a = ap.parse_args(argv)
     fix = os.environ.get("FIX_TOKEN")  # the bots app's token: write on the repos it's installed on
-    run(Desk(os.environ.get("GITHUB_TOKEN")), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,
-        ring_on=os.environ.get("FRONT_DESK_RING") == "true")
+    own, other = os.environ.get("GITHUB_TOKEN"), os.environ.get("NUDGE_TOKEN")  # NUDGE: the app with actions write
+
+    def nudge(repo, workflow_id):
+        """Start one run of a robot GitHub's cron skipped. Here with this job's token; elsewhere only if the bots
+        app may run Actions there (no NUDGE_TOKEN: it reports instead)."""
+        token = own if repo == HOME else other
+        if not token:
+            return False
+        branch = (Desk(token).call("GET", f"/repos/{repo}") or {}).get("default_branch") or "main"
+        Desk(token).call("POST", f"/repos/{repo}/actions/workflows/{workflow_id}/dispatches", {"ref": branch})
+        return True
+
+    run(Desk(own), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,
+        ring_on=os.environ.get("FRONT_DESK_RING") == "true", nudge=nudge)
     return 0
 
 

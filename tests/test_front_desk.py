@@ -408,3 +408,62 @@ def test_the_desk_starts_its_own_next_pass_instead_of_trusting_cron():
     assert "actions: write" in nxt and "gh workflow run front-desk.yml --ref main" in nxt
     assert "sleep 420" in nxt and "workflow_dispatch:" in wf
     assert "cancel-in-progress: false" in wf  # one run waits at most; a newer one replaces it, so chains never pile up
+
+
+def test_cron_gaps_read_like_the_schedules_on_chs_repos():
+    assert fd.cron_gap(["*/10 * * * *", "5 * * * *"]) == 10  # the longest gap
+    assert fd.cron_gap(["17 * * * *"]) == 60
+    assert fd.cron_gap(["17 */3 * * *"]) == 180
+    assert fd.cron_gap(["7,37 * * * *", "52 */2 * * *"]) == 30
+    assert fd.cron_gap(["23 15 * * *"]) == 1440
+    assert fd.cron_gap(["41 7 * * 1"]) == 7 * 1440
+    assert fd.cron_gap(["not a cron"]) is None
+
+
+def test_a_robot_cron_skipped_is_started_here_and_reported_elsewhere():
+    # 12-11: hourly robots on CH's repos ran 1 to 4 times in 24 h; "seats" every 3 h ran twice
+    import base64
+    wf_file = base64.b64encode(b'on:\n  schedule:\n    - cron: "17 * * * *"\n  workflow_dispatch:\n').decode()
+
+    class Fake(fd.Desk):
+        started = []
+
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 7, "name": "welcome", "state": "active", "path": ".github/workflows/w.yml",
+                                       "updated_at": "u1", "html_url": "https://github.com/x/w"}]}
+            if "/contents/" in path:
+                return {"content": wf_file}
+            if "/runs?" in path:
+                return {"workflow_runs": [{"created_at": at(400).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+            raise AssertionError(path)
+
+    repos = [{"name": "bite", "full_name": "connabyss/bite"}, {"name": "trawl", "full_name": "connabyss/trawl"}]
+    nudged = []
+    rows, fixed, cache = Fake(None).overdue(repos, NOW, {}, lambda repo, wid: nudged.append(repo) or repo == fd.HOME)
+    assert nudged == ["connabyss/bite", "connabyss/trawl"]
+    assert [f[0] for f in fixed] == ["bite welcome"] and "started a run itself" in fixed[0][2]
+    assert len(rows) == 1 and rows[0][0] == "trawl welcome" and "last ran 6 h 40 min ago" in rows[0][2]
+    assert "every 1 h 00 min" in rows[0][2] and cache["7"] == ["u1", ["17 * * * *"], True]
+    # ran 2 hours ago: an hourly robot that's late but under 3 hours is ordinary GitHub lateness, no row
+    Fake.call = lambda self, m, p, b=None: ({"workflow_runs": [{"created_at": at(120).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+                                             if "/runs?" in p else {"workflows": []} if False else
+                                             {"workflows": [{"id": 7, "name": "welcome", "state": "active",
+                                                             "path": ".github/workflows/w.yml", "updated_at": "u1"}]})
+    assert Fake(None).overdue(repos, NOW, cache, None)[0] == []
+
+
+def test_a_deleted_workflow_github_still_lists_is_skipped_not_an_error():
+    import io
+    import urllib.error
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 9, "name": "gone", "state": "active", "path": ".github/workflows/g.yml",
+                                       "updated_at": "u"}]}
+            raise urllib.error.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
+
+    d = Fake(None)
+    assert d.overdue([{"name": "trawl", "full_name": "connabyss/trawl"}], NOW, {}, None) == ([], [], {})
+    assert d.errors == []
