@@ -80,7 +80,10 @@ jobs:
           # pull request, so it never becomes a starter issue. Its own report or the Machine Room board covers it.
           if [ -n "$RUN" ]; then
             log="$(gh run view "${RUN##*/}" --repo "$REPO" --log-failed 2>/dev/null || true)"
-            if printf '%s' "$log" | grep -qiE 'Resource not accessible by integration|Bad credentials|Requires authentication|HTTP 401|HTTP 403|secret[^ ]* (is )?(not set|missing|empty)'; then
+            # grep reads all of it (a here-string, no -q): with pipefail an early exit could break the pipe.
+            # Only GitHub's own refusal words count; a bare 403 can be a rate limit, which a stranger can't fix
+            # either but which isn't a settings job.
+            if grep -iE 'Resource not accessible by integration|Bad credentials|Requires authentication|secret[^ ]* (is )?(not set|missing|empty)' <<<"$log" >/dev/null; then
               echo "$BASE failed on a GitHub permission or secret: that's the owner's fix, not a starter issue"; exit 0
             fi
           fi

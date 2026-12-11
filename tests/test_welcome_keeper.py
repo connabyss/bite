@@ -249,6 +249,8 @@ def test_githubs_reason_comes_out_as_one_short_line():
     assert wk.github_said(e) == "Resource not accessible by integration"
     e = wk.subprocess.CalledProcessError(1, ["gh"], output="", stderr="gh: Server Error\n(HTTP 502)")
     assert wk.github_said(e) == "gh: Server Error (HTTP 502)"
+    e = wk.subprocess.CalledProcessError(1, ["gh"], output='{"errors":[{"message":"Permission denied\\nAsk an admin"}]}')
+    assert wk.github_said(e) == "Permission denied Ask an admin"
 
 
 def test_links_finds_markdown_and_bare_urls_once():

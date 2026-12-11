@@ -63,7 +63,7 @@ def github_said(e: subprocess.CalledProcessError) -> str:
         except (ValueError, AttributeError):
             continue
         if any(msgs):
-            return "; ".join(m for m in msgs if m)[:300]
+            return " ".join("; ".join(m for m in msgs if m).split())[:300]
     return " ".join((e.stderr or e.output or "no reason given").split())[:300]
 
 
