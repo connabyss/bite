@@ -100,7 +100,7 @@ def runs_copy_desk(workflows):
     return any("copy-desk" in name or "copy-desk.yml" in (text or "") for name, text in workflows.items())
 
 
-def render(rows):
+def render(rows, errors=()):
     lines = [MARK, f"**Stranger sweep** (plain code, no AI) read every pinned post and welcome post in CH's "
              f"public repos the way a newcomer would and found {len(rows)} thing{'' if len(rows) == 1 else 's'} "
              f"to fix:", ""]
@@ -108,20 +108,40 @@ def render(rows):
     lines += ["", "Fix the post and this list updates on the next daily run, then the issue closes itself. "
               "Source: [.github/stranger_sweep.py](https://github.com/connabyss/bite/blob/main/.github/"
               "stranger_sweep.py)."]
+    if errors:
+        lines += ["", f"<sub>This run couldn't read everything ({len(errors)} read{'' if len(errors) == 1 else 's'} "
+                  "failed; see the workflow log), so the list may be short.</sub>"]
     return "\n".join(lines)
 
 
-class Sweep(cd.GitHub):
-    def graphql(self, query, **variables):
-        return self.call("POST", "/graphql", {"query": query, "variables": variables}) or {}
+class Incomplete(Exception):
+    """A read that didn't finish: the run must not call anything clean."""
 
-    def repos(self):
-        got = []
-        for page in range(1, 6):
-            batch = self.call("GET", f"/users/{OWNER}/repos?type=owner&per_page=100&page={page}") or []
+
+class Sweep(cd.GitHub):
+    def __init__(self, token, repo):
+        super().__init__(token, repo)
+        self.errors = []  # reads that failed: with any, the report never says "all clean"
+        self.failed = set()  # repos (short names) whose read didn't finish: their old rows are kept
+
+    def graphql(self, query, **variables):
+        got = self.call("POST", "/graphql", {"query": query, "variables": variables}) or {}
+        if got.get("errors"):
+            raise Incomplete(f"GraphQL: {got['errors'][0].get('message', got['errors'])}")
+        return got
+
+    def pages(self, path, cap=10):
+        """Every item of a GitHub list, page by page (up to cap pages; hitting the cap counts as unfinished)."""
+        got, sep = [], "&" if "?" in path else "?"
+        for page in range(1, cap + 1):
+            batch = self.call("GET", f"{path}{sep}per_page=100&page={page}") or []
             got += batch
             if len(batch) < 100:
-                break
+                return got
+        raise Incomplete(f"more than {cap * 100} items in {path}")
+
+    def repos(self):
+        got = self.pages(f"/users/{OWNER}/repos?type=owner")
         return [r["full_name"] for r in got if not (r.get("fork") or r.get("archived") or r.get("private"))
                 and r["name"] not in SKIP_REPOS]
 
@@ -136,17 +156,20 @@ class Sweep(cd.GitHub):
             for n in (data.get("pinnedDiscussions") or {}).get("nodes") or []:
                 d = n["discussion"]
                 out[d["url"]] = (f"{name}: pinned Discussion {d['number']}", d["url"], d.get("body") or "")
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
-            print(f"{repo}: couldn't read pinned posts ({e})")
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, Incomplete) as e:
+            self.errors.append(f"{repo}: couldn't read pinned posts ({e})")
+            self.failed.add(name)
         try:
-            for d in self.call("GET", f"/repos/{repo}/discussions?per_page=50") or []:
+            for d in self.pages(f"/repos/{repo}/discussions"):
                 if re.match(r"(?i)\W*welcome", d.get("title") or "") and d["html_url"] not in out:
                     out[d["html_url"]] = (f"{name}: Discussion {d['number']}", d["html_url"], d.get("body") or "")
         except urllib.error.HTTPError as e:
-            if e.code not in (404, 410):  # Discussions turned off is fine
-                print(f"{repo}: couldn't list Discussions ({e.code})")
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            print(f"{repo}: couldn't list Discussions ({e})")
+            if e.code not in (404, 410):  # 404/410 is how Discussions turned off looks: nothing to read
+                self.errors.append(f"{repo}: couldn't list Discussions ({e.code})")
+                self.failed.add(name)
+        except (urllib.error.URLError, OSError, ValueError, Incomplete) as e:
+            self.errors.append(f"{repo}: couldn't list Discussions ({e})")
+            self.failed.add(name)
         return list(out.values())
 
     def workflows(self, repo):
@@ -163,33 +186,50 @@ class Sweep(cd.GitHub):
 
     def sweep(self):
         rows = []
-        for repo in self.repos():
-            facts = cd.Facts("", {}, self.issue_at)
-            for label, url, body in self.posts(repo):
-                for flag in post_flags(body, repo, facts, self.link_status):
-                    rows.append((label, url, flag))
+        try:
+            repos = self.repos()
+        except (urllib.error.URLError, OSError, ValueError, Incomplete) as e:
+            self.errors.append(f"couldn't list the repos ({e})")
+            return rows
+        for repo in repos:
             try:
-                open_issues = self.call("GET", f"/repos/{repo}/issues?state=open&per_page=100") or []
-            except (urllib.error.URLError, OSError, ValueError) as e:
-                print(f"{repo}: couldn't list issues ({e})")
-                open_issues = []
-            for num, title, url, days in unowned_reports(open_issues, datetime.now(timezone.utc)):
-                rows.append((f"{repo.split('/')[1]}: issue {num}", url, f"a robot's report (\"{title}\") has been "
-                             f"open {days} day{'' if days == 1 else 's'} with nobody assigned: fix it or assign "
-                             "whoever will"))
-            who = outside_prs(self.call("GET", f"/repos/{repo}/pulls?state=all&per_page=100") or [])
-            if who and not runs_copy_desk(self.workflows(repo)):
-                rows.append((f"{repo.split('/')[1]}: workflows", f"https://github.com/{repo}/tree/HEAD/.github/"
-                             "workflows", f"has pull requests from outside ({', '.join(who[:3])}) but doesn't "
-                             "run Copy Desk, so our replies there go unchecked: add the 25-line caller "
-                             "(see connabyss/trawl .github/workflows/copy-desk.yml)"))
+                rows += self.sweep_repo(repo)
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, Incomplete) as e:
+                self.errors.append(f"{repo}: stopped part way ({e!r})")
+                self.failed.add(repo.split("/", 1)[1])
+        self.repo = HOME
+        return rows
+
+    def sweep_repo(self, repo):
+        rows = []
+        self.repo = repo  # link_status skips this owner's OTHER repos (they may be private), so say which this is
+        facts = cd.Facts("", {}, self.issue_at)
+        for label, url, body in self.posts(repo):
+            for flag in post_flags(body, repo, facts, self.link_status):
+                rows.append((label, url, flag))
+        open_issues = self.pages(f"/repos/{repo}/issues?state=open")
+        for num, title, url, days in unowned_reports(open_issues, datetime.now(timezone.utc)):
+            rows.append((f"{repo.split('/')[1]}: issue {num}", url, f"a robot's report (\"{title}\") has been "
+                         f"open {days} day{'' if days == 1 else 's'} with nobody assigned: fix it or assign "
+                         "whoever will"))
+        who = outside_prs(self.pages(f"/repos/{repo}/pulls?state=all"))
+        if who and not runs_copy_desk(self.workflows(repo)):
+            rows.append((f"{repo.split('/')[1]}: workflows", f"https://github.com/{repo}/tree/HEAD/.github/"
+                         "workflows", f"has pull requests from outside ({', '.join(who[:3])}) but doesn't "
+                         "run Copy Desk, so our replies there go unchecked: add the 25-line caller "
+                         "(see connabyss/trawl .github/workflows/copy-desk.yml)"))
+        self.repo = HOME
         return rows
 
     def report(self, rows):
-        found = [i for i in self.call("GET", f"/repos/{HOME}/issues?state=all&creator=github-actions%5Bbot%5D"
-                                             "&per_page=100") or []
-                 if i.get("title") == TITLE and not i.get("pull_request")]
-        issue = found[0] if found else None
+        found = [i for i in self.pages(f"/repos/{HOME}/issues?state=all&creator=github-actions%5Bbot%5D")
+                 if i.get("title") == TITLE and not i.get("pull_request") and MARK in (i.get("body") or "")]
+        issue = min(found, key=lambda i: i["number"]) if found else None
+        if self.errors:
+            print("couldn't read everything:\n" + "\n".join(self.errors))
+        if not rows and self.errors:
+            print("nothing found, but the read wasn't complete: leaving the report as it is")
+            return
         if not rows:
             if issue and issue["state"] == "open":
                 self.call("POST", f"/repos/{HOME}/issues/{issue['number']}/comments",
@@ -197,7 +237,13 @@ class Sweep(cd.GitHub):
                 self.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"state": "closed"})
             print("all clean")
             return
-        body = render(rows)
+        if issue and self.failed:  # a repo we couldn't finish keeps what the last full read found there
+            have = {f"- [{label}]({url}): {flag}" for label, url, flag in rows}
+            for ln in (issue.get("body") or "").split("\n"):
+                m = re.match(r"- \[([^:\]]+): ([^\]]*)\]\(([^)]*)\): (.*)$", ln)
+                if m and m.group(1) in self.failed and ln not in have:
+                    rows.append((f"{m.group(1)}: {m.group(2)}", m.group(3), m.group(4)))
+        body = render(rows, self.errors)
         if issue:
             if issue.get("body") != body or issue["state"] != "open":
                 self.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"body": body, "state": "open"})
@@ -213,7 +259,7 @@ def main(argv=None):
     sw = Sweep(os.environ.get("GITHUB_TOKEN"), HOME)
     rows = sw.sweep()
     if a.dry:
-        print(render(rows) if rows else "all clean")
+        print(render(rows, sw.errors) if rows else "all clean" if not sw.errors else "\n".join(sw.errors))
         return 0
     sw.report(rows)
     return 0

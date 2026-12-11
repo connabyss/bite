@@ -120,10 +120,55 @@ def test_report_opens_one_issue_then_closes_it_when_clean():
     s = FakeSweep({})
     s.report([("a", "u", "dead link: x")])
     assert s.calls[-1][0] == "POST" and s.calls[-1][2]["title"] == sw.TITLE
-    issue = {"number": 7, "title": sw.TITLE, "state": "open", "body": "old"}
+    issue = {"number": 7, "title": sw.TITLE, "state": "open", "body": sw.MARK + " old"}
     s.call = lambda m, p, b=None: (s.calls.append((m, p, b)), [issue] if m == "GET" else None)[1]
     s.report([])
     assert [c[0] for c in s.calls[-3:]] == ["GET", "POST", "PATCH"] and s.calls[-1][2] == {"state": "closed"}
+
+
+def test_graphql_errors_count_as_an_unfinished_read():
+    s = FakeSweep({})
+    s.call = lambda m, p, b=None: {"data": None, "errors": [{"message": "rate limited"}]}
+    try:
+        s.graphql(sw.PINNED, owner="connabyss", name="trawl")
+    except sw.Incomplete as e:
+        assert "rate limited" in str(e)
+    else:
+        raise AssertionError("GraphQL errors were taken as an empty answer")
+
+
+def test_an_unfinished_read_never_closes_the_report_or_drops_that_repos_rows():
+    old = sw.render([("trawl: Discussion 89", "u89", "offers issue 84 as a starter, but it's closed"),
+                     ("bite: Discussion 227", "u227", "dead link: x")])
+    issue = {"number": 7, "title": sw.TITLE, "state": "open", "body": old}
+    s = FakeSweep({})
+    s.calls = []
+    s.call = lambda m, p, b=None: (s.calls.append((m, p, b)), [issue] if m == "GET" else None)[1]
+    s.errors, s.failed = ["connabyss/trawl: couldn't read pinned posts (HTTP 502)"], {"trawl"}
+    s.report([])
+    assert [c[0] for c in s.calls] == ["GET"]  # no "all clean", no close
+    s.report([("bite: Discussion 227", "u227", "dead link: x")])
+    body = s.calls[-1][2]["body"]
+    assert "offers issue 84" in body and "dead link: x" in body and "couldn't read everything" in body
+
+
+def test_one_broken_repo_doesnt_stop_the_others():
+    s = FakeSweep({"connabyss/trawl": {"posts": [("trawl: Discussion 89", "u89", "Grab one: #84")],
+                                       "workflows": {}, "pulls": []}})
+    s.data["connabyss/broken"] = None  # posts() will raise TypeError on it
+    s.repos = lambda: ["connabyss/broken", "connabyss/trawl"]
+    rows = s.sweep()
+    assert [r[0] for r in rows] == ["trawl: Discussion 89"] and s.failed == {"broken"} and s.repo == sw.HOME
+
+
+def test_links_inside_the_swept_repo_are_checked():
+    # the real link_status skips this owner's OTHER repos, so the sweep must say which repo it is reading
+    seen = []
+    s = FakeSweep({"connabyss/trawl": {"posts": [("trawl: Discussion 89", "u89", "Read https://x.org/a")],
+                                       "workflows": {}, "pulls": []}})
+    s.link_status = lambda url: seen.append(s.repo) or 200
+    s.sweep()
+    assert seen == ["connabyss/trawl"]
 
 
 if __name__ == "__main__":

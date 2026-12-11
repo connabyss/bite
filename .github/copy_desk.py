@@ -380,23 +380,46 @@ class Facts:
 
 
 NO_FACTS = Facts()
+PEOPLE_FLAGS = ("names ", "says ", "offers ")  # how people and starter flags begin
 LINK_FULL = re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)")
 
 
 def map_prose_nolinks(text, fn):
     """Like map_prose, but a whole [text](link) is never touched either (so a link we made isn't made again)."""
+    def outside_code(chunk):
+        out, at = [], 0
+        for m in LINK_FULL.finditer(chunk):
+            out.append(map_prose(chunk[at:m.start()], fn))
+            out.append(m.group(0))
+            at = m.end()
+        out.append(map_prose(chunk[at:], fn))
+        return "".join(out)
     out, at = [], 0
-    for m in LINK_FULL.finditer(text):
-        out.append(map_prose(text[at:m.start()], fn))
+    for m in CODE.finditer(text):  # code first, so a link-shaped bit inside code never splits it
+        out.append(outside_code(text[at:m.start()]))
         out.append(m.group(0))
         at = m.end()
-    out.append(map_prose(text[at:], fn))
+    out.append(outside_code(text[at:]))
     return "".join(out)
+
+
+def unlink(text):
+    """[label](url) -> label, so checks read links the way a reader does."""
+    return LINK_FULL.sub(lambda m: re.sub(r"^!?\[|\]\(.*$", "", m.group(0), flags=re.S), text or "")
 
 
 # "issue 151", "issue-151", "PR 88", "pull request no. 88", "bite PR 398": words that name an issue but don't link
 REF_WORDS = re.compile(r"(?:(?<![\w/.-])(" + _SIB + r")[ \t]+)?(?<![\w#/-])(issues?|PRs?|pull requests?)"
                        r"(?:[ \t]+|-)(?:no\.[ \t]*)?(\d{1,6})(?![\w-]|\.\d)", re.I)
+
+
+# words that can start a sentence right before "issue 5" / "PR 5" without naming another project
+PLAIN_WORDS = {"the", "this", "that", "see", "took", "take", "fixed", "fixes", "fix", "in", "from", "our", "my",
+               "your", "its", "his", "her", "their", "open", "opened", "closed", "merged", "same", "and", "per",
+               "via", "after", "before", "like", "so", "then", "also", "both", "each", "new", "old", "first", "last",
+               "next", "an", "a", "claimed", "claim", "grab", "filed", "read", "check", "merge", "review",
+               "reviewed", "thanks", "re", "about", "for", "on", "with", "follow-up", "followup", "draft", "one",
+               "see:", "per:", "note", "related", "closes", "close", "resolves", "until", "since", "once"}
 
 
 def sib_repo(owner, word):
@@ -427,8 +450,9 @@ def fix_refs(text, facts, repo="connabyss/none"):
                     prev = w.group(1)
                     start = not before[:w.start()].strip() or re.search(r"[.!?:]\s*$|\n\s*(?:[-*+]\s+)?$",
                                                                         before[:w.start()])
-                    if re.search(r"[a-z][A-Z]", prev) or (prev[:1].isupper() and not start):
-                        return m.group(0)  # "upstream RetroArch PR 12": another project's number
+                    if re.search(r"[a-z][A-Z]", prev) or (prev[:1].isupper() and
+                                                          (not start or prev.lower() not in PLAIN_WORDS)):
+                        return m.group(0)  # "upstream RetroArch PR 12", "Pillow PR 5": another project's
             if facts.issue(target, int(num)) in (False, None):
                 return m.group(0)
             n += 1
@@ -495,13 +519,15 @@ def people_flags(text, facts, writer=""):
                       prose)
         if m:
             flags.append(f"says \"{m.group(1)}\" to CH, but {facts.author} opened this one")
-    # 3. "X's PR" / "opened by X" naming the wrong person
+    # 3. "X's PR" / "opened by X" naming the wrong person (read with links as plain words, the way a reader
+    # sees them, so a login Copy Desk just linked still counts)
+    plain = unlink(prose_keep_refs(text))
     if author:
         names = {lg.lower(): lg for lg in facts.people}
         names.update({first_name(nm).lower(): lg for lg, nm in facts.people.items() if first_name(nm)})
         names.update({"ch": "connabyss", "connabyss": "connabyss"})
         for m in re.finditer(r"(?i)(?:\bopened by @?([\w-]+)|(?<![\w@])@?([\w-]+)['’]s (?:PR|pull request|issue))"
-                             r"(?![ \t]*(?:no\.\s*)?\d|[ \t]*\[)", text or ""):
+                             r"(?![ \t]*(?:no\.\s*|#)?\d|[ \t]*\[)", plain):
             who = (m.group(1) or m.group(2)).lower()
             if who in names and names[who].lower() != author:
                 flags.append(f"says it's {m.group(1) or m.group(2)}'s, but {facts.author} opened this one")
@@ -546,6 +572,8 @@ def starter_flags(text, facts, repo="connabyss/none"):
     owner, name = repo.split("/", 1)
     low = (text or "").lower()
     for sec in starter_sections(prose_keep_refs(text)):
+        # a link counts once, by where it goes: its label ("[issue 5](…/trawl/issues/5)") isn't a second reference
+        sec = LINK_FULL.sub(lambda m: " " + (re.search(r"\]\(([^)\s]*)", m.group(0)).group(1)) + " ", sec)
         refs = []
         for m in REF_ANY.finditer(sec):
             r, num = (m.group(1), m.group(2)) if m.group(2) else (m.group(3) or repo, m.group(4))
@@ -589,19 +617,35 @@ def clean(text, exists=lambda n: None, repo="connabyss/none", facts=NO_FACTS):
 
 # ---------------------------------------------------------------- GitHub
 
-def public_host(host):
-    """Only public names get a request: no bare names, no localhost, no private or local IP addresses."""
+def public_host(host, resolve=None):
+    """Only public names get a request: no bare names, no localhost, no private or local IP addresses, and (when
+    resolve is given) no name that resolves to one."""
     host = host.split("@")[-1].split(":")[0].strip("[]")
     try:
         return ipaddress.ip_address(host).is_global
     except ValueError:
-        return "." in host and not host.endswith((".local", ".internal", ".localhost", ".lan"))
+        pass
+    if "." not in host or host.endswith((".local", ".internal", ".localhost", ".lan")):
+        return False
+    if resolve is None:
+        return True
+    try:
+        addrs = resolve(host)
+    except OSError:
+        return False
+    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+
+
+def resolve_host(host):
+    import socket
+    return {ai[4][0] for ai in socket.getaddrinfo(host, None)}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         host = re.sub(r"^https?://", "", newurl).split("/")[0].lower()
-        return super().redirect_request(req, fp, code, msg, headers, newurl) if public_host(host) else None
+        return super().redirect_request(req, fp, code, msg, headers, newurl) \
+            if public_host(host, resolve_host) else None
 
 
 class GitHub:
@@ -689,7 +733,8 @@ class GitHub:
         owner = self.repo.split("/")[0].lower()
         path = re.sub(r"^https?://[^/]+", "", url)
         st = None
-        if host in ("claude.ai", "claude.com", "example.com", "www.example.com") or not public_host(host):
+        if host in ("claude.ai", "claude.com", "example.com", "www.example.com") or \
+                not public_host(host, resolve_host):
             pass
         elif host == "github.com" and path.lower().startswith(f"/{owner}/") and \
                 not path.lower().startswith(f"/{self.repo.lower()}/") and path.lower() != f"/{self.repo.lower()}":
@@ -910,9 +955,9 @@ def run_event():
         facts = gh.facts(number, (thread.get("user") or {}).get("login", ""), text)
     except Exception as e:  # noqa: BLE001 - the people checks must never stop the spelling and footer fixes
         print(f"couldn't read who's who ({e!r}); people checks skipped this time")
-        facts = NO_FACTS
+        facts = None
     try:
-        new, fixed = fix_live(gh, api_path, name == "pull_request_review", gh.exists, facts)
+        new, fixed = fix_live(gh, api_path, name == "pull_request_review", gh.exists, facts or NO_FACTS)
     except urllib.error.HTTPError as e:
         if e.code != 403:
             raise
@@ -926,7 +971,17 @@ def run_event():
     owner = gh.repo.split("/")[0]
     flags = find_flags(new, is_pr=is_pr and author in (owner, "claude[bot]") and
                        not (ev.get("pull_request") or {}).get("draft"), links=gh.link_status)
-    flags += people_flags(new, facts, author) + starter_flags(new, facts, gh.repo)
+    if facts is None:  # couldn't recheck: keep what an earlier run said about people and starters
+        try:
+            old = {}
+            for c in notes(gh, number):
+                old.update(note_state(c))
+            flags += [f for f in (old.get(f"{kind}:{url.rsplit('#', 1)[-1] if '#' in url else number}") or {})
+                      .get("flags", []) if f.startswith(PEOPLE_FLAGS)]
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+    else:
+        flags += people_flags(new, facts, author) + starter_flags(new, facts, gh.repo)
     key = f"{kind}:{url.rsplit('#', 1)[-1] if '#' in url else number}"
     label = {"pull request": "PR description", "issue": "issue text"}.get(kind, kind)
     try:

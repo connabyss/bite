@@ -491,6 +491,31 @@ def test_a_starter_someone_claimed_is_flagged_unless_its_handed_to_them():
     assert cd.starter_flags("Good first issues:\n- #5\n\nFixes #84.", facts, "connabyss/trawl") == []
 
 
+def test_review_round_edges_for_the_people_checks():
+    facts = cd.Facts("connabyss", MOHAMED, issues(trawl_5=OPEN, bite_5=CLOSED, trawl_12=OPEN))
+    # a wrong-author claim is still caught after Copy Desk links the login (the real clean-then-check order)
+    out, _ = cd.clean("@connabyss mohamednabel91's PR changes this.", repo="connabyss/trawl", facts=facts)
+    assert any("mohamednabel91's, but connabyss opened" in f for f in cd.people_flags(out, facts, "x[bot]"))
+    # "CH's PR #12" points at another PR
+    other = cd.Facts("mohamednabel91", MOHAMED)
+    assert cd.people_flags("Like CH's PR #12 did, thanks @mohamednabel91.", other, "connabyss") == []
+    # a link's label isn't a second reference: trawl 5 is open, bite 5 (closed) was never offered
+    text = "Good first issues: [issue 5](https://github.com/connabyss/trawl/issues/5)"
+    assert cd.starter_flags(text, facts, "connabyss/bite") == []
+    # a link-shaped bit inside code doesn't let the code be rewritten
+    for t in ("`[doc](https://e.com) issue 5`", "```\n[doc](https://e.com) issue 5\n```"):
+        assert cd.fix_refs(t, facts, "connabyss/trawl") == (t, 0)
+    # another project's name at the start of a sentence
+    assert cd.fix_refs("Pillow PR 5 fixes this.", facts, "connabyss/trawl")[1] == 0
+    assert cd.fix_refs("Took issue 5.", facts, "connabyss/trawl")[1] == 1
+
+
+def test_a_public_looking_name_that_resolves_to_a_private_address_is_refused():
+    assert cd.public_host("evil.example.org", lambda h: {"169.254.169.254"}) is False
+    assert cd.public_host("ok.example.org", lambda h: {"93.184.216.34"}) is True
+    assert cd.public_host("gone.example.org", lambda h: (_ for _ in ()).throw(OSError("no such name"))) is False
+
+
 def test_facts_reads_the_thread_and_the_issues_the_text_names(monkeypatch):
     calls = []
 
