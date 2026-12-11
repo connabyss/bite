@@ -168,7 +168,8 @@ def test_the_first_report_makes_its_label_then_the_issue():
         wk.report("x/y", ["Discussion 1: https://x.io/gone (it answers 404)"], dry=False)
     paths = [a[0] for a, _ in calls]
     assert paths == ["repos/x/y/labels", "repos/x/y/issues"]          # label first; "already there" is fine
-    assert calls[1][1]["labels"] == ["welcome-keeper"] and calls[1][1]["assignees"] == ["x"]
+    assert calls[1][1]["labels"] == ["welcome-keeper"] and "assignees" not in calls[1][1]  # robots fix it, no ping
+    assert calls[1][1]["title"] == wk.REPORT_TITLE and "stale link" not in wk.REPORT_TITLE
     calls.clear()
     with _Swap(gh=fake_gh, pages=lambda path, limit=10: []):
         wk.report("x/y", [], dry=False, unsure=True)

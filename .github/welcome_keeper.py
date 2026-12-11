@@ -480,7 +480,7 @@ def report(repo: str, problems: list[str], dry: bool, unsure: bool = False):
             pass  # already there
         gh(f"repos/{repo}/issues", "-X", "POST",
            data={"title": REPORT_TITLE, "body": body,
-                 "labels": [REPORT_LABEL], "assignees": [repo.split("/")[0]]})
+                 "labels": [REPORT_LABEL]})  # no assignee: the robots fix these, CH shouldn't get a ping
 
 
 def main(argv=None) -> int:
