@@ -471,7 +471,8 @@ def report(repo: str, problems: list[str], dry: bool, unsure: bool = False):
         return
     body = (f"{REPORT_MARK}\nWelcome Keeper hit these while keeping the pinned Discussions true. A stale link is "
             f"taken out before posting, so no stranger sees it, and the template needs a fix so the line can come "
-            f"back. An edit GitHub refused means that post still shows its old text.\n\n"
+            f"back. An edit GitHub refused, or a post it wouldn't show, means that post still shows its old text, "
+            f"stale links included, until a later run gets through.\n\n"
             + "\n".join(f"- {p}" for p in problems)
             + "\n\nThe robot is `.github/workflows/welcome-keeper.yml`; templates live in `.github/welcome/`. This issue "
               "closes itself once a run posts everything with every link checked.")

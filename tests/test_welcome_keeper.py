@@ -351,6 +351,16 @@ def test_a_post_github_wont_show_doesnt_stop_the_others_or_the_report():
     assert any("issues/5" in p for p in reports[0])  # an unreadable post keeps its record too
 
 
+def test_a_refused_edit_keeps_last_reports_bad_links():
+    old = "- Discussion 1 (`a.md`): https://github.com/o/r/issues/5 (issue 5 is closed (completed))"
+
+    def refuse(node, body):
+        raise wk.subprocess.CalledProcessError(1, ["gh"], output="", stderr="Resource not accessible")
+    code, reports = _run_main([{"discussion": 1, "template": "a.md"}], update_discussion=refuse,
+                              open_report_text=lambda repo: old, links=wk.links)
+    assert code == 1 and any("issues/5" in p for p in reports[0])
+
+
 def test_a_post_that_cant_build_keeps_last_reports_bad_links():
     old = ("- Discussion 1 (`a.md`): https://github.com/o/r/issues/5 (issue 5 is closed (completed))\n"
            "- Discussion 2 (`b.md`): https://github.com/o/r/issues/6 (issue 6 is closed (completed))")
