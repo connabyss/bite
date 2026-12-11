@@ -445,6 +445,13 @@ def settle(why, url: str, was_bad: str):
     return "still broken last time, and it couldn't be checked now" if url in links(was_bad) else None
 
 
+def kept_records(discussion: int, was_bad: str, problems: list[str]) -> list[str]:
+    """Last report's bad links for a post this run didn't publish. Dropping them would let a later hiccup bring one
+    back unchecked."""
+    return [ln[2:] for ln in was_bad.splitlines()
+            if ln.startswith(f"- Discussion {discussion} (`") and links(ln) and ln[2:] not in problems]
+
+
 def open_report_text(repo: str) -> str:
     return "\n".join(i.get("body") or "" for i in pages(f"repos/{repo}/issues?state=open&labels={REPORT_LABEL}", limit=1)
                      if REPORT_MARK in (i.get("body") or ""))
@@ -504,9 +511,7 @@ def main(argv=None) -> int:
             print(f"Discussion {post['discussion']}: left as it is, couldn't build it ({type(e).__name__}: {e})")
             problems.append(f"Discussion {post['discussion']} (`{post['template']}`) wasn't rebuilt: "
                             f"{type(e).__name__}: {e}")
-            # keep last report's bad links for this post, or the next run could bring one back unchecked
-            problems += [ln[2:] for ln in was_bad.splitlines()
-                         if ln.startswith(f"- Discussion {post['discussion']} (`") and links(ln)]
+            problems += kept_records(post["discussion"], was_bad, problems)
             continue
         bad = {}
         for url in links(body):
@@ -529,6 +534,7 @@ def main(argv=None) -> int:
             said = github_said(e)
             print(f"Discussion {post['discussion']}: couldn't read it: {said}")
             problems.append(f"Discussion {post['discussion']} wasn't updated, GitHub wouldn't show it: {said}")
+            problems += kept_records(post["discussion"], was_bad, problems)
             refused = True
             continue
         if args.dry_run:
@@ -547,6 +553,7 @@ def main(argv=None) -> int:
             said = github_said(e)
             print(f"Discussion {post['discussion']}: GitHub refused the edit: {said}")
             problems.append(f"Discussion {post['discussion']} wasn't updated, GitHub refused the edit: {said}")
+            problems += kept_records(post["discussion"], was_bad, problems)
             refused = True
             continue
         print(f"Discussion {post['discussion']}: updated")

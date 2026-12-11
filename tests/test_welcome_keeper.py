@@ -345,6 +345,10 @@ def test_a_post_github_wont_show_doesnt_stop_the_others_or_the_report():
                               gh=gh, update_discussion=lambda node, body: edits.append(node))
     assert code == 1 and edits == ["N2"]
     assert len(reports) == 1 and "wouldn't show it" in reports[0][0]
+    old = "- Discussion 1 (`a.md`): https://github.com/o/r/issues/5 (issue 5 is closed (completed))"
+    code, reports = _run_main([{"discussion": 1, "template": "a.md"}, {"discussion": 2, "template": "b.md"}],
+                              gh=gh, open_report_text=lambda repo: old, links=wk.links)
+    assert any("issues/5" in p for p in reports[0])  # an unreadable post keeps its record too
 
 
 def test_a_post_that_cant_build_keeps_last_reports_bad_links():
