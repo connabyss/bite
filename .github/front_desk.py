@@ -607,9 +607,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
             body = re.sub(r"Board as of [^(]*", lambda _m: stamp.group(0), body, count=1) if stamp else body
         if body != old or issue.get("state") != "open":
             desk.call("PATCH", f"/repos/{HOME}/issues/{issue['number']}", {"body": body, "state": "open"})
-        board_url = issue["html_url"]
     else:
-        board_url = desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body})["html_url"]
+        desk.call("POST", f"/repos/{HOME}/issues", {"title": TITLE, "body": body})
     print(body)
     return body, ring_keys
 
