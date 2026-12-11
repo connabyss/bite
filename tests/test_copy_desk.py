@@ -407,6 +407,10 @@ def test_a_correction_that_repeats_the_old_claim_is_not_the_claim():
             "profile PR was yours; that's fixed in connabyss/bite (the ping now reads the real author).</sub> "
             "<!-- night-shift:nudge -->")
     assert cd.people_flags(text, cd.Facts("mohamednabel91", MOHAMED), "night-clerk-bite[bot]") == []
+    # but a plain negation elsewhere in the sentence doesn't hide a real claim
+    for claim in ("@connabyss this one needs you: opened as you, so GitHub did not notify you.",
+                  "@connabyss this one needs you: opened as you, so GitHub never told you."):
+        assert cd.people_flags(claim, cd.Facts("mohamednabel91", MOHAMED), "night-clerk-bite[bot]")
     # and a quoted old claim isn't one either
     quoted = "@connabyss the old ping said:\n> this one needs you: opened as you"
     assert cd.people_flags(quoted, cd.Facts("mohamednabel91", MOHAMED), "night-clerk-bite[bot]") == []

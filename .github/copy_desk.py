@@ -525,7 +525,7 @@ def people_flags(text, facts, writer=""):
         # wasn't") isn't the claim: sentences that correct or deny are skipped (quotes are already blanked)
         claims = " ".join(x for x in re.split(r"(?<=[.!?])\s+|\n", prose)
                           if not re.search(r"(?i)\b(?:corrected|correction|first said|used to say|wrongly|"
-                                           r"was ?n[o']t|is ?n[o']t|not)\b", x))
+                                           r"said (?:it|this|the PR) was|was ?n[o']t)\b", x))
         m = re.search(r"(?i)\b(opened as you|you opened (?:it|this)|your (?:own )?(?:PR|pull request|issue))\b",
                       claims)
         if m:
