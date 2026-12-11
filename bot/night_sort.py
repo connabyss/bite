@@ -343,7 +343,10 @@ def facts(gh, repo, p, owner, never, testable, notes_fix=False):
             "checks": check_state(runs, total, statuses), "coderabbit": coderabbit, "threads": threads, "suggestions": sugs,
             "behind": behind, "ours": is_ours, "stale_review": stale, "branch": (full.get("head") or {}).get("ref", ""), "base": base,
             "testable": testable, "default_branch": default, "changes_requested": asked_for_changes(reviews),
-            "notes": coderabbit_notes(reviews, talk, answerers), "ci_approval": ci_approval, "pushed": pushed,
+            # a review list read to its 1,000 cap may hide an unanswered note: never read that as "none"
+            "notes": coderabbit_notes(reviews, talk, answerers) + (
+                [{"id": "cap", "title": "over 1,000 reviews: couldn't read them all", "file": "", "prompt": ""}]
+                if len(reviews) >= 1000 else []), "ci_approval": ci_approval, "pushed": pushed,
             "notes_fix": notes_fix}
 
 
@@ -504,6 +507,11 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                         event(st, now, "merged", f)
                         lines.append(f"merged {repo}#{f['pr']} at `{f['sha'][:7]}` (sorted it itself)")
                         board[-1]["bucket"] = "merged"
+                elif v["fix"] == "notes" and {n["id"] for n in f["notes"]} <= set(st.get("notes_tried") or []):
+                    # a notes fix already went in for these findings: a green push doesn't answer them, so it
+                    # isn't tried again; a person (or Claude) answers or fixes them
+                    board[-1].update(bucket="hold", fix=None, needs="claude", why=(
+                        "the night shift already tried CodeRabbit's notes; they still need an answer"))
                 elif v["bucket"] == "fix" and busy(st, repo, f["pr"]):
                     # our last fix there is still being watched (maybe owed an undo), by this sort or by the
                     # handoff's suggestion job: no new fix on top of it
@@ -519,6 +527,10 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                         continue
                     got = fixer(f, v)  # {"kind": "pushed" | "fixed" | "fix_failed", "line": ...} or None
                     in_flight = got is not None  # a fixer that did nothing doesn't take the repo's one slot
+                    if got and v["fix"] == "notes":  # tried once per finding, pushed or not
+                        tried = st.setdefault("notes_tried", [])
+                        tried += [n["id"] for n in f["notes"] if n["id"] not in tried]
+                        del tried[:-500]
                     if got:
                         lines.append(got["line"])
                         event(st, now, got["kind"], f, got["line"])

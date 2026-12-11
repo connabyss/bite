@@ -1370,3 +1370,40 @@ def test_the_second_model_try_sees_the_file_as_its_first_edit_left_it(tmp_path):
     got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**NOTESCFG, "night_fix_dir": tmp_path},
                  ask, print, lambda: False, {}, r)
     assert "y = 2" in asks[1].split("Files you may change:")[1] and got["kind"] == "pushed"
+
+
+
+# ---------------------------------------------------------------- CodeRabbit round 3
+
+def test_the_live_caller_passes_its_clock_to_the_quiet_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    gh = GH({1: pr(1)})
+    cfg = {**CFG, "quiet_minutes": 20, "jobs": {"night_shift": True, "night_sort": True}}
+    state = {}
+    ns.run(cfg, state, NOW, print, lambda r: gh, clock=lambda: NOW + 35 * 60)  # earlier jobs took 35 minutes
+    assert state["night_shift"]["seen_heads"][f"{REPO}#1"][1] == NOW + 35 * 60
+    state["night_shift"]["next_sort"] = 0
+    ns.run(cfg, state, NOW + 36 * 60, print, lambda r: gh, clock=lambda: NOW + 36 * 60)
+    assert not [c for c in gh.calls if c[0] == "PUT"]
+
+
+def test_a_notes_fix_is_tried_once_per_finding_even_after_a_green_push():
+    gh = GH({1: pr(1)})
+    gh.reviews = [CR_REVIEW]
+    tries = []
+    cfg = {"night_fix": {}}
+    st = {}
+    so.run({**CFG, **cfg}, st, NOW, print, lambda r: gh, lambda f, v: tries.append(v["fix"]) or {
+        "kind": "pushed", "line": "x"}, lambda: False, ns.NEVER, "connabyss", lambda r: True, lambda r: True)
+    assert tries == ["notes"]
+    st["next_sort"] = 0
+    so.run({**CFG, **cfg}, st, NOW + 3600, print, lambda r: gh, lambda f, v: tries.append(v["fix"]) or {
+        "kind": "pushed", "line": "x"}, lambda: False, ns.NEVER, "connabyss", lambda r: True, lambda r: True)
+    assert tries == ["notes"] and "already tried" in st["sorted"]["board"][0]["why"]
+
+
+def test_a_review_list_read_to_its_cap_never_reads_as_no_notes():
+    gh = GH({1: pr(1)})
+    gh.reviews = [{"user": {"login": "coderabbitai[bot]"}, "commit_id": SHA}] * 1000
+    st, _, _ = sort_pass(gh)
+    assert not [c for c in gh.calls if c[0] == "PUT"] and st["sorted"]["board"][0]["bucket"] == "hold"

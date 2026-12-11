@@ -400,3 +400,12 @@ def test_when_the_handoff_runs_out_waiting_suggestions_go_to_claude_in_the_log(t
     gh = GH()
     ns.run(_pending_cfg(), state, NOW, lambda m: None, lambda r: gh, clock=lambda: NOW)
     assert "shift ended" in sent[0][0] and state["night_shift"]["suggest_watch"] == [] and gh.calls == []
+
+
+
+def test_a_handoff_never_merges_a_pr_whose_night_shift_fix_is_still_watched(tmp_path, monkeypatch):
+    handoff(tmp_path)
+    gh = GH()
+    state = {"night_shift": {"fix_watch": [{"repo": "connabyss/bite", "pr": 375}]}}
+    logs, _ = go(gh, tmp_path, monkeypatch, state=state)
+    assert merges(gh) == [] and any("still waiting on CI" in x for x in logs)

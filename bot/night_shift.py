@@ -311,6 +311,10 @@ def run(cfg, state, now, log, token_for, clock=time.time, issue_token_for=None, 
         try:
             gh = MergeOnly(token_for(item["repo"]), allowed)
             ok, why = ready(gh, item)
+            if ok and night_sort.busy(st, item["repo"].lower(), item["pr"]):
+                # the night shift's own fix there is still watched (it may owe an undo): merging now would close
+                # the PR and drop that undo
+                ok, why = False, "the night shift's last fix there is still waiting on CI"
             if not ok:
                 if st["said"].get(key) != why:  # say each reason once, not every five minutes
                     log(f"night shift: {item['repo']}#{item['pr']} waits: {why}")
