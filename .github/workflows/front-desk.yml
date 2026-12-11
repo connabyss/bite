@@ -77,14 +77,26 @@ jobs:
           FIX_TOKEN: ${{ steps.app.outputs.token }}
           NUDGE_TOKEN: ${{ steps.nudge.outputs.token }}
           FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
-          FULL: ${{ github.event.schedule == '5 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
-        # the full pass once an hour: the hourly cron, a hand-started run, or the chained pass in the hour's first 10 min
-        run: |
-          if [ "$FULL" = "true" ] || [ "$(date -u +%M)" -lt 10 ]; then python3 .github/front_desk.py --full
-          else python3 .github/front_desk.py; fi
-      # Stranger sweep's own off switch stops this re-check too
-      - if: always() && vars.STRANGER_SWEEP_OFF != 'true'
-        env:
+        # the hourly cron or a hand start asks for the full pass; the script also runs one when the last was an hour ago
+        run: python3 .github/front_desk.py ${{ (github.event.schedule == '5 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.full)) && '--full' || '' }}
+
+  # its own job, so the sweep's token can't start workflows (only the desk needs Actions write)
+  sweep:
+    needs: desk
+    # Stranger sweep's own off switch stops this re-check too
+    if: always() && github.repository == 'connabyss/bite' && vars.STRANGER_SWEEP_OFF != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:  # the same as stranger-sweep.yml
+      contents: read
+      issues: write
+      discussions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/stranger_sweep.py --if-open
 

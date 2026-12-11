@@ -145,6 +145,19 @@ class FakeDesk(fd.Desk):
     def pr_ci(self, now):
         return []
 
+    # the hourly checks (a board with no "last full pass" runs them): nothing to find here
+    def main_ci(self, repos):
+        return []
+
+    def robot_issues(self, fixer=None):
+        return []
+
+    def slips(self, repos, now):
+        return []
+
+    def overdue(self, repos, now, crons, nudge=None):
+        return [], [], crons
+
     def doorbell(self):
         return 999
 
@@ -407,6 +420,8 @@ def test_the_desk_starts_its_own_next_pass_instead_of_trusting_cron():
     assert "needs: desk" in nxt and "always()" in nxt and "FRONT_DESK_OFF" in nxt
     assert "actions: write" in nxt and "gh workflow run front-desk.yml --ref main" in nxt
     assert "sleep 420" in nxt and "workflow_dispatch:" in wf
+    sweep = wf.split("\n  sweep:\n", 1)[1].split("\n  next:\n")[0]
+    assert "actions: write" not in sweep  # only the desk may start workflows
     assert "cancel-in-progress: false" in wf  # one run waits at most; a newer one replaces it, so chains never pile up
 
 
@@ -467,3 +482,52 @@ def test_a_deleted_workflow_github_still_lists_is_skipped_not_an_error():
     d = Fake(None)
     assert d.overdue([{"name": "trawl", "full_name": "connabyss/trawl"}], NOW, {}, None) == ([], [], {})
     assert d.errors == []
+
+
+
+def test_a_quick_pass_turns_full_once_the_last_full_one_is_an_hour_old():
+    # CodeRabbit on 406: a chain that never lands in the hour's first minutes would skip the hourly checks forever
+    seen = []
+
+    class Desk(FakeDesk):
+        def main_ci(self, repos):
+            seen.append("full")
+            return []
+
+    def board(last_full):
+        state = '{"last_full": "%s"}' % last_full
+        return {"number": 407, "state": "closed", "body": f"<!-- front-desk-state {state} -->"}
+
+    for last, want in (((NOW - timedelta(minutes=20)), []), ((NOW - timedelta(minutes=61)), ["full"])):
+        seen.clear()
+        d = Desk(ring_works=True)
+        d.board_issue = lambda last=last: board(last.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        body, _ = fd.run(d, False, True, now=NOW)
+        assert seen == want
+    assert '"last_full": "2026-12-11T06:00:00Z"' in body
+
+
+def test_a_robot_is_never_started_on_a_guess_or_when_its_hand_start_is_a_dry_run():
+    import base64
+    dry = base64.b64encode(b'on:\n  schedule:\n    - cron: "17 * * * *"\n  workflow_dispatch:\n    inputs:\n'
+                           b'      dry_run:\n        default: true\n').decode()
+    runs = {"answer": None}
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 3, "name": "bot", "state": "active", "path": ".github/workflows/b.yml",
+                                       "updated_at": "u"}]}
+            if "/contents/" in path:
+                return {"content": dry}
+            if runs["answer"] is None:
+                raise OSError("GitHub hiccup")
+            return runs["answer"]
+
+    repos = [{"name": "bite", "full_name": "connabyss/bite"}]
+    nudged = []
+    assert Fake(None).overdue(repos, NOW, {}, lambda r, w: nudged.append(r) or True)[:2] == ([], [])  # unreadable
+    runs["answer"] = {"workflow_runs": []}
+    rows, fixed, _ = Fake(None).overdue(repos, NOW, {}, lambda r, w: nudged.append(r) or True)
+    assert nudged == [] and fixed == [] and "has never run" in rows[0][2]  # reported, not started as a dry run
+    assert fd.cron_gap(["0 0 1 * *"]) is None  # monthly: no call

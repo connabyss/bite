@@ -143,13 +143,15 @@ def _field(spec, lo, hi):
 
 def cron_gap(crons):
     """Minutes between runs of a schedule, the longest gap in a day (minute and hour fields), or a week when it only
-    runs on some days. None when it can't be read."""
+    runs on some weekdays. None when it can't be read or runs on some days of the month (no call on those)."""
     try:
         fires = set()
         weekly = False
         for c in crons:
             mi, ho, dom, mo, dow = c.split()
-            weekly |= dom != "*" or mo != "*" or dow != "*"
+            if dom != "*" or mo != "*":  # monthly or yearly: too rare to call late from here
+                return None
+            weekly |= dow != "*"
             fires |= {h * 60 + m for h in _field(ho, 0, 23) for m in _field(mi, 0, 59)}
     except (ValueError, IndexError):
         return None
@@ -162,6 +164,7 @@ def cron_gap(crons):
 
 
 CRON_RE = re.compile(r"""^\s*-\s*cron:\s*["']([^"']+)["']""", re.M)
+DRY_RE = re.compile(r"(?i)\bdry[ _-]?run\b|\bdry:")
 OVERDUE_MIN_MINUTES = 180  # under this, GitHub's ordinary cron lateness is no news
 
 
@@ -574,13 +577,17 @@ class Desk(cd.GitHub):
                     if not f:
                         continue
                     text = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
-                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text), "workflow_dispatch" in text]
+                    # a hand start of a robot whose manual run is a dry run would only look like a fix: report it
+                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text),
+                                        "workflow_dispatch" in text and not DRY_RE.search(text)]
                 gap = cron_gap(hit[1]) if hit[1] else None
                 if not gap:
                     continue
                 runs = self.safely(f"{r['name']} {wf.get('name')} last run", lambda wf=wf: self.call(
-                    "GET", f"/repos/{repo}/actions/workflows/{wf['id']}/runs?branch={branch}&per_page=1"), {})
-                last = ((runs or {}).get("workflow_runs") or [None])[0]
+                    "GET", f"/repos/{repo}/actions/workflows/{wf['id']}/runs?branch={branch}&per_page=1"), None)
+                if runs is None:  # couldn't read its history: never guess "never ran" and start it
+                    continue
+                last = (runs.get("workflow_runs") or [None])[0]
                 since = minutes(now, parse(last["created_at"])) if last else None
                 if since is not None and since <= max(2 * gap, OVERDUE_MIN_MINUTES):
                     continue
@@ -686,6 +693,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
     repos = desk.safely("repo list", desk.repos, [])
     # findings re-check on every pass until they clear, so a fix shows within minutes, not at the next hourly pass
     full = full or any(state.get("slow", {}).get(k) for k in ("main", "robots", "slips"))
+    last_full = state.get("last_full")  # the chain starts quick passes; an hour since the last full one makes this one full
+    full = full or not last_full or minutes(now, parse(last_full)) >= 60
     waiting, cache = desk.waiting(now, state.get("cache", {})) if repos else ({}, {})
     waiting.update(desk.discussions_waiting(repos, now))
     ordered = sorted(waiting.items(), key=lambda kv: kv[1][1])  # longest wait first
@@ -730,6 +739,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None):
     rows["fixed"] = [(f[0], f[1], f[2]) for f in fixed]
     rows["load"] = [tuple(a) for a in slow.get("load", [])]
     new_state = {"cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
+                 "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}}
     body = render(rows, new_state, now, desk.errors)
     if desk.errors:
