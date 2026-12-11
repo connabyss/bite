@@ -86,6 +86,10 @@ def test_merges_a_handed_off_pull_request_when_every_box_is_checked(tmp_path, mo
     ({"runs": [{"name": "tests", "status": "completed", "conclusion": "failure"}]}, "not green yet: tests"),
     ({"runs": []}, "no checks ran"),
     ({"reviews": [{"user": {"login": "coderabbitai[bot]"}, "commit_id": "c" * 40}]}, "no CodeRabbit review"),
+    # CodeRabbit's newer layout: a finding in the review body, no thread, so GitHub still says "clean"
+    ({"reviews": [{"user": {"login": "coderabbitai[bot]"}, "commit_id": SHA, "submitted_at": "2026-12-09T11:00:00Z",
+                   "body": "<li><div><strong>Fix it.</strong></div><!-- cr-comment:v1:abc123 --></li>"}]},
+     "1 note(s) nobody has answered"),
 ])
 def test_any_unchecked_box_means_no_merge_and_says_why_once(tmp_path, monkeypatch, over, why):
     handoff(tmp_path)

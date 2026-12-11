@@ -69,6 +69,7 @@ STANDING = re.compile(r"\b(ledger|live log|handoff|night shift log|night shift r
 # CodeRabbit's newer layout writes its findings into the review body, one <li> each, with no thread to resolve
 FINDING = re.compile(r"<li>(.*?)<!-- cr-comment:v1:([0-9a-f]+) -->", re.S)
 OLD_LAYOUT = re.compile(r"(?:Outside diff range|Nitpick|Duplicate) comments \((\d+)\)")
+ARCH = re.compile(r"<!-- actionable-architecture-row:start -->(.*?)<!-- actionable-architecture-row:end -->", re.S)
 TAG = re.compile(r"<[^>]+>")
 PROMPT = re.compile(r"```\n(.*?)\n```", re.S)
 QUIET_MINUTES = 20  # after a push: a Claude thread may still be working on it, and CodeRabbit's full review lands
@@ -138,7 +139,8 @@ def coderabbit_notes(reviews, comments, answerers):
     thread" no longer means "nothing open". Each review's findings count until someone in answerers (the owner, our
     bots, or an outside PR's author) comments after that review: the repos' rule is that every bot comment is fixed
     or answered, and plain code can't tell fixed, so it waits for the answer. The older layout's
-    "Nitpick comments (N)" sections count too, as one finding each. Night shift comments don't count as answers."""
+    "Nitpick comments (N)" sections count too, as one finding each, and so do its architecture findings (rows with
+    no id). Night shift comments don't count as answers."""
     said = [stamp(c.get("created_at")) for c in comments
             if ((c.get("user") or {}).get("login") or "").lower() in answerers
             and "<!-- night-shift:" not in (c.get("body") or "")]
@@ -156,6 +158,9 @@ def coderabbit_notes(reviews, comments, answerers):
             out.append({"id": fid, "title": html.unescape(TAG.sub("", strong.group(1))).strip() if strong
                         else "a finding", "file": html.unescape(TAG.sub("", code.group(1))).strip() if code else "",
                         "prompt": prompt.group(1).strip()[:2000] if prompt else ""})
+        for row in ARCH.findall(body):  # architecture findings: no id and no file, keyed by their own text
+            text = html.unescape(TAG.sub("", row)).strip()
+            out.append({"id": "arch-" + str(abs(hash(text))), "title": text[:120], "file": "", "prompt": text[:2000]})
         for n in OLD_LAYOUT.findall(TAG.sub("", body)):
             out += [{"id": f"{r.get('id')}-{k}", "title": "a nitpick or outside-diff note", "file": "", "prompt": ""}
                     for k in range(int(n))]
@@ -182,19 +187,19 @@ def sort(f, cfg, now=None):
     release, a first-time contributor's first CI run): those reach his phone. "claude" is what the next Claude
     session handles (a conflict on ours, a red check no machine fixes, review notes, an outside PR ready for its
     review). "author" is an outside contributor's turn."""
-    def out(bucket, why, fix=None, needs=None):
-        return {"bucket": bucket, "why": why, "fix": fix, "needs": needs}
+    def out(bucket, why, fix=None, needs=None, kind=None):
+        return {"bucket": bucket, "why": why, "fix": fix, "needs": needs, "kind": kind}
 
     if f["never"]:
-        return out("hold", "site repo: a merge there deploys, so it's always CH's call", needs="ch")
+        return out("hold", "site repo: a merge there deploys, so it's always CH's call", needs="ch", kind="site")
     if f["draft"]:
         return out("hold", "a draft: not marked ready yet")
     labels = {x.lower() for x in f["labels"]}
     if labels & HOLD_LABELS:
-        return out("hold", f"labeled {sorted(labels & HOLD_LABELS)[0]!r}", needs="ch")
+        return out("hold", f"labeled {sorted(labels & HOLD_LABELS)[0]!r}", needs="ch", kind="label")
     reason = ch_files(f["files"])
     if reason:
-        return out("hold", reason, needs="ch")
+        return out("hold", reason, needs="ch", kind="ch_files")
     default = f.get("default_branch") or "main"
     if f.get("base", default) != default:
         return out("hold", f"targets {f['base']}, not {default}", needs="author" if not f["ours"] else "claude")
@@ -209,7 +214,7 @@ def sort(f, cfg, now=None):
     if not f["ours"]:
         if f.get("ci_approval"):
             return out("hold", "first-time contributor: GitHub waits for a maintainer to approve the first CI run",
-                       needs="ch")
+                       needs="ch", kind="ci")
         if state == "red":
             return out("hold", f"outside contributor: {red[0]} is red", needs="author")
         if state == "waiting":
@@ -222,7 +227,7 @@ def sort(f, cfg, now=None):
         if notes:
             return out("hold", f"outside contributor: {said}", needs="author")
         if not cfg.get("auto_merge_outside"):
-            return out("hold", "outside contributor, all green: ready for its review", needs="claude")
+            return out("hold", "outside contributor, all green: ready for its review", needs="claude", kind="review")
     if state == "waiting":
         return out("wait", "CI still running")
     if f["suggestions"]:
@@ -239,7 +244,7 @@ def sort(f, cfg, now=None):
     if f["threads"]:
         return out("hold", "an open review comment with no exact suggestion", needs="claude")
     if notes:
-        if f["ours"] and f.get("testable") and any(n["prompt"] for n in notes):
+        if f["ours"] and f.get("notes_fix") and any(n["prompt"] for n in notes):
             return out("fix", said, "notes")
         return out("hold", f"{said}: fix or answer them", needs="claude")
     if f["behind"] > 0:
@@ -255,6 +260,36 @@ def sort(f, cfg, now=None):
     return out("merge", "every box checked")
 
 
+def read(gh, path):
+    """gh.get, or GitHub's public API when the app's token may not read it (the app may lack Commit statuses or
+    Actions read; every night_sort repo is public). Raises if both fail: the caller then skips the PR this pass."""
+    try:
+        return gh.get(path) or {}
+    except (urllib.error.URLError, OSError, ValueError, PermissionError):
+        req = urllib.request.Request(f"https://api.github.com{path}", headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "night-clerk"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+
+def commit_statuses(gh, repo, sha):
+    """Every commit status on a commit (up to 1,000). One it couldn't read to the end comes back with a pending
+    stand-in, so check_state says "waiting", never green on a short list."""
+    out, page = [], 1
+    while True:
+        got = read(gh, f"/repos/{repo}/commits/{sha}/status?per_page=100&page={page}")
+        out += got.get("statuses") or []
+        total = int(got.get("total_count") or 0)
+        if len(out) >= total or not got.get("statuses"):
+            break
+        if page >= 10:
+            return out + [{"context": f"{total - len(out)} statuses not read", "state": "pending"}]
+        page += 1
+    if len(out) < total:
+        out.append({"context": f"{total - len(out)} statuses not read", "state": "pending"})
+    return out
+
+
 def check_runs(gh, repo, sha):
     """Every check run on a commit (up to 1,000) and GitHub's total. Shared with night_fix.py's watch."""
     runs, total, page = [], 0, 1
@@ -267,12 +302,12 @@ def check_runs(gh, repo, sha):
         page += 1
 
 
-def facts(gh, repo, p, owner, never, testable):
+def facts(gh, repo, p, owner, never, testable, notes_fix=False):
     """Everything sort() needs about one pull request, read from GitHub."""
     pr, sha = p["number"], p["head"]["sha"]
     full = gh.get(f"/repos/{repo}/pulls/{pr}")  # the list leaves out mergeable_state
     runs, total = check_runs(gh, repo, sha)
-    statuses = (gh.get(f"/repos/{repo}/commits/{sha}/status") or {}).get("statuses") or []
+    statuses = commit_statuses(gh, repo, sha)
     reviews = gh.pages(f"/repos/{repo}/pulls/{pr}/reviews")
     talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
     author = ((full.get("user") or {}).get("login") or "").lower()
@@ -289,7 +324,7 @@ def facts(gh, repo, p, owner, never, testable):
     answerers = {owner, author} | {b.lower() for b in night_suggest.OUR_BOTS}
     ci_approval = False
     if not is_ours and not runs:  # a first-time contributor's workflows sit unrun until a maintainer approves
-        got = gh.get(f"/repos/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=1") or {}
+        got = read(gh, f"/repos/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=1")
         ci_approval = int(got.get("total_count") or 0) > 0
     commit = gh.get(f"/repos/{repo}/commits/{sha}") or {}
     pushed = stamp((((commit.get("commit") or {}).get("committer") or {}).get("date")))
@@ -308,7 +343,8 @@ def facts(gh, repo, p, owner, never, testable):
             "checks": check_state(runs, total, statuses), "coderabbit": coderabbit, "threads": threads, "suggestions": sugs,
             "behind": behind, "ours": is_ours, "stale_review": stale, "branch": (full.get("head") or {}).get("ref", ""), "base": base,
             "testable": testable, "default_branch": default, "changes_requested": asked_for_changes(reviews),
-            "notes": coderabbit_notes(reviews, talk, answerers), "ci_approval": ci_approval, "pushed": pushed}
+            "notes": coderabbit_notes(reviews, talk, answerers), "ci_approval": ci_approval, "pushed": pushed,
+            "notes_fix": notes_fix}
 
 
 def ask_review(gh, f, dry_run, log, stopped):
@@ -330,8 +366,9 @@ def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
     notes = "".join(f"\n- {n['title']}" + (f" (`{n['file']}`)" if n["file"] else "")
                     for n in (f.get("notes") or [])[:5] if "CodeRabbit" in verdict["why"])
     if notes:
-        notes = ("\n\nCodeRabbit's notes are in its review above:" + notes + "\n\nPush a fix or reply saying why "
-                 "not; either one counts.")
+        notes = ("\n\nCodeRabbit's notes are in its review above:" + notes + "\n\nOnce you've pushed fixes, "
+                 "leave one reply here saying what you fixed and why you skipped any: the reply is what counts, a "
+                 "push alone doesn't.")
     body = (f"Hi @{f['author']}! Quick heads-up from the maintainer's night shift bot: {verdict['why']} on "
             f"`{f['sha'][:7]}`. Nothing is merged while that's open. Once it's sorted, a person reviews it.{notes}\n\n"
             f"<sub>Plain code on the maintainer's PC, no AI judging your code.</sub>\n\n{SORT_MARK} {f['sha']}")
@@ -354,21 +391,27 @@ def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
 
 HELLO_MARK = "<!-- night-shift:hello -->"
 HELLO = {
-    "claude": ("Thanks for this! Everything is green and CodeRabbit has had its look, so it's in line for a "
+    "review": ("Thanks for this! Everything is green and CodeRabbit has had its look, so it's in line for a "
                "maintainer review. Nothing for you to do right now; the answer comes here."),
-    "ch": ("Thanks for this! GitHub asks a maintainer to approve the first CI run for a new contributor, so the "
+    "ci": ("Thanks for this! GitHub asks a maintainer to approve the first CI run for a new contributor, so the "
            "checks haven't started yet. That's on our side, nothing for you to do; the maintainer gets a ping."),
+    "ch_files": ("Thanks for this! It changes files the maintainer signs off on himself (CI setup, project rules or "
+                 "a release), so it waits for his OK. Nothing for you to do; he gets a ping."),
+    "label": ("Thanks for this! The maintainer put a hold on it for now, so it waits for him. Nothing for you to do "
+              "right now; the answer comes here."),
+    "site": ("Thanks for this! A merge here goes live on the website, so the maintainer merges it himself. Nothing "
+             "for you to do; he gets a ping."),
 }
 
 
 def outside_hello(gh, f, verdict, dry_run, log, stopped=lambda: False):
     """An outside pull request that's waiting on us, not on its author, gets one short holding reply, so nobody
     meets silence. One per pull request for each kind of wait (a new push doesn't repeat it); never on ours."""
-    text = HELLO.get(verdict.get("needs"))
+    text = HELLO.get(verdict.get("kind"))
     if f["ours"] or not text or verdict["bucket"] != "hold":
         return False
     repo, pr = f["repo"], f["pr"]
-    mark = f"{HELLO_MARK} {verdict['needs']}"
+    mark = f"{HELLO_MARK} {verdict['kind']}"
     if any(mark in (c.get("body") or "") for c in gh.pages(f"/repos/{repo}/issues/{pr}/comments")):
         return False
     if dry_run:
@@ -416,7 +459,8 @@ def event(st, now, kind, f, note=""):
     st["events"] = [e for e in st["events"] if e["t"] > now - KEEP_DAYS * 86400]
 
 
-def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda repo: False):
+def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda repo: False,
+        notes_fix=lambda repo: False):
     """One sort pass over every repo. gh_for(repo) is the night shift's client (may merge, update a branch, ask
     GraphQL); fixer(f, verdict) runs night_fix.py on one of our own pull requests and
     returns {"kind", "line"} or None.
@@ -439,7 +483,14 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
             if stopped():
                 return lines
             try:
-                f = facts(gh, repo, p, owner, never, testable(repo))
+                f = facts(gh, repo, p, owner, never, testable(repo), notes_fix(repo))
+                # a commit's date can be days older than its push: the quiet clock also starts when a head is first
+                # seen (the night-shift kit does the same)
+                seen = st.setdefault("seen_heads", {})
+                key = f"{repo}#{f['pr']}"
+                if (seen.get(key) or [None])[0] != f["sha"]:
+                    seen[key] = [f["sha"], now]
+                f["pushed"] = max(f.get("pushed") or 0, seen[key][1])
                 v = sort(f, cfg, now)
                 board.append({**{k: f.get(k) for k in ("repo", "pr", "title", "url", "author", "sha", "opened", "draft")},
                               **v})
@@ -481,6 +532,10 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
                 log(f"~ night shift: {repo}#{p.get('number')} skipped this pass: {e}")
     st["sorted"] = {"t": now, "board": board}
+    listed = {f"{b['repo']}#{b['pr']}" for b in board}
+    for key in [k for k in st.get("seen_heads") or {} if k not in listed and k.split("#")[0] in
+                [r.lower() for r in cfg.get("night_sort_repos") or []]]:
+        del st["seen_heads"][key]  # closed or merged
     return lines
 
 
@@ -646,7 +701,7 @@ def claude_queue(cfg, st, now, log, gh_for, stopped=lambda: False):
     if not repo or number <= 0 or board is None:
         return False
     body = queue_body(board, now)
-    key = "\n".join(x for x in body.splitlines() if not x.startswith("<sub>Updated"))
+    key = f"{repo}#{number}\n" + "\n".join(x for x in body.splitlines() if not x.startswith("<sub>Updated"))
     if st.get("claude_queue") == key:
         return False
     if cfg.get("dry_run", True):

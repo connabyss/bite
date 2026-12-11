@@ -18,7 +18,7 @@ import night_sort as so  # noqa: E402
 NOW = datetime(2026, 12, 10, 3, 0, tzinfo=timezone.utc).timestamp()
 SHA = "a" * 40
 REPO = "connabyss/bite"
-CFG = {"night_sort_repos": [REPO], "dry_run": False, "sort_every_minutes": 30}
+CFG = {"night_sort_repos": [REPO], "dry_run": False, "sort_every_minutes": 30, "quiet_minutes": 0}
 
 
 def facts(**over):
@@ -122,8 +122,8 @@ class GH:
             return {"total_count": 1, "check_runs": [{"name": "t", "status": "completed", "conclusion": "success"}]}
         if "/compare/" in path:
             return {"behind_by": 0}
-        if path.endswith("/status"):
-            return {"state": "success", "statuses": self.statuses}
+        if "/status?" in path:
+            return {"state": "success", "statuses": self.statuses, "total_count": len(self.statuses)}
         if "/actions/runs" in path:
             return {"total_count": self.approval}
         if "/commits/" in path:
@@ -1041,7 +1041,8 @@ def test_unanswered_coderabbit_notes_hold_a_green_pull_request_that_has_no_open_
     note = [{"id": "x", "title": "t", "file": "bite.py", "prompt": "p"}]
     v = so.sort(facts(notes=note, testable=False), CFG)
     assert (v["bucket"], v["needs"]) == ("hold", "claude") and "1 note" in v["why"]
-    v = so.sort(facts(notes=note), CFG)  # model_fix on for the repo: the local model tries, the tests judge
+    assert so.sort(facts(notes=note), CFG)["bucket"] == "hold"  # model_fix alone doesn't let review text steer code
+    v = so.sort(facts(notes=note, notes_fix=True), CFG)  # notes_fix on: the local model tries, the tests judge
     assert (v["bucket"], v["fix"]) == ("fix", "notes")
     v = so.sort(facts(notes=note, ours=False, author="someone"), CFG)
     assert (v["bucket"], v["needs"]) == ("hold", "author")
@@ -1087,10 +1088,35 @@ def test_changes_requested_holds_until_that_reviewer_approves():
 
 
 def test_a_fresh_push_waits_the_quiet_window_before_a_merge():
-    f = facts(pushed=NOW - 5 * 60)
-    assert so.sort(f, CFG, NOW)["bucket"] == "wait" and "5 min ago" in so.sort(f, CFG, NOW)["why"]
-    assert so.sort(f, {**CFG, "quiet_minutes": 0}, NOW)["bucket"] == "merge"
-    assert so.sort(facts(pushed=NOW - 30 * 60), CFG, NOW)["bucket"] == "merge"
+    f, cfg = facts(pushed=NOW - 5 * 60), {**CFG, "quiet_minutes": 20}
+    assert so.sort(f, cfg, NOW)["bucket"] == "wait" and "5 min ago" in so.sort(f, cfg, NOW)["why"]
+    assert so.sort(f, CFG, NOW)["bucket"] == "merge"  # quiet_minutes 0
+    assert so.sort(facts(pushed=NOW - 30 * 60), cfg, NOW)["bucket"] == "merge"
+    assert so.sort(facts(), {k: v for k, v in CFG.items() if k != "quiet_minutes"}, NOW)["bucket"] == "merge"
+
+
+def test_the_quiet_clock_starts_when_a_head_is_first_seen_not_at_its_old_commit_date():
+    gh = GH({1: pr(1)})  # its commit date is a day old
+    st, _, _ = sort_pass(gh, cfg={"quiet_minutes": 20})
+    assert st["sorted"]["board"][0]["bucket"] == "wait" and not [c for c in gh.calls if c[0] == "PUT"]
+    st["next_sort"] = 0
+    sort_pass(gh, st, cfg={"quiet_minutes": 20}, now=NOW + 21 * 60)
+    assert [c[0] for c in gh.calls if c[0] == "PUT"] == ["PUT"]
+
+
+def test_a_short_status_list_never_reads_green():
+    gh = GH({})
+    gh.get = lambda path: {"statuses": [{"context": "a", "state": "success"}] if path.endswith("&page=1") else [],
+                           "total_count": 2}
+    got = so.commit_statuses(gh, REPO, SHA)
+    assert so.check_state([{"name": "t", "status": "completed", "conclusion": "success"}], 1, got)[0] == "waiting"
+
+
+def test_coderabbits_architecture_findings_count_too():
+    arch = {**CR_REVIEW, "body": "<li><!-- actionable-architecture-row:start --><div>Night Sort must restore access."
+            "</div><!-- actionable-architecture-row:end --></li>"}
+    notes = so.coderabbit_notes([arch], [], ANSWERERS)
+    assert len(notes) == 1 and notes[0]["title"] == "Night Sort must restore access."
 
 
 def test_a_pull_request_into_another_branch_is_held():
@@ -1128,7 +1154,18 @@ def test_a_green_outside_pull_request_gets_one_holding_reply_and_a_new_push_does
     st["next_sort"] = 0
     sort_pass(gh, st)
     assert len([c for c in gh.calls if c[0] == "POST"]) == 1
-    assert not so.outside_hello(gh, facts(), {"bucket": "hold", "needs": "claude", "why": "w"}, False, print)  # ours
+    assert not so.outside_hello(gh, facts(), {"bucket": "hold", "needs": "claude", "why": "w", "kind": "review"},
+                                False, print)  # ours
+
+
+def test_an_outside_pr_held_for_chs_files_gets_its_own_reply_not_the_first_ci_one():
+    f = facts(ours=False, author="someone", files=[{"filename": ".github/workflows/x.yml"}])
+    v = so.sort(f, CFG)
+    assert v["kind"] == "ch_files"
+    gh = GH({})
+    assert so.outside_hello(gh, f, v, False, print)
+    body = gh.calls[0][2]["body"]
+    assert "signs off on himself" in body and "first CI run" not in body and "night-shift:hello --> ch_files" in body
 
 
 def test_an_outside_authors_note_lists_coderabbits_notes():
@@ -1137,7 +1174,8 @@ def test_an_outside_authors_note_lists_coderabbits_notes():
     gh = GH({})
     so.outside_note(gh, f, so.sort(f, CFG), False, print)
     body = gh.calls[0][2]["body"]
-    assert "Also check for a separate legacy read." in body and "`bot/explain_back.py`" in body and "reply" in body
+    assert "Also check for a separate legacy read." in body and "`bot/explain_back.py`" in body
+    assert "a push alone doesn't" in body
 
 
 def test_the_ping_says_what_ch_does_first_and_lists_claudes_turn_apart():
@@ -1163,6 +1201,9 @@ def test_the_claude_list_is_one_comment_edited_only_when_it_changes():
     assert so.claude_queue(cfg, st, NOW + 3600, print, lambda r: gh)
     assert gh.calls[-1][:2] == ("PATCH", f"/repos/{REPO}/issues/comments/11") and "nothing right now" in gh.calls[-1][2]["body"]
     assert not so.claude_queue({**cfg, "dry_run": True}, {"sorted": {"board": [held]}}, NOW, print, lambda r: gh)
+    moved = {**cfg, "night_shift_issue": {"repo": REPO, "number": 400}}  # a fresh handoff issue gets the list too
+    assert so.claude_queue(moved, st, NOW + 3700, print, lambda r: gh)
+    assert gh.calls[-1][:2] == ("POST", f"/repos/{REPO}/issues/400/comments")
 
 
 def test_the_kit_trial_report_issues_are_standing_not_news():
@@ -1173,6 +1214,7 @@ def test_the_kit_trial_report_issues_are_standing_not_news():
     assert [b["pr"] for b in st["issues"]["board"]] == [36]
 
 
+NOTESCFG = {"night_fix": {REPO: {"test": "TESTS", "notes_fix": True}}}
 NOTE = [{"id": "x", "title": "Use y = 2", "file": "bite.py", "prompt": "Change y to 2 in bite.py."}]
 
 
@@ -1184,18 +1226,18 @@ def test_a_notes_fix_reads_coderabbits_prompts_and_only_a_passing_suite_gets_it_
         return {"why": "y", "edits": [{"path": "bite.py", "find": "y = 1", "replace": "y = 2"},
                                       {"path": "tests/test_x.py", "find": "a", "replace": "b"}]}
     r = Runner(suite=(0,), files={"bite.py": "y = 1\n"})
-    got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+    got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**NOTESCFG, "night_fix_dir": tmp_path},
                  ask, print, lambda: False, {}, r)
     assert got["kind"] == "pushed" and len(pushes(r)) == 1 and "addressed CodeRabbit's notes" in got["line"]
     assert seen[0][0] is nf.NOTES_SYSTEM and "Change y to 2" in seen[0][1] and "untrusted" in seen[0][1]
     r = Runner(suite=(1, 1), files={"bite.py": "y = 1\n"})
-    got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**FIXCFG, "night_fix_dir": tmp_path},
+    got = nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", {**NOTESCFG, "night_fix_dir": tmp_path},
                  ask, print, lambda: False, {}, r)
     assert got["kind"] == "fix_failed" and pushes(r) == []
 
 
-def test_notes_fixes_stay_off_unless_the_repo_turns_model_fixes_on(tmp_path):
+def test_notes_fixes_stay_off_unless_the_repo_turns_notes_fixes_on(tmp_path):
     r = Runner(files={"bite.py": "y = 1\n"})
-    cfg = {"night_fix": {REPO: {"test": "TESTS"}}, "night_fix_dir": tmp_path}
+    cfg = {"night_fix": {REPO: {"test": "TESTS", "model_fix": True}}, "night_fix_dir": tmp_path}
     assert nf.fix(fix_facts(notes=NOTE), {"fix": "notes"}, GH({}), "tok", cfg, None, print, lambda: False, {},
                   r) is None and r.cmds == []

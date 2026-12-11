@@ -10,7 +10,8 @@ night_sort.py hands over one pull request and the kind of fix it needs:
   find-and-replace edits to the pull request's own non-test files, and the full suite runs again. Two tries at most.
 - notes: CodeRabbit left findings in its review body (its newer layout, no exact suggestion). The local model reads
   each finding's "prompt to fix" and proposes edits the same way, under the same limits (the pull request's own
-  non-test files only); the full suite judges, then CodeRabbit reviews the new commit. Off unless model_fix is on.
+  non-test files only); the full suite judges, then CodeRabbit reviews the new commit. Off unless that repo has
+  "notes_fix": true (its own switch: review text steering code that then runs on the PC is a separate choice).
 
 Every sandbox fix: a fresh shallow clone of the branch in its own temp folder, the head checked against the commit
 the sort saw, the fix, a check that it only touched files it may touch (never tests/ for a test fix, never an
@@ -237,7 +238,7 @@ def fix(f, verdict, gh, token, cfg, ask, log, stopped, st, runner=run):
     cfg_repo = (cfg.get("night_fix") or {}).get(repo) or {}
     if not cfg_repo.get("test"):
         return None  # no full test command on this PC: nothing may be pushed untested
-    if kind in ("test", "notes") and not cfg_repo.get("model_fix"):
+    if (kind == "test" and not cfg_repo.get("model_fix")) or (kind == "notes" and not cfg_repo.get("notes_fix")):
         return None  # model-written code runs beside the app key: only where CH turned it on for that repo
     with Sandbox(repo, f["branch"], f["sha"], token, cfg.get("night_fix_dir"), runner) as box:
         why = ""
@@ -333,7 +334,8 @@ def watch(gh, token, st, now, log, stopped, cfg, runner=run):
             if p.get("state") != "open" or head != rec["after"]:
                 st["fix_watch"].remove(rec)  # merged, closed, never pushed, or pushed past: nothing of ours to undo
                 continue
-            state, red = night_sort.check_state(*night_sort.check_runs(gh, repo, head))
+            state, red = night_sort.check_state(*night_sort.check_runs(gh, repo, head),
+                                                night_sort.commit_statuses(gh, repo, head))
             if state == "waiting":
                 continue
             if state == "green":

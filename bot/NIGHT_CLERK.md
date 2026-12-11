@@ -289,7 +289,7 @@ shift writes its own, every `sort_every_minutes` (30), for every open pull reque
 | Bucket | When | What it does |
 | --- | --- | --- |
 | merge | check runs AND commit statuses green, clean, CodeRabbit reviewed it, no open thread, no unanswered CodeRabbit note, nobody asking for changes, not behind main, last push over `quiet_minutes` (20) ago | squash-merges it pinned to that commit; one per repo per pass |
-| fix | one of ours: an exact CodeRabbit suggestion, CodeRabbit notes (model_fix on), a red lint or test check, or behind main | tries the fix in a sandbox ([night_fix.py](night_fix.py)) |
+| fix | one of ours: an exact CodeRabbit suggestion, CodeRabbit notes (notes_fix on), a red lint or test check, or behind main | tries the fix in a sandbox ([night_fix.py](night_fix.py)) |
 | wait | CI running, no CodeRabbit review yet, or pushed less than `quiet_minutes` ago | nothing |
 | hold | a draft, a hold label, `.github/`, `CLAUDE.md`, `.coderabbit.yaml`, `releases/`, a version bump, a PR into another branch, changes requested, a conflict, a red check no machine fixes, an open thread without a suggestion, unanswered CodeRabbit notes, an outside contributor's pull request, the site | nothing; the ping says why and who acts |
 
@@ -303,8 +303,14 @@ comment on `night_shift_issue`, edited in place whenever the list changes, and i
 resolve (bite PR 395 had 8 and not one thread), so "no open thread" no longer means "nothing open". Every finding
 counts until the owner, our bots or an outside PR's author comments after that review: the repos' rule is fixed or
 answered, and plain code can't tell fixed, so it waits for the answer. The older layout's nitpick sections count
-too. On ours, with `model_fix` on, the local model gets each finding's "prompt to fix" (as untrusted text) and the
-same edit limits as a test fix; the full suite judges, then CodeRabbit reviews the new commit.
+too, and so do its architecture findings. A handoff never merges past them either. On ours, with `"notes_fix":
+true` in that repo's `night_fix` entry (its own switch, off by default: review text steering code that then runs on
+the PC is a separate choice from `model_fix`), the local model gets each finding's "prompt to fix" (as untrusted
+text) and the same edit limits as a test fix; the full suite judges, then CodeRabbit reviews the new commit.
+
+**Quiet window**: a PR waits `quiet_minutes` (20) after its head is first seen (or its commit date, whichever is
+later), since a commit can be pushed days after it was made. Commit statuses are read through the app's token, or
+GitHub's public API when the token may not read them; a status list it can't read to the end is never green.
 
 **Sandbox fixes, the tests judge.** A fresh shallow clone of the branch in a temp folder, the head checked against
 the commit it sorted, the fix, then the repo's full test command from `night_fix` in night_clerk.json. Only a pass

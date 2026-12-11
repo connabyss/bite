@@ -164,6 +164,14 @@ def ready(gh, item):
         if not any((r.get("user") or {}).get("login") == "coderabbitai[bot]" and r.get("commit_id") == sha
                    for r in reviews):
             return False, "no CodeRabbit review on that commit yet"
+    # CodeRabbit's findings now sit in its review body with no thread, so "clean" can't see them: the same gate as
+    # the sort, so a handoff never merges past notes nobody answered
+    author = ((p.get("user") or {}).get("login") or "").lower()
+    answerers = {author, "connabyss"} | {b.lower() for b in night_suggest.OUR_BOTS}
+    notes = night_sort.coderabbit_notes(gh.pages(f"/repos/{repo}/pulls/{pr}/reviews"),
+                                        gh.pages(f"/repos/{repo}/issues/{pr}/comments"), answerers)
+    if notes:
+        return False, f"CodeRabbit left {len(notes)} note(s) nobody has answered yet"
     return True, ""
 
 
@@ -225,7 +233,7 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
         gh = token_for(f["repo"])
         return night_fix.fix(f, verdict, gh, gh.token, cfg, ask or no_model, log, stopped, st)
 
-    def testable(repo):  # a model fix (tests or CodeRabbit notes): the repo's test command AND model_fix on (off by default)
+    def testable(repo):  # a model test fix: needs the repo's test command AND model_fix on (off by default)
         got = (cfg.get("night_fix") or {}).get(repo) or {}
         return bool(got.get("test") and got.get("model_fix"))
 
@@ -235,7 +243,11 @@ def sorted_pass(cfg, st, now, log, token_for, issues, ask, clock=time.time):
             if st.get("fix_watch") else []
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
         log(f"~ night shift: fix watch skipped this pass: {e}")
-    lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable)
+    def notes_fix(repo):  # review text steering code that runs here: its own switch, off by default
+        got = (cfg.get("night_fix") or {}).get(repo) or {}
+        return bool(got.get("test") and got.get("notes_fix"))
+
+    lines += night_sort.run(cfg, st, now, log, token_for, fixer, stopped, NEVER, owner, testable, notes_fix)
     night_sort.issues(cfg, st, now, log, issues, stopped)  # bot-raised issues, for the ping
     try:  # what's Claude's turn, kept in one edited comment on the handoff issue for the next session
         night_sort.claude_queue(cfg, st, now, log, issues, stopped)
