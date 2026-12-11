@@ -244,3 +244,23 @@ def test_the_thank_you_quotes_their_own_first_sentence_and_knows_a_regular(tmp_p
     assert "Merged, your first one. Clean work." in thank(tmp_path, "fix: x", 0, "", body, talk=0)
     # a mention in their description can't ping anyone from our comment
     assert "@\u200bbob" in thank(tmp_path, "fix: x", 0, "", "Thanks to @bob for the idea here.")
+
+
+def quote(body, files=""):
+    """Run the workflow's own "what changed" snippet on a PR description."""
+    snip = FLOW.split('FILES="$files" python3 -c \'\n', 1)[1].split("\n          ' 2>/dev/null", 1)[0]
+    env = dict(os.environ, BODY=body, FILES=files)
+    return subprocess.run([sys.executable, "-c", textwrap.dedent(snip)], env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_the_thank_you_quotes_their_first_real_sentence():
+    # CH 12-11 (connabyss PR 88): their words, quoted, never the title spliced into our sentence
+    assert quote("## What this changes\n\nFixes #52.\n\nAdds lcm. Also gcd.\n") == "> Adds lcm."
+    assert quote("- [x] Tests pass.\n\nThe real change is here.\n") == "> The real change is here."  # not a checklist
+    assert quote("Handle EOF.\n") == "> Handle EOF."  # a short sentence counts
+    assert quote("Summary\n\nIt does a thing.\n") == "> It does a thing."  # a lone heading word doesn't
+    assert quote("Fixes the crash reported in #12.\n") == "> Fixes the crash reported in #12."
+    assert quote("Closes #3 and #4.\n\nAdds a word.\n") == "> Adds a word."
+    assert quote("", "tests/test_x.py\ndocs/User Guide.md\n") == "It changes `User Guide.md`."
+    assert quote("Thanks @bob for this one.\n") == "> Thanks @​bob for this one."
