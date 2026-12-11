@@ -316,6 +316,24 @@ def test_a_failed_call_is_a_warning_not_a_crash(capsys=None):
     desk.sweep(gh, "connabyss", NOW)  # no exception: both pull requests were tried
 
 
+def test_the_real_github_calls_read_the_right_places():
+    calls = []
+
+    class Spy(desk.GH):
+        def _api(self, *args, data=None):
+            calls.append((args, data))
+            return {"id": 9, "body": "hi"}
+
+    gh = Spy("connabyss/x")
+    assert gh.comment(77) == {"id": 9, "body": "hi"}
+    assert gh.issue(31) == {"id": 9, "body": "hi"}
+    assert calls == [(("repos/connabyss/x/issues/comments/77",), None),
+                     (("repos/connabyss/x/issues/31",), None)]
+    calls.clear()
+    Spy("connabyss/x", dry=True).post(31, "Taken")
+    assert calls == []  # a dry run only prints
+
+
 def test_the_workflow_never_runs_pull_request_code():
     flow = (ROOT / ".github" / "workflows" / "pr-desk.yml").read_text(encoding="utf-8")
     assert "pull_request_target" not in flow.split("\non:", 1)[1].split("\njobs:", 1)[0]
