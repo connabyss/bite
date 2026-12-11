@@ -34,6 +34,7 @@ REPORT_LABEL = "welcome-keeper"
 POST_MARK = "<!-- welcome-keeper sha={} -->"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 UA = "welcome-keeper (GitHub Actions)"
+UNKNOWN = "couldn't check it"  # not proof it's fine, and not proof it's broken
 
 
 # ---------- talking to GitHub ----------
@@ -57,6 +58,10 @@ def gh_or_none(path):
         raise
 
 
+class Truncated(RuntimeError):
+    """More pages than the keeper reads: it says so rather than act on half the list."""
+
+
 def pages(path, limit=10):
     for page in range(1, limit + 1):
         sep = "&" if "?" in path else "?"
@@ -64,6 +69,7 @@ def pages(path, limit=10):
         yield from batch
         if len(batch) < 100:
             return
+    raise Truncated(f"{path} has more than {limit * 100} entries")
 
 
 # ---------- small helpers (pure, tested offline) ----------
@@ -113,17 +119,30 @@ CLAIM = re.compile(r"\b(i'?d (like|love) to (take|work|try|grab)|can i (take|wor
                    r"|working on (this|it)|claim(ing)? (this|it)|it'?s yours)", re.I)
 
 
+FREED = re.compile(r"is free again|open to everyone again")  # the stale-claims robot handing an issue back
+
+
 def claimed(comments: list[dict], owner: str) -> bool:
-    """Someone asked for it (or was told it's theirs) in a comment, even before anyone assigned it."""
-    return any(CLAIM.search(c.get("body") or "") and not is_bot(c.get("user", {})) for c in comments)
+    """Someone asked for it (or was told it's theirs) in a comment, even before anyone assigned it. A claim the
+    stale-claims robot later handed back doesn't count: only comments after its newest "free again" note do."""
+    last_free = max((k for k, c in enumerate(comments)
+                     if is_bot(c.get("user", {})) and FREED.search(c.get("body") or "")), default=-1)
+    return any(CLAIM.search(c.get("body") or "") and not is_bot(c.get("user", {})) for c in comments[last_free + 1:])
 
 
-def pr_refs(prs: list[dict]) -> set[int]:
-    """Issue numbers that an open pull request says it works on."""
+KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"  # GitHub's own "this PR finishes that issue" words
+
+
+def pr_refs(prs: list[dict], repo: str) -> set[int]:
+    """This repo's issues that an open pull request says it finishes ("Fixes #9", or "Closes" plus a link to this
+    repo's issue 9). A link to another repo's issue 9, or a PR that only mentions an issue, doesn't count."""
     out = set()
     for p in prs:
         text = f"{p.get('title') or ''} {p.get('body') or ''}"
-        out |= {int(n) for n in re.findall(r"(?:#|/issues/)(\d+)\b", text)}
+        for ref in re.findall(KEYWORD + r"(\S+)", text, re.I):
+            m = re.fullmatch(r"#(\d+)\W*", ref) or re.fullmatch(r"(?:https://)?github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\W*", ref)
+            if m and (m.lastindex == 1 or m.group(1).lower() == repo.lower()):
+                out.add(int(m.group(m.lastindex)))
     return out
 
 
@@ -132,9 +151,10 @@ def pick_grab(issues: list[dict], take: int = 4, taken=lambda i: False) -> list[
     Taken means assigned, claimed in a comment, or named by an open pull request (the `taken` check)."""
     def labels(i):
         return {lb["name"] for lb in i.get("labels", [])}
-    free = [i for i in issues if "pull_request" not in i and i.get("state", "open") == "open" and not i.get("assignees")]
+    free = [i for i in issues if "pull_request" not in i and i.get("state", "open") == "open" and not i.get("assignees")
+            and "help wanted: robot" not in labels(i)]
     first = [i for i in free if "good first issue" in labels(i)]
-    help_ = [i for i in free if "help wanted" in labels(i) and "help wanted: robot" not in labels(i) and i not in first]
+    help_ = [i for i in free if "help wanted" in labels(i) and i not in first]
     out = []
     for i in sorted(first, key=lambda i: -i["number"]) + sorted(help_, key=lambda i: -i["number"]):
         if len(out) == take:
@@ -142,6 +162,12 @@ def pick_grab(issues: list[dict], take: int = 4, taken=lambda i: False) -> list[
         if not taken(i):
             out.append(i)
     return out
+
+
+def as_text(s: str) -> str:
+    """A title someone else wrote, shown as plain words: no link, image, HTML, autolink or @mention can ride in."""
+    s = re.sub(r"([\\`*_\[\]()<>#|!~])", r"\\\1", s)
+    return s.replace("://", ":&#8203;//").replace("@", "@&#8203;").replace("www.", "www&#8203;.")
 
 
 def grab_lines(picked: list[dict], repo: str) -> str:
@@ -152,7 +178,7 @@ def grab_lines(picked: list[dict], repo: str) -> str:
     for i in picked:
         level = next((lb["name"].split(": ", 1)[1] for lb in i.get("labels", [])
                       if lb["name"].startswith("difficulty: ")), "")
-        out.append(f"- [{i['title']}]({i['html_url']})" + (f" ({level})" if level else ""))
+        out.append(f"- [{as_text(i['title'])}]({i['html_url']})" + (f" ({level})" if level else ""))
     return "\n".join(out)
 
 
@@ -190,16 +216,25 @@ def fresh_catch_line(issue: dict | None, wall: dict, repo: str) -> str:
     return f"**Tonight's catch:** [{issue['title']}]({issue['html_url']}): {shown} {rec}".replace("  ", " ").strip()
 
 
-def a13_line(comments: list[dict], issue_url: str) -> str:
+def a13_line(comments: list[dict], issue_url: str, publisher: str = "night-clerk-bite[bot]") -> str:
+    """The newest hunt status that the hunt's own robot posted. Anyone else's marker, or one that doesn't parse,
+    is skipped, so a stray comment can't change the post or stop the run."""
     for c in reversed(comments):
+        if c.get("user", {}).get("login") != publisher:
+            continue
         m = re.search(r"<!-- hunt-status:(\{.*?\}) -->", c.get("body") or "")
-        if m:
+        if not m:
+            continue
+        try:
             s = json.loads(m.group(1))
-            done, total = s["chunks_done"], s["chunks"]
-            if s.get("state") == "running":
-                return (f"**The a(13) hunt:** {nice(done)} of {nice(total)} chunks done, no a(13) below "
-                        f"{nice(s['cleared_to'])} yet. [Live log]({issue_url}).")
-            return f"**The a(13) hunt:** {s.get('state', 'paused')}, {nice(done)} of {nice(total)} chunks done. [Live log]({issue_url})."
+            done, total, cleared = int(s["chunks_done"]), int(s["chunks"]), int(s["cleared_to"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if s.get("state") == "running":
+            return (f"**The a(13) hunt:** {nice(done)} of {nice(total)} chunks done, no a(13) below "
+                    f"{nice(cleared)} yet. [Live log]({issue_url}).")
+        state = s.get("state") if s.get("state") in ("paused", "stopped", "done", "finished") else "paused"
+        return f"**The a(13) hunt:** {state}, {nice(done)} of {nice(total)} chunks done. [Live log]({issue_url})."
     return f"**The a(13) hunt:** [live log]({issue_url})."
 
 
@@ -231,11 +266,12 @@ def take_out(md: str, bad: set[str]) -> str:
     """Drop a list line built around a bad link; elsewhere keep the words and lose the link."""
     out = []
     for line in md.split("\n"):
-        hit = [u for u in bad if u in line]
+        hit = [u for u in bad if u in links(line)]
         if hit and line.lstrip().startswith(("- ", "* ")):
             continue
         for u in hit:
-            line = re.sub(r"\[([^\]]*)\]\(" + re.escape(u) + r"\)", r"\1", line).replace(u, "")
+            line = re.sub(r"\[([^\]]*)\]\(" + re.escape(u) + r"\)", r"\1", line)
+            line = re.sub(re.escape(u) + r"(?![^\s)<>.,])", "", line)
         out.append(line)
     return "\n".join(out)
 
@@ -247,7 +283,9 @@ def check_link(url: str, repo: str) -> str | None:
         it = gh_or_none(f"repos/{m.group(1)}/issues/{m.group(3)}")
         if it is None:
             return "that issue or pull request doesn't exist"
-        if m.group(2) == "issues" and "pull_request" not in it and it["state"] == "closed":
+        # a closed issue here was an offer that's gone; a closed one elsewhere is history (a report that got fixed)
+        if (m.group(2) == "issues" and "pull_request" not in it and it["state"] == "closed"
+                and m.group(1).lower() == repo.lower()):
             return f"issue {m.group(3)} is closed ({it.get('state_reason') or 'done'})"
         return None
     m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/(?:blob|tree)/([^/#?]+)/?([^#?]*)", url)
@@ -271,9 +309,9 @@ def check_link(url: str, repo: str) -> str | None:
         with urllib.request.urlopen(req, timeout=20) as r:
             return None if r.status < 400 else f"it answers {r.status}"
     except urllib.error.HTTPError as e:
-        return f"it answers {e.code}" if e.code in (404, 410) else None  # 403/429/5xx: a flaky host, not a dead link
+        return f"it answers {e.code}" if e.code in (404, 410) else UNKNOWN  # 403/429/5xx: can't tell
     except Exception:
-        return None  # can't reach it from here: not proof it's dead
+        return UNKNOWN  # can't reach it from here: not proof it's dead
 
 
 # ---------- gathering live facts ----------
@@ -299,7 +337,7 @@ class Facts:
 
     def _outside(self):
         if not hasattr(self, "_merged"):
-            prs = [p for p in pages(f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc")
+            prs = [p for p in pages(f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc", limit=30)
                    if p.get("merged_at") and p["user"]["login"].lower() != self.owner.lower() and not is_bot(p["user"])]
             self._merged = sorted(prs, key=lambda p: p["merged_at"])
         return self._merged
@@ -314,11 +352,11 @@ class Facts:
         p = self._outside()[-1]
         who = p["user"]["login"]
         return (f"Newest: [{who}](https://github.com/{who}), who landed "
-                f"[{plain_title(p['title'])}]({p['html_url']}) ({day(p['merged_at'])}).")
+                f"[{as_text(plain_title(p['title']))}]({p['html_url']}) ({day(p['merged_at'])}).")
 
     def f_grab(self):
         issues = list(pages(f"repos/{self.repo}/issues?state=open", limit=3))
-        refs = pr_refs(list(pages(f"repos/{self.repo}/pulls?state=open", limit=2)))
+        refs = pr_refs(list(pages(f"repos/{self.repo}/pulls?state=open", limit=2)), self.repo)
 
         def taken(i):
             if i["number"] in refs:
@@ -349,7 +387,8 @@ class Facts:
     def f_a13(self):
         n = self.cfg["a13_issue"]
         comments = list(pages(f"repos/{self.repo}/issues/{n}/comments", limit=3))
-        return a13_line(comments, f"https://github.com/{self.repo}/issues/{n}")
+        return a13_line(comments, f"https://github.com/{self.repo}/issues/{n}",
+                        self.cfg.get("a13_publisher", "night-clerk-bite[bot]"))
 
     def f_siege(self):
         issues = [i for i in pages(f"repos/{self.repo}/issues?state=all&labels=siege", limit=3)
@@ -377,10 +416,25 @@ def update_discussion(node_id: str, body: str):
     gh("graphql", data={"query": q, "variables": {"id": node_id, "body": body}})
 
 
-def report(repo: str, problems: list[str], dry: bool):
+def settle(why, url: str, was_bad: str):
+    """An unknown result keeps a link only if it wasn't already taken out as broken: a hiccup can't bring a known-bad
+    link back, or close the report as if it had been fixed."""
+    if why != UNKNOWN:
+        return why
+    return "still broken last time, and it couldn't be checked now" if url in links(was_bad) else None
+
+
+def open_report_text(repo: str) -> str:
+    return "\n".join(i.get("body") or "" for i in pages(f"repos/{repo}/issues?state=open&labels={REPORT_LABEL}", limit=1)
+                     if REPORT_MARK in (i.get("body") or ""))
+
+
+def report(repo: str, problems: list[str], dry: bool, unsure: bool = False):
     found = [i for i in pages(f"repos/{repo}/issues?state=open&labels={REPORT_LABEL}", limit=1)
              if REPORT_MARK in (i.get("body") or "")]
     if not problems:
+        if unsure:  # a link couldn't be checked this time: "all clear" has to wait for a real check
+            return
         for i in found:
             if not dry:
                 gh(f"repos/{repo}/issues/{i['number']}/comments", "-X", "POST",
@@ -397,6 +451,12 @@ def report(repo: str, problems: list[str], dry: bool):
     if found:
         gh(f"repos/{repo}/issues/{found[0]['number']}", "-X", "PATCH", data={"body": body})
     else:
+        try:  # the label may not exist yet on a repo's first report
+            gh(f"repos/{repo}/labels", "-X", "POST", data={
+                "name": REPORT_LABEL, "color": "0e8a16",
+                "description": "Welcome Keeper took a stale link out of a pinned Discussion"})
+        except subprocess.CalledProcessError:
+            pass  # already there
         gh(f"repos/{repo}/issues", "-X", "POST",
            data={"title": "Welcome Keeper: a pinned Discussion had a stale link", "body": body,
                  "labels": [REPORT_LABEL], "assignees": [repo.split("/")[0]]})
@@ -410,15 +470,25 @@ def main(argv=None) -> int:
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     facts = Facts(repo, cfg)
     problems = []
+    was_bad = open_report_text(repo)
+    unsure = False
     for post in cfg["posts"]:
-        body = build(repo, cfg, facts, post["template"])
+        try:
+            body = build(repo, cfg, facts, post["template"])
+        except Exception as e:  # one broken fact must not stop the other posts or the report
+            print(f"Discussion {post['discussion']}: left as it is, couldn't build it ({type(e).__name__}: {e})")
+            problems.append(f"Discussion {post['discussion']} (`{post['template']}`) wasn't rebuilt: "
+                            f"{type(e).__name__}: {e}")
+            continue
         bad = {}
         for url in links(body):
             try:
                 why = check_link(url, repo)
-            except subprocess.CalledProcessError as e:  # rate limit, outage: can't tell, so keep the link
+            except subprocess.CalledProcessError as e:  # rate limit, outage: can't tell
                 print(f"couldn't check {url}: {(e.stderr or '').strip()[:120]}")
-                why = None
+                why = UNKNOWN
+            unsure |= why == UNKNOWN
+            why = settle(why, url, was_bad)
             if why:
                 bad[url] = why
         if bad:
@@ -438,7 +508,7 @@ def main(argv=None) -> int:
             print(f"Discussion {post['discussion']}: someone edited it by hand; the template wins, so it's replaced")
         update_discussion(live["node_id"], body)
         print(f"Discussion {post['discussion']}: updated")
-    report(repo, problems, args.dry_run)
+    report(repo, problems, args.dry_run, unsure)
     return 0
 
 

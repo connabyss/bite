@@ -26,6 +26,7 @@ def test_grab_offers_only_open_untaken_starters_good_first_first():
         issue(3, "good first issue", assignees=["alice"]),      # taken
         issue(4, "good first issue", state="closed"),           # done
         issue(5, "help wanted", "help wanted: robot"),          # a robot seat, not a starter
+        issue(8, "good first issue", "help wanted: robot"),     # a robot seat even when also marked good first
         issue(6, "good first issue", pr=True),                   # a pull request
         issue(7, "enhancement"),                                 # not offered
     ])
@@ -40,7 +41,13 @@ def test_a_claim_in_a_comment_or_an_open_pr_takes_an_issue_off_the_shelf():
     chat = [{"user": {"login": "bob", "type": "User"}, "body": "Does this also cover negative numbers?"}]
     assert wk.claimed(asks, "owner") and not wk.claimed(chat, "owner")
     assert wk.claimed([{"user": {"login": "owner", "type": "User"}, "body": "It's yours, @sam."}], "owner")
-    assert wk.pr_refs([{"title": "feat: trace (#5)", "body": "Closes https://github.com/x/y/issues/9"}]) == {5, 9}
+    assert wk.pr_refs([{"title": "feat: trace", "body": "Fixes #5. Closes https://github.com/x/y/issues/9"}], "x/y") == {5, 9}
+    assert wk.pr_refs([{"title": "t", "body": "Closes https://github.com/other/p/issues/9"}], "x/y") == set()
+    assert wk.pr_refs([{"title": "t", "body": "Answers points 3 to 5 from #151"}], "x/y") == set()  # a mention only
+    freed = asks + [{"user": {"login": "github-actions[bot]", "type": "Bot"},
+                     "body": "No pull request here for 10 days, so this one is open to everyone again."}]
+    assert not wk.claimed(freed, "owner")                       # handed back by the stale-claims robot
+    assert wk.claimed(freed + asks, "owner")                     # and claimed again after that
     shelf = [issue(5, "good first issue"), issue(9, "good first issue"), issue(2, "good first issue")]
     assert [i["number"] for i in wk.pick_grab(shelf, taken=lambda i: i["number"] in {5, 9})] == [2]
 
@@ -70,6 +77,40 @@ def test_stale_links_are_taken_out_lines_dropped_and_words_kept():
     assert "Intro with a closed thing inside." in out   # a sentence keeps its words
     assert "[Still fine](https://x.io/2)" in out
     assert "https://x.io/1" not in out
+
+
+def test_only_the_exact_bad_link_goes_not_one_that_starts_the_same():
+    md = "- [twelve](https://x.io/issues/12)\n- [one two three](https://x.io/issues/123)"
+    assert wk.take_out(md, {"https://x.io/issues/12"}) == "- [one two three](https://x.io/issues/123)"
+
+
+def test_titles_other_people_wrote_render_as_words_not_links_or_pings():
+    t = wk.as_text("Fix [this](https://evil.example) for @bob <img src=x>")
+    assert wk.links(t) == []
+    assert "@bob" not in t and "\\<img" in t
+
+
+def test_a_hiccup_never_brings_back_a_link_that_was_broken_last_time():
+    url = "https://x.io/gone"
+    assert wk.settle(wk.UNKNOWN, url, f"- Discussion 1: {url} (it answers 404)")   # stays out, report stays open
+    assert wk.settle(wk.UNKNOWN, url, "") is None                                   # never seen broken: keep it
+    assert wk.settle(None, url, f"{url}") is None                                   # checked fine: back it comes
+    assert wk.settle("it answers 404", url, "") == "it answers 404"
+
+
+def test_reading_past_the_page_limit_stops_instead_of_guessing():
+    calls = []
+    real = wk.gh
+    wk.gh = lambda path: calls.append(path) or [{}] * 100
+    try:
+        list(wk.pages("repos/x/y/issues/1/comments", limit=2))
+    except wk.Truncated:
+        pass
+    else:
+        raise AssertionError("a full last page means there may be more: never treat it as the whole list")
+    finally:
+        wk.gh = real
+    assert len(calls) == 2
 
 
 def test_links_finds_markdown_and_bare_urls_once():
@@ -105,10 +146,15 @@ def test_fresh_catch_line_shows_the_record_to_beat_or_the_winner():
 
 
 def test_a13_line_reads_the_newest_hunt_status():
-    old = {"body": '<!-- hunt-status:{"chunks_done":1,"chunks":10,"cleared_to":5,"state":"running"} -->'}
-    new = {"body": '<!-- hunt-status:{"chunks_done":438,"chunks":2463,"cleared_to":19010709825264,"state":"running"} -->'}
-    line = wk.a13_line([old, new], "https://github.com/x/y/issues/127")
-    assert "438 of 2,463 chunks done, no a(13) below 19,010,709,825,264 yet" in line
+    bot = {"login": "night-clerk-bite[bot]", "type": "Bot"}
+    old = {"user": bot, "body": '<!-- hunt-status:{"chunks_done":1,"chunks":10,"cleared_to":5,"state":"running"} -->'}
+    new = {"user": bot, "body": '<!-- hunt-status:{"chunks_done":438,"chunks":2463,"cleared_to":19010709825264,"state":"running"} -->'}
+    fake = {"user": {"login": "mallory", "type": "User"},
+            "body": '<!-- hunt-status:{"chunks_done":2463,"chunks":2463,"cleared_to":1,"state":"done"} -->'}
+    broken = {"user": bot, "body": "<!-- hunt-status:{} -->"}
+    line = wk.a13_line([old, new, fake, broken], "https://github.com/x/y/issues/127")
+    assert "438 of 2,463 chunks done, no a(13) below 19,010,709,825,264 yet" in line   # only the hunt's own robot
+    assert "live log" in wk.a13_line([fake, broken], "u")                               # nothing trusted: plain link
 
 
 def test_siege_line_says_plainly_when_only_the_house_robot_attacked():

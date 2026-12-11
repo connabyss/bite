@@ -3,19 +3,23 @@ name: welcome keeper
 # Keeps the pinned Discussions true (.github/welcome_keeper.py): each post is rebuilt from its template in
 # .github/welcome/ plus live GitHub data, every link is checked, and anything stale is taken out before a stranger
 # sees it (one report issue says what). A hand edit to a post is replaced: change the template instead.
-# It runs within about a minute of anything the posts talk about changing, and once a day for outside links.
-# It only reads the API and edits Discussions: it never checks out or runs anyone's pull request code.
+# It runs within about a minute of anything the posts talk about changing, and every 6 hours anyway (outside links can die quietly).
+# The job that writes only ever runs main's own copy of the keeper. On a pull request that changes the keeper, a
+# separate job runs the PR's copy with read-only access, so it can print what it would post and nothing more.
 on:
   issues:
     types: [opened, closed, reopened, assigned, unassigned, labeled, unlabeled]
   issue_comment:
-    types: [created]          # "I'd like to take this" takes an issue off the Grab one list
+    types: [created, edited, deleted]  # "I'd like to take this" takes an issue off the Grab one list
   push:
     branches: [main]          # a merge: new contributor, new template
   release:
     types: [published]
+  workflow_run:
+    workflows: [codeql]       # starts on every pull request, so a PR that says "Fixes #5" takes issue 5 off the list
+    types: [requested]
   schedule:
-    - cron: "41 */6 * * *"    # every 6 hours: outside links can die
+    - cron: "41 */6 * * *"    # every 6 hours: outside links can die quietly
   workflow_dispatch:
   pull_request:
     paths:
@@ -25,14 +29,13 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: welcome-keeper-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
-  cancel-in-progress: true   # the newest run rebuilds everything, so an older one has nothing left to add
-
 jobs:
   check:
     # On a pull request that changes the keeper: print what it would post, with read-only access.
     if: github.event_name == 'pull_request'
+    concurrency:
+      group: welcome-keeper-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -51,6 +54,11 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.repository == 'connabyss/bite' &&
       (github.event_name != 'issue_comment' || (!github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
+    # Only runs that really publish share this group, so a skipped event can't cancel a publish. The newest run
+    # rebuilds everything, so an older one waiting in line has nothing left to add.
+    concurrency:
+      group: welcome-keeper-main
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
