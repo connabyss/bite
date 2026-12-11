@@ -302,6 +302,12 @@ def test_a_pull_request_merged_days_ago_drops_off_the_board_even_from_the_cache(
                  updated_at="2026-12-11T05:00:00Z")  # merged an hour ago
     Fake.search = lambda self, q: [fresh] if "is:pr" in q else []
     assert fresh["html_url"] in Fake(None).waiting(NOW, {})[0]  # a merge alone still isn't a reply
+    # a stranger's NEW question on a thread closed days ago is a person waiting: it stays, and can ring
+    follow = dict(pr, created_at="2026-12-11T05:30:00Z", updated_at="2026-12-11T05:30:00Z")
+    Fake.search = lambda self, q: [follow] if "is:pr" in q else []
+    Fake.posts_for = lambda self, item: ("connabyss/trawl", [("200msEthan", fd.parse(item["created_at"]), "one more q")])
+    out, _ = Fake(None).waiting(NOW, {})
+    assert follow["html_url"] in out and fd.to_ring(out, {}, NOW)[0] == [follow["html_url"]]
 
 
 def test_the_board_shows_five_plain_rows_and_folds_the_rest():
@@ -316,6 +322,41 @@ def test_the_board_shows_five_plain_rows_and_folds_the_rest():
     assert table[0].endswith("red check: test. For: dongheun89 (Claude helps) |")
     assert "**9 need a look now:**" in body and "<summary>5 more (older waits and smaller things)</summary>" in body
     assert "Owner:" not in body and "check-in" not in body and "CH load" not in body
+    folded = fd.render({"ci": [("trawl PR 9", "c", f"red check: test. Owner: someone{k}, with a hint from check-in")
+                               for k in range(7)]}, {}, NOW)
+    assert "- [trawl PR 9](c): red check: test. For: someone6 (Claude helps)" in folded  # the owner survives folding
+
+
+def test_a_ring_before_the_board_exists_links_a_search_that_finds_it_closed():
+    rung = []
+
+    class Fake(fd.Desk):
+        def board_issue(self):
+            return None
+
+        def repos(self):
+            return [{"name": "trawl", "full_name": "connabyss/trawl"}]
+
+        def waiting(self, now, cache):
+            return {"u": (("trawl PR 1", "u", "x has waited 20 min. Owner: check-in"), at(20))}, {}
+
+        def discussions_waiting(self, repos, now):
+            return {}
+
+        def pr_ci(self, now):
+            return []
+
+        def doorbell(self):
+            return {"number": 1}
+
+        def ring(self, pr, lines, board_url):
+            rung.append(board_url)
+
+        def call(self, method, path, body=None):
+            return {}
+
+    fd.run(Fake(None), False, False, now=NOW, ring_on=True)
+    assert rung == [fd.BOARD_SEARCH] and "is%3Aissue" in rung[0] and "is%3Aopen" not in rung[0]
 
 
 def test_the_board_lives_in_a_closed_issue():

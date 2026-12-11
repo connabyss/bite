@@ -123,10 +123,12 @@ def last_word(posts, closed=False, closed_at=None):
     return (who, at, bot_after) if who else None
 
 
-def long_closed(closed_at, now):
-    """True once a closed item has been closed CLOSED_SHOWN_HOURS: whatever wait it had is history by then. The
-    first pass (12-11) listed 16 merged pull requests from up to 5 days back, which nobody can act on now."""
-    return bool(closed_at) and minutes(now, parse(closed_at)) > CLOSED_SHOWN_HOURS * 60
+def long_closed(closed_at, waiting_since, now):
+    """True once a closed item has been closed CLOSED_SHOWN_HOURS and its wait is that old too: history by then.
+    The first pass (12-11) listed 16 merged pull requests from up to 5 days back, which nobody can act on now. A
+    fresh question on an old closed thread is still a person waiting, so it stays (and can ring)."""
+    return (bool(closed_at) and minutes(now, parse(closed_at)) > CLOSED_SHOWN_HOURS * 60
+            and minutes(now, waiting_since) > CLOSED_SHOWN_HOURS * 60)
 
 
 def raw_body(body):
@@ -227,6 +229,7 @@ def to_ring(waiting, rung, now):
     return ring, new
 
 
+BOARD_SEARCH = (f"https://github.com/{HOME}/issues?q=" + "is%3Aissue+in%3Atitle+%22Front+desk%22")  # finds it closed too
 SHOWN = 5  # rows in the board's table; the rest fold away (CH 12-11, on the first 27-row board: "goddamn lol")
 ORDER = ("ci", "waiting", "robots", "slips", "older")  # most urgent first; "older" = waits past a day
 
@@ -283,7 +286,8 @@ def render(rows, state, now, errors=()):
         rest = [r for r in every if r not in top]
         if rest:
             lines += [f"<details><summary>{len(rest)} more (older waits and smaller things)</summary>", ""]
-            lines += [f"- [{label}]({url}): {split_owner(text)[0]}" for label, url, text in rest] + ["", "</details>",
+            lines += [f"- [{label}]({url}): {what}" + ("" if owner == "Claude" else f". For: {owner}")
+                      for label, url, (what, owner) in ((lb, u, split_owner(t)) for lb, u, t in rest)] + ["", "</details>",
                                                                                                     ""]
     if fixed:
         lines += [f"<details><summary>Fixed by itself in the last day: {len(fixed)}</summary>", ""]
@@ -394,7 +398,7 @@ class Desk(cd.GitHub):
                                                       [None, None, False]) + [picked_up]
             # checked every pass, after caching: the cache keeps the real answer (so a rollback of this rule needs no
             # cache flush), and only the board forgets a long-closed item
-            if found and long_closed(item.get("closed_at"), now):
+            if found and long_closed(item.get("closed_at"), found[1], now):
                 found = None
             repo = item["repository_url"].rsplit("/", 1)[1]
             kind = "PR" if item.get("pull_request") else "issue"
@@ -432,7 +436,7 @@ class Desk(cd.GitHub):
                         posts.append(((rp.get("author") or {}).get("login"), parse(rp["createdAt"]), rp.get("body")))
                 found = last_word(posts, closed=d.get("closed"),
                                   closed_at=parse(d["closedAt"]) if d.get("closedAt") else None)
-                if found and not long_closed(d.get("closedAt"), now):
+                if found and not long_closed(d.get("closedAt"), found[1], now):
                     out[d["url"]] = self.row(f"{name} Discussion {d['number']}", d["url"], found, now, d.get("title"))
         return out
 
@@ -616,7 +620,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False):
         pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
         if pr:
             # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
-            if desk.safely("ring", lambda: desk.ring(pr, lines, (issue or {}).get("html_url") or f"https://github.com/{HOME}/issues") or True, False):
+            if desk.safely("ring", lambda: desk.ring(pr, lines, (issue or {}).get("html_url") or BOARD_SEARCH) or True, False):
                 print("rang the doorbell for\n" + "\n".join(lines))
             else:
                 for item in ring_keys:
