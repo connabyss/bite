@@ -28,11 +28,14 @@ desk can't set itself (or another bot) off in a loop.
 """
 import json
 import os
+import ipaddress
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 OWNERS = {"connabyss", "night-clerk-bite[bot]", "connabyss-bots[bot]", "claude[bot]", "claude"}
 MARK = "<!-- copy-desk -->"
@@ -50,7 +53,7 @@ PROTECTED = re.compile(
     r"|<!--.*?-->"                                    # HTML comment
     r"|(`+)[^\n]*?\2"                                 # inline code
     r"|(?m:^[ ]{0,3}>.*$)"                            # quoted line
-    r"|\"[^\"\n]{1,80}\"|“[^”\n]{1,80}”"         # words in quotes: someone's exact words
+    r"|\"[^\"\n]{1,300}\"|“[^”\n]{1,300}”"         # words in quotes: someone's exact words
     r"|\]\([^)\n]*\)"                                 # link target
     r"|<[a-zA-Z][a-zA-Z+.-]*://[^>\n]*>"              # autolink
     r"|https?://[^\s<>()\]]+"                         # bare URL
@@ -99,7 +102,8 @@ def fix_footers(text):
         m = FENCE.match(ln)
         if fence:
             fenced.add(i)
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and \
+                    not ln[m.end():].strip():  # "``` text" is content, not a closer
                 fence = None
             continue
         if m:
@@ -123,8 +127,19 @@ def fix_footers(text):
             j -= 1
         if j >= 0 and j not in fenced and RULE.match(lines[j]):
             drop.add(j)
-    kept = [ln for i, ln in enumerate(lines) if i not in drop]
-    out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
+    kept, cut = [], False  # cut: a line was taken out since the last kept one
+    for i, ln in enumerate(lines):
+        if i in drop:
+            cut = True
+            continue
+        # only where a footer came out: don't leave two blank lines in a row there (blank lines anywhere else,
+        # say in a code example, stay as they are)
+        if cut and not ln.strip() and kept and not kept[-1].strip():
+            continue
+        if ln.strip():
+            cut = False
+        kept.append(ln)
+    out = "\n".join(kept)
     # a dropped footer at the very top or a "---" left hanging above the kept one by itself are both fine;
     # trailing blank lines are not
     if text.endswith("\n"):
@@ -155,7 +170,7 @@ US = {
     "travelled": "traveled", "travelling": "traveling", "traveller": "traveler", "labelled": "labeled",
     "labelling": "labeling", "modelled": "modeled", "modelling": "modeling", "signalled": "signaled",
     "signalling": "signaling", "levelled": "leveled", "fuelled": "fueled", "cancelling": "canceling",
-    "analyse": "analyze", "analysed": "analyzed", "analyses": "analyzes", "analysing": "analyzing",
+    "analyse": "analyze", "analysed": "analyzed", "analysing": "analyzing",
     "paralyse": "paralyze", "catalyse": "catalyze",
 }
 for stem in ("organis", "realis", "recognis", "optimis", "prioritis", "summaris", "customis", "apologis",
@@ -199,7 +214,7 @@ def fix_spelling(text):
 # ---------------------------------------------------------------- fix 3: bare "#N"
 
 RANK_WORDS = {"ranked", "rank", "rated", "spot", "place", "placed", "top", "number", "no.", "position", "pick",
-              "seed", "slot"}  # plus "the" before a small number ("the #1 pick")
+              "seed", "slot"}
 # "bite #395" written in another repo links to THAT repo's 395. These words name a sibling repo, so the pair
 # becomes "connabyss/bite#395", which GitHub links to the right place.
 SIBLINGS = {"bite": "bite", "trawl": "trawl", "pf": "past-forever", "past-forever": "past-forever",
@@ -230,8 +245,7 @@ def fix_hashes(text, exists, repo="connabyss/none"):
             before = piece[:m.start()]
             words = re.findall(r"[\w.]+", before[-24:])
             prev = words[-1].lower() if words and before.endswith((" ", "\t")) else ""
-            rank = prev in RANK_WORDS or (prev == "the" and int(num) <= 10)
-            if not rank:
+            if prev not in RANK_WORDS:
                 ok = exists(int(num))
                 if ok is None or ok:
                     return m.group(0)
@@ -246,7 +260,8 @@ def fix_hashes(text, exists, repo="connabyss/none"):
 
 # ---------------------------------------------------------------- flags (never fixed by the desk)
 
-LESSON = re.compile(r"lesson", re.I)
+# a lesson label: "**Lesson (3 lines):**", "## Lesson", "**3-line lesson**" (but not "No lesson yet.")
+LESSON = re.compile(r"(?i)^\W*(?:#+\s*)?(?:\*\*|__)?(?:[\w-]+\s){0,2}lessons?\b[^:.\n]{0,30}(?::|\*\*|__|\)|$)")
 ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*+])\s+\S")
 
 
@@ -290,6 +305,8 @@ TICS = re.compile(r"\b(delve[sd]?|delving|tapestry|testament to|it'?s worth noti
                   r"game[- ]changer|in today'?s (?:fast-paced|digital)|seamless(?:ly)?|navigat\w+ the complexit\w+|"
                   r"embark(?:s|ed|ing)? on|let'?s dive in|unleash\w*|supercharg\w+)\b", re.I)
 WALL_WORDS = 150
+CODE = re.compile(r"(?ms:^[ ]{0,3}(`{3,}|~{3,}).*?(?:^[ ]{0,3}\1[`~]*[ \t]*$|\Z))|`[^`\n]*`")  # code: no link checks
+LINK_BUDGET = 60  # seconds for all link checks in one text; the job's limit is 5 minutes
 
 
 def find_flags(text, *, is_pr=False, links=None):
@@ -299,12 +316,11 @@ def find_flags(text, *, is_pr=False, links=None):
     if is_pr and not has_lesson(text):
         flags.append("no 3-line lesson (add **Lesson (3 lines):** and three numbered lines)")
     if links:
-        dead, seen = [], set()
-        for url in re.findall(r"https?://[^\s<>()\[\]`\"']+", re.sub(r"(?ms)^[ ]{0,3}(`{3,}).*?^[ ]{0,3}\1", "",
-                                                                    text or "")):
+        dead, seen, start = [], set(), time.monotonic()
+        for url in re.findall(r"https?://[^\s<>()\[\]`\"']+", CODE.sub(" ", text or "")):
             url = url.rstrip(".,;:!?*_")
-            if url in seen or len(seen) >= 25:
-                continue
+            if url in seen or len(seen) >= 25 or time.monotonic() - start > LINK_BUDGET:
+                continue  # out of time: unchecked links count as unknown, so the note still goes out
             seen.add(url)
             st = links(url)
             if st in (404, 410):
@@ -346,6 +362,21 @@ def clean(text, exists=lambda n: None, repo="connabyss/none"):
 
 # ---------------------------------------------------------------- GitHub
 
+def public_host(host):
+    """Only public names get a request: no bare names, no localhost, no private or local IP addresses."""
+    host = host.split("@")[-1].split(":")[0].strip("[]")
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host and not host.endswith((".local", ".internal", ".localhost", ".lan"))
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = re.sub(r"^https?://", "", newurl).split("/")[0].lower()
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if public_host(host) else None
+
+
 class GitHub:
     def __init__(self, token, repo):
         self.token, self.repo = token, repo
@@ -382,7 +413,7 @@ class GitHub:
         owner = self.repo.split("/")[0].lower()
         path = re.sub(r"^https?://[^/]+", "", url)
         st = None
-        if host in ("claude.ai", "claude.com", "localhost", "127.0.0.1", "example.com", "www.example.com"):
+        if host in ("claude.ai", "claude.com", "example.com", "www.example.com") or not public_host(host):
             pass
         elif host == "github.com" and path.lower().startswith(f"/{owner}/") and \
                 not path.lower().startswith(f"/{self.repo.lower()}/") and path.lower() != f"/{self.repo.lower()}":
@@ -391,7 +422,7 @@ class GitHub:
             for method in ("HEAD", "GET"):
                 try:
                     req = urllib.request.Request(url, method=method, headers={"User-Agent": "Mozilla/5.0 copy-desk"})
-                    with urllib.request.urlopen(req, timeout=15) as r:
+                    with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as r:
                         st = r.status
                     break
                 except urllib.error.HTTPError as e:
@@ -424,8 +455,8 @@ def target(event_name, ev):
                 c["url"], "body", False)
     if event_name == "pull_request_review":
         r = ev["review"]
-        if not (r.get("body") or "").strip():
-            return None
+        if not (r.get("body") or "").strip() and ev.get("action") != "edited":
+            return None  # an emptied review still runs, so its old flags get cleared
         n = ev["pull_request"]["number"]
         return ("review", n, r["user"]["login"], r["body"], r["html_url"],
                 f"/repos/{os.environ.get('GITHUB_REPOSITORY')}/pulls/{n}/reviews/{r['id']}", "body", False)
@@ -480,11 +511,10 @@ def update_note(gh, number, key, label, url, flags):
     else:
         state.pop(key, None)
     keep, extra = (found[0], found[1:]) if found else (None, [])
-    for c in extra:
-        gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
     if not state:
-        if keep:
-            gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{keep['id']}")
+        for c in found:
+            gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
+        if found:
             print("note: all clear, deleted")
         return
     body = render(state)
@@ -494,6 +524,9 @@ def update_note(gh, number, key, label, url, flags):
     elif not keep:
         gh.call("POST", f"/repos/{gh.repo}/issues/{number}/comments", {"body": body})
         print("note: posted")
+    for c in extra:  # only after the merged list is saved, so a failed write loses nothing
+        gh.call("DELETE", f"/repos/{gh.repo}/issues/comments/{c['id']}")
+    if not keep:
         again = notes(gh, number)
         if len(again) > 1:  # another run posted at the same moment: fold into the oldest
             merged = {}
@@ -506,8 +539,9 @@ def update_note(gh, number, key, label, url, flags):
 
 
 def fix_live(gh, api_path, put, exists):
-    """Fix the text as it is NOW, not as the event saw it, so a newer edit by its author is never undone:
-    read it, fix it, read it again just before writing, and start over if it moved. Returns (text, fixed)."""
+    """Fix the text as it is NOW, not as the event saw it: read it, fix it, read it again just before writing,
+    and start over if it moved. That shrinks the window where an author's newer edit could be overwritten to one
+    request (GitHub has no conditional edit). Returns (text, fixed)."""
     for _ in range(3):
         cur = (gh.call("GET", api_path) or {}).get("body") or ""
         new, fixed = clean(cur, exists, gh.repo)
@@ -580,8 +614,7 @@ def ledger_add(gh, rows, now):
 
 def run_event():
     name = os.environ["GITHUB_EVENT_NAME"]
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
-        ev = json.load(f)
+    ev = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     if ev.get("action") == "deleted":
         return 0
     t = target(name, ev)
@@ -626,8 +659,7 @@ def main(argv):
     if argv[:1] == ["event"]:
         return run_event()
     if len(argv) == 2 and argv[0] == "check":
-        with open(argv[1], encoding="utf-8") as f:
-            text = f.read()
+        text = Path(argv[1]).read_text(encoding="utf-8")
         new, fixed = clean(text)
         sys.stdout.write(new)
         print("\n---\nfixed:", fixed or "nothing", "\nflags:", find_flags(new, is_pr=True) or "none")
