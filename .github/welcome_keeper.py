@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "welcome" / "config.json"
 REPORT_MARK = "<!-- welcome-keeper-report -->"
 REPORT_LABEL = "welcome-keeper"
+REPORT_TITLE = "Welcome Keeper: a pinned Discussion needs a fix"
 POST_MARK = "<!-- welcome-keeper sha={} -->"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 UA = "welcome-keeper (GitHub Actions)"
@@ -52,6 +53,18 @@ def gh(*args, data=None):
     if '"errors"' in out[:200] and args and args[0] == "graphql":  # GraphQL can answer 200 with an error inside
         raise subprocess.CalledProcessError(1, cmd[:3], output=out, stderr=out)
     return json.loads(out) if out.strip() else None
+
+
+def github_said(e: subprocess.CalledProcessError) -> str:
+    """GitHub's own reason in one short line: the GraphQL error messages if there are any, else gh's line."""
+    for text in (e.output or "", e.stderr or ""):
+        try:
+            msgs = [x.get("message", "") for x in json.loads(text[text.index("{"):]).get("errors", [])]
+        except (ValueError, AttributeError):
+            continue
+        if any(msgs):
+            return "; ".join(m for m in msgs if m)[:300]
+    return " ".join((e.stderr or e.output or "no reason given").split())[:300]
 
 
 def gh_or_none(path):
@@ -444,27 +457,29 @@ def report(repo: str, problems: list[str], dry: bool, unsure: bool = False):
         for i in found:
             if not dry:
                 gh(f"repos/{repo}/issues/{i['number']}/comments", "-X", "POST",
-                   data={"body": "Every link checks out again, so this is done."})
+                   data={"body": "Every post is up to date and every link checks out, so this is done."})
                 gh(f"repos/{repo}/issues/{i['number']}", "-X", "PATCH", data={"state": "closed"})
         return
-    body = (f"{REPORT_MARK}\nWelcome Keeper took these out of a pinned Discussion before posting it, so no stranger "
-            f"sees them. The post is fine; the template needs a fix so the line can come back:\n\n"
+    body = (f"{REPORT_MARK}\nWelcome Keeper hit these while keeping the pinned Discussions true. A stale link is "
+            f"taken out before posting, so no stranger sees it, and the template needs a fix so the line can come "
+            f"back. An edit GitHub refused means that post still shows its old text.\n\n"
             + "\n".join(f"- {p}" for p in problems)
-            + "\n\nTemplates live in `.github/welcome/`. This issue closes itself once every link checks out.")
+            + "\n\nTemplates live in `.github/welcome/`. This issue closes itself once a run posts everything with "
+              "every link checked.")
     if dry:
         print("\nREPORT:\n" + body)
         return
     if found:
-        gh(f"repos/{repo}/issues/{found[0]['number']}", "-X", "PATCH", data={"body": body})
+        gh(f"repos/{repo}/issues/{found[0]['number']}", "-X", "PATCH", data={"title": REPORT_TITLE, "body": body})
     else:
         try:  # the label may not exist yet on a repo's first report
             gh(f"repos/{repo}/labels", "-X", "POST", data={
                 "name": REPORT_LABEL, "color": "0e8a16",
-                "description": "Welcome Keeper took a stale link out of a pinned Discussion"})
+                "description": "Welcome Keeper found something in a pinned Discussion to fix"})
         except subprocess.CalledProcessError:
             pass  # already there
         gh(f"repos/{repo}/issues", "-X", "POST",
-           data={"title": "Welcome Keeper: a pinned Discussion had a stale link", "body": body,
+           data={"title": REPORT_TITLE, "body": body,
                  "labels": [REPORT_LABEL], "assignees": [repo.split("/")[0]]})
 
 
@@ -516,7 +531,7 @@ def main(argv=None) -> int:
         try:
             update_discussion(live["node_id"], body)
         except subprocess.CalledProcessError as e:  # still file the report: earlier edits' removals must be recorded
-            said = " ".join(((e.stderr or "") + " " + (e.output or "")).split())[:500]
+            said = github_said(e)
             print(f"Discussion {post['discussion']}: GitHub refused the edit: {said}")
             problems.append(f"Discussion {post['discussion']} wasn't updated, GitHub refused the edit: {said}")
             refused = True

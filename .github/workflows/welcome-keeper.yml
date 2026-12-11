@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: python3 .github/welcome_keeper.py --dry-run
 
   keep:
@@ -65,12 +65,27 @@ jobs:
       contents: read
       issues: write        # the one report issue
       discussions: write   # the posts themselves
+    env:
+      HAS_BOTS_APP_KEY: ${{ secrets.BOTS_APP_KEY != '' }}  # the app step needs both the variable and the key
     steps:
+      # The workflow's own token may write Discussions but GitHub refuses it an edit of a post a person wrote
+      # ("Resource not accessible by integration"). The bots' own GitHub App edits them instead. Without the app
+      # (or without its Discussions permission) this step fails softly and the run says so in its report.
+      - id: app
+        if: vars.BOTS_APP_CLIENT_ID != '' && env.HAS_BOTS_APP_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.BOTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOTS_APP_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-discussions: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
       - name: Rebuild, check and post
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: python3 .github/welcome_keeper.py

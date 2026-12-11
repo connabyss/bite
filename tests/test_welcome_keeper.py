@@ -242,6 +242,14 @@ def test_a_refused_edit_still_files_the_report_and_fails_the_run():
             setattr(wk, n, v)
 
 
+def test_githubs_reason_comes_out_as_one_short_line():
+    out = '{"data":{"updateDiscussion":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}'
+    e = wk.subprocess.CalledProcessError(1, ["gh"], output=out, stderr="gh: Resource not accessible by integration")
+    assert wk.github_said(e) == "Resource not accessible by integration"
+    e = wk.subprocess.CalledProcessError(1, ["gh"], output="", stderr="gh: Server Error\n(HTTP 502)")
+    assert wk.github_said(e) == "gh: Server Error (HTTP 502)"
+
+
 def test_links_finds_markdown_and_bare_urls_once():
     md = "See [a](https://a.io/x). Also https://b.io/y, and [a again](https://a.io/x)."
     assert wk.links(md) == ["https://a.io/x", "https://b.io/y"]
