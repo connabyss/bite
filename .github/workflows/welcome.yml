@@ -104,9 +104,9 @@ jobs:
           # A thank-you in CH's voice, 1-2 dry lines: a headline that knows who they are (first merge, first merge after a
           # lot of other help, a milestone, or a running count across all of CH's repos), then what changed in THEIR
           # words: their title on its own line ("What landed: ..."), never spliced into our own sentence (a title pasted
-          # mid-sentence read as word salad on connabyss PR 88) and never a quote from the description (PF PR 189). Then a link to try it where it shows up, the issues it
-          # closes, the gene it earned in the profile art on their 1st, 5th and 10th merge here, and ONE open starter issue
-          # that nobody has claimed, picked to look like their past work.
+          # mid-sentence read as word salad on connabyss PR 88) and never a quote from the description (PF PR 189). Then
+          # a link to try it where it shows up, the issues it closes, the gene it earned in the profile art on their 1st,
+          # 5th and 10th merge here, and ONE open starter issue that nobody has claimed, picked to look like their past work.
           thank_you() {
             local number=$1 author=$2 merged=$3 title=$4 closes=$5 files doc try before n suf open past pick text more
             local total around prs talked headline said
@@ -287,3 +287,57 @@ jobs:
               fi
             fi
           done <<<"$recent"
+      # A hand-started run also takes the old description quote out of past thank-yous (CH 12-11, PF PR 189: it named
+      # the old problem as if it were the change) and puts the "What landed" line in its place. It only touches the
+      # bot's own thank-yous that still have a quote, so running it again changes nothing.
+      - name: take the old quote out of past thank-yous
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          QUOTE = re.compile(r"\n\n(?:> [^\n]*\n)*> [^\n]*(?=\n|$)")
+
+
+          def landed(title, files):
+              t = re.sub(r"^\s*(\[wip\]|wip:)\s*", "", title, flags=re.I)
+              t = re.sub(r"^[a-z0-9-]+(\([^)]*\))?!?:\s*", "", t, flags=re.I)
+              t = re.sub(r"\s*\((?:fixes\s+|closes\s+)?[\w./-]*#\d+\)\s*$", "", t, flags=re.I)
+              t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
+              t = re.sub(r"\s+", " ", t).strip().rstrip(".")
+              if len(t.split()) >= 2:
+                  return "What landed: " + t.replace("@", "@​") + "."
+              code = [f for f in files.splitlines() if f.strip() and not re.search(r"(^|/)(tests?|spec)/|(^|/)test_|_test\.|\.test\.", f)]
+              return "It changes `" + code[0].rsplit("/", 1)[-1].replace("`", "") + "`." if code else ""
+
+
+          def fixed(body, title, files):
+              m = QUOTE.search(body)
+              if not m:
+                  return None
+              line = landed(title, files)
+              return body[:m.start()] + ("\n\n" + line if line else "") + body[m.end():]
+
+
+          def gh(*args):
+              return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+
+
+          if __name__ == "__main__":
+              repo, done = os.environ["REPO"], 0
+              rows = gh("--paginate", f"repos/{repo}/issues/comments?per_page=100", "--jq",
+                        '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- welcome:merged -->")))'
+                        ' | [.id, (.issue_url | split("/") | .[-1])] | @tsv')
+              for row in rows.splitlines():
+                  cid, number = row.split("\t")
+                  body = json.loads(gh(f"repos/{repo}/issues/comments/{cid}"))["body"]
+                  if not QUOTE.search(body):
+                      continue
+                  title = json.loads(gh(f"repos/{repo}/pulls/{number}"))["title"]
+                  files = gh("--paginate", f"repos/{repo}/pulls/{number}/files?per_page=100", "--jq",
+                             '.[] | select(.status != "removed") | .filename')
+                  gh("-X", "PATCH", f"repos/{repo}/issues/comments/{cid}", "-f", f"body={fixed(body, title, files)}", "--silent")
+                  print(f"PR {number}: the quote is out of the thank-you")
+                  done += 1
+              print(f"{done} thank-you(s) fixed")
+          PY

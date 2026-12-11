@@ -15,7 +15,8 @@ FLOW_PATH = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "
 FLOW = FLOW_PATH.read_text(encoding="utf-8")
 TRIGGERS = FLOW.split("\non:\n", 1)[1].split("\n\n", 1)[0]  # the `on:` block, up to the first blank line
 ISSUE_JOB = FLOW.split("  first-issue:\n", 1)[1].split("\n  pull-requests:\n", 1)[0]
-PR_SCRIPT = textwrap.dedent(FLOW.split("  pull-requests:\n", 1)[1].split("- run: |\n", 1)[1])
+PR_SCRIPT = textwrap.dedent(FLOW.split("  pull-requests:\n", 1)[1].split("- run: |\n", 1)[1]
+                            .split("\n      # A hand-started run also", 1)[0])
 
 
 def test_it_never_runs_code_and_no_longer_needs_pull_request_target():
@@ -300,3 +301,28 @@ def test_the_thank_you_says_what_landed_from_the_title_never_the_description():
     assert landed("fix: credit @bob") == "What landed: credit @\u200bbob."
     assert landed("Update", "tests/test_x.py\ndocs/User Guide.md\n") == "It changes `User Guide.md`."  # one word: the file
     assert landed("fix: x", "tests/test_x.py\n") == ""  # nothing to name: say nothing
+
+
+def backfill():
+    """The hand-started run's own code that takes the old quote out of past thank-yous, loaded without running it."""
+    src = FLOW.split("python3 - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+    ns = {"__name__": "backfill"}
+    exec(textwrap.dedent(src), ns)
+    return ns
+
+
+def test_a_hand_started_run_takes_the_old_quote_out_of_past_thank_yous():
+    # CH 12-11 (PF PR 189): the live thank-yous with a quote get the "What landed" line instead, once, by the bot
+    bf = backfill()
+    old = ("Merged, your 15th across these repos. Thanks @200msEthan.\n\n> The Graham's number wonder answer said "
+           "\"every new floor freezes one more digit on the right\".\n\nCloses #172. [Try it in the playground](P).\n"
+           "<!-- welcome:merged -->")
+    new = bf["fixed"](old, "docs(page): say the Graham wonder answer in plain words (#172)", "page/page.src.html\n")
+    assert new == ("Merged, your 15th across these repos. Thanks @200msEthan.\n\nWhat landed: say the Graham wonder "
+                   "answer in plain words.\n\nCloses #172. [Try it in the playground](P).\n<!-- welcome:merged -->")
+    assert bf["fixed"](new, "x", "") is None  # already fixed: a second run leaves it alone
+    two = "Merged. Thanks @a.\n\n> One line.\n> Two lines.\n\nCloses #3.\n<!-- welcome:merged -->"
+    assert bf["fixed"](two, "fix: x", "tests/t.py\n") == "Merged. Thanks @a.\n\nCloses #3.\n<!-- welcome:merged -->"
+    # the same words as a new thank-you, so old and new read alike
+    for title, files in [("feat!: Add lcm (closes #52)", ""), ("[WIP] fix: wipe it.", ""), ("Update", "docs/A.md\n")]:
+        assert bf["landed"](title, files) == landed(title, files)
