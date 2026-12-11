@@ -382,3 +382,22 @@ def test_a_failed_read_on_a_quiet_night_is_read_again_not_called_quiet():
 def test_the_stranger_sweep_finds_the_renamed_board():
     sweep = load("stranger_sweep")
     assert fd.TITLE in sweep.BOARD_TITLES and fd.OLD_TITLES <= sweep.BOARD_TITLES
+
+
+def test_the_note_is_live_unless_manager_ping_says_false(monkeypatch):
+    # CH 12-11 "go live": the note goes out by default; MANAGER_PING=false is the way back to practice
+    got = []
+    monkeypatch.setattr(fd, "run", lambda *a, **k: got.append(k["ping_on"]))
+    for value, live in ((None, True), ("", True), ("true", True), ("false", False), (" False ", False)):
+        if value is None:
+            monkeypatch.delenv("MANAGER_PING", raising=False)
+        else:
+            monkeypatch.setenv("MANAGER_PING", value)
+        fd.main([])
+        assert got[-1] is live, value
+
+
+def test_the_boards_own_words_pass_the_post_check():
+    # 12-11 live read: the board's last line still said "night shift ping", one of our in-house words
+    line = fd.ch_load([("night-clerk-bite[bot]", "u")] * 2)
+    assert team.jargon(line) == [] and "daily note" in line

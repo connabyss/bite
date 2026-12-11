@@ -3,8 +3,9 @@ stranger waiting on us would, and once an hour read every robot post from the la
 AI, no key, $0 (Actions minutes are free on public repos).
 
 It is the only robot meant to notify CH: at most once a day, after 10 PM New York time, and only when something on
-the board is his to do. A night with nothing for him sends nothing. Until the repository variable MANAGER_PING is
-true it practices: the note is written into the board under "Tonight's note" and nobody is notified.
+the board is his to do. A night with nothing for him sends nothing. Live since CH's "go live" (12-11). Setting the
+repository variable MANAGER_PING to false puts it back to practice: the note is written into the board under
+"Tonight's note" and nobody is notified.
 
 Every hour it also checks each robot post with the shared rules in team.py (blank posts, cut-off sentences, empty
 fields, raw labels, in-house words, repeats, more than team.BUDGET robot comments on a stranger's pull request) and
@@ -315,7 +316,7 @@ def ch_load(asks):
         by[robot] = by.get(robot, 0) + 1
     who = ", ".join(f"{r} {n}" for r, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
     return (f"Robots that pinged or assigned CH in the last day: {len(asks)} ({who}). The goal is just the one "
-            "daily night shift ping.")
+            "daily note from this board.")
 
 
 def plural(verb_phrase, n):
@@ -1001,7 +1002,7 @@ def main(argv=None):
 
     run(Desk(own), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,
         ring_on=os.environ.get("FRONT_DESK_RING") == "true", nudge=nudge,
-        ping_on=os.environ.get("MANAGER_PING") == "true", preview=a.note)
+        ping_on=os.environ.get("MANAGER_PING", "").strip().lower() != "false", preview=a.note)  # live (CH 12-11)
     return 0
 
 
