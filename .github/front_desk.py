@@ -105,7 +105,7 @@ SKIP_REPOS = {"coroner"}
 # people who answer for us: CH (Claude sessions post as him through the connector) and Claude's own app
 ANSWERERS = {"connabyss", "claude[bot]", "claude"}
 ROBOTS = {"github-actions[bot]", "night-clerk-bite[bot]", "connabyss-bots[bot]"}
-FUSE_MINUTES = 5       # a stranger waiting this long rings the doorbell (12-12: 10 left people 11-29 min)
+FUSE_MINUTES = 0       # a person waiting rings the doorbell the pass that sees it (12-12: the board showed them, nobody read it)
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
 CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history

@@ -2,7 +2,7 @@ name: Robot manager
 
 # The robot manager (it grew out of the front desk). Every 10 minutes, look at all of CH's public repos for a person waiting on a reply, red or stuck CI, robot
 # issues a stranger would trip on and bot slips (.github/front_desk.py), and keep ONE closed issue here
-# up to date, edited in place. A person waiting 5 minutes wakes the check-in by a comment on the open
+# up to date, edited in place. A person seen waiting wakes the check-in by a comment on the open
 # "Front desk doorbell" pull request in the private robot room (none open = log only). While the Stranger sweep (folded under the board)
 # lists something, it re-checks that too, so a fixed post clears in minutes. Plain code, no AI, no key: $0 on a public repo.
 # It only runs main's own copy of the scripts and never checks out or runs anyone's code.
