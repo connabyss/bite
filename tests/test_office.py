@@ -94,7 +94,7 @@ def test_the_doorway_draws_or_counts_every_person():
     def picture(guests):
         return office.draw(crews, guests).px
     sign = [(x, y) for y in range(3, 10) for x in range(120, 146)]  # the sign hangs inside the doorway
-    empty = picture([])
+    empty = picture([(i, 1) for i in range(3)])  # 3 in the door: no sign, nobody outside (and no chalk line)
     four = picture([(i, 1) for i in range(4)])  # 3 in the door + 1 outside: no sign needed
     assert all(four[y][x] == empty[y][x] for x, y in sign)
     outside = [(x, y) for y in range(18, 26) for x in range(92, 99)]
@@ -156,3 +156,20 @@ def test_side_projects_ch_isnt_working_on_never_stand_in_the_office():
     rows = [("connabyss/above-your-pay-grade", "screens.yml", "broke", "u"), ("connabyss/bite", "tests.yml", "busy", "t")]
     crews, boss, trouble = office.sort_robots(rows)
     assert trouble == [] and boss == "nodata" and dict(crews)["CHECKS"] == "busy"
+
+
+def test_every_robot_counted_in_trouble_shows_in_the_picture():
+    # CH 12-12 live board: "Robots in trouble: 4" over a picture with one alarmed desk; the other 3 had no desk
+    rows = [("connabyss/site", "sitemap.yml", "late", "u"), ("connabyss/x", "new.yml", "busy", "n"),
+            ("connabyss/bite", "tests.yml", "broke", "t")]
+    crews, boss, trouble = office.sort_robots(rows)
+    shown = dict(crews, MANAGER=boss)
+    assert trouble and all(shown[d] in ("late", "broke") for d, *_ in trouble)
+
+
+def test_an_empty_waiting_board_says_all_caught_up_in_chalk():
+    crews = [(d, "busy") for d in office.DESKS if d != "MANAGER"]
+    board = lambda pic: [pic.px[y][x] for y in range(8, 24) for x in range(102, 146)]
+    empty, unknown = office.draw(crews, [], 0), office.draw(crews, [], 0, age=None)
+    assert office.CHALK in board(empty) and office.CHALK not in board(unknown)
+    assert office.CHALK not in board(office.draw(crews, [("5", 2)], 0))
