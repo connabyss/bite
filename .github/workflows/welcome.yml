@@ -217,12 +217,17 @@ jobs:
               pick=$(OPEN="$open" PAST="$past $title" python3 -c '
           import os, re
           stop = set("the and for with from that this into when what your than then them they have only make adds about".split())
+          # the project names are in almost every title, so sharing one says nothing about the work (12-12: a
+          # pre-commit hook was told a README translation was "close to" it because both said "Bite")
+          stop |= {"bite", "bites", "trawl", "past", "forever", "connabyss"} | set(os.environ.get("NAME", "").lower().split())
           def words(s):
               return {w for w in re.findall(r"[a-z]{4,}", re.sub(r"^[a-z]+(\([^)]*\))?!?: *", "", s.lower())) if w not in stop}
           past = words(os.environ["PAST"])
           best = None
           for line in os.environ["OPEN"].splitlines():
               num, title, url = line.split("\t")
+              if re.search(r"\bshort readme\b", title, re.I):
+                  continue  # CH wants full translations only: never point anyone at a "short README" one
               score = len(words(title) & past)
               if best is None or score > best[0]:
                   best = (score, num, title, url)
