@@ -442,6 +442,35 @@ def test_pull_requests_held_for_chs_ok_reach_the_note():
     assert team.lint(BOT, note) == []
 
 
+
+def test_a_hold_with_a_waits_until_date_is_parked_not_chs_until_that_day():
+    # CH 12-12 "what is supposedly waiting on me": connabyss PR 81 waits on purpose until Dec 17, yet counted For CH
+    body = "Waits for the kit repo. <!-- waits-until: 2026-12-17 -->"
+
+    class Fake(fd.Desk):
+        def search(self, q):
+            return [{"number": n, "html_url": f"https://github.com/connabyss/bite/pull/{n}",
+                     "repository_url": "https://api.github.com/repos/connabyss/bite"} for n in (1, 2)]
+
+        def call(self, method, path, body_=None):
+            n = int(re.search(r"/pulls/(\d+)", path).group(1)) if "/pulls/" in path else 0
+            if path.endswith(f"/pulls/{n}"):
+                return {"head": {"sha": f"s{n}"}, "user": {"login": "connabyss"}, "labels": [{"name": "hold"}],
+                        "draft": False, "body": body if n == 1 else "no date here"}
+            if "/check-runs" in path:
+                return {"check_runs": []}
+            return {"total_count": 0}
+
+        def pages(self, path, cap=5, strict=False):
+            return []
+
+    rows = Fake(None).pr_ci(NOW)
+    whose = {r[0]: fd.split_owner(r[2])[1] for r in rows}
+    assert whose == {"bite PR 1": "nobody yet", "bite PR 2": "CH"}  # an undated hold still counts for CH
+    assert "waits on purpose until 2026-12-17" in dict((r[0], r[2]) for r in rows)["bite PR 1"]
+    later = Fake(None).pr_ci(datetime(2026, 12, 17, 1, tzinfo=timezone.utc))
+    assert {fd.split_owner(r[2])[1] for r in later} == {"CH"}  # on the day, it comes back to CH
+
 def test_a_failed_file_read_keeps_the_checks_already_read():
     # CodeRabbit on bite 426: the new file lookup must not drop a CI approval it already found
     class Fake(fd.Desk):

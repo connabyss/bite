@@ -78,6 +78,8 @@ def _night_sort():
 ns = _night_sort()
 
 OWNER = "connabyss"
+# A held pull request whose text carries <!-- waits-until: YYYY-MM-DD --> is parked on purpose until that day
+WAITS_MARK = re.compile(r"<!--\s*waits-until:\s*(\d{4}-\d{2}-\d{2})\s*-->")
 HOME = "connabyss/bite"
 TITLE = "Robot manager: who's waiting on us"
 OLD_TITLES = {"Front desk: who's waiting on us"}  # the board's name before 12-11; renamed on the next write
@@ -530,7 +532,9 @@ def render(rows, state, now, errors=(), office_md=""):
     else:
         top = every[:SHOWN]
         if top:
-            lines += [f"**{len(every)} need{'s' if len(every) == 1 else ''} a look now:**", "",
+            # CH 12-12: "People waiting: 0" over "8 need a look now" read as a contradiction, so say whose they are
+            ch = sum(1 for _, _, t in every if re.search(r"\bCH\b", split_owner(t)[1]))
+            lines += [f"**{len(every)} on the to-do list** ({ch} for CH, the rest are Claude's to tidy):", "",
                       "| Where | What's going on |", "| --- | --- |"]
             for label, url, text in top:  # two columns, so it fits a phone; Claude handles a row unless it says so
                 what, owner = split_owner(text)
@@ -795,6 +799,10 @@ class Desk(cd.GitHub):
                     return ""
                 labels = sorted({x.get("name", "").lower() for x in pr.get("labels") or []} & ns.HOLD_LABELS)
                 if labels:
+                    # a hold with a known date (WAITS_MARK in the PR's text) is parked, not CH's to do yet
+                    until = WAITS_MARK.search(pr.get("body") or "")
+                    if until and until.group(1) > now.strftime("%Y-%m-%d"):
+                        return f"waits on purpose until {until.group(1)}"
                     return f"is labeled {labels[0]!r}"
                 outside = is_outside((pr.get("user") or {}).get("login"))
                 if outside and repo in ns.SITE_REPOS:
@@ -814,7 +822,9 @@ class Desk(cd.GitHub):
                 continue
             bad, waiting, author, hold = got
             label, url = f"{name} PR {n}", item["html_url"]
-            if hold:
+            if hold.startswith("waits on purpose"):
+                rows.append((label, url, f"{author}'s pull request {hold}. Owner: nobody yet (it comes back then)"))
+            elif hold:
                 rows.append((label, url, f"{author}'s pull request {hold}"
                              + (", so it waits for CH's OK" if hold.startswith("is labeled") else "")
                              + ". Owner: CH (only he can OK it)"))
