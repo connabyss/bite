@@ -298,7 +298,7 @@ Monthly sponsors: none yet. Be the first.
 
 Also by me:
 
-- [Past Forever](https://github.com/connabyss/past-forever), a language that runs infinite loops to the end in 10-adic arithmetic and proves each answer it prints.
-- [Trawl](https://github.com/connabyss/trawl), a small language for hunting patterns in the integers, with a native compiler.
+- [Past Forever](https://github.com/connabyss/past-forever), a language for loops that never end: it tells you where their last digits end up, and proves each answer it prints.
+- [Trawl](https://github.com/connabyss/trawl), a small language for hunting patterns in whole numbers. It runs in your browser, or compiled to fast machine code.
 
 MIT licensed.
