@@ -16,6 +16,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from robot_rules import muted  # noqa: E402  no robot pings outside people while they're muted (12-12)
 
 LABEL = "feedback"
 REMIND_DAYS = 7
@@ -71,6 +75,8 @@ def needs_eyes(reactions):
 
 def reminder(issue, comments, now):
     """The reminder text to post, or None. Pure: the tests feed it made-up issues."""
+    if muted():  # CH 12-12 "ok mute": the maintainer does the talking, robots stay quiet
+        return None
     if now - parse(issue["created_at"]) < dt.timedelta(days=REMIND_DAYS):
         return None
     # only the bot's own marker counts: anyone could paste it into a comment to silence the reminder

@@ -83,3 +83,8 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
     print("feedback follow-up checks: all passed")
+
+
+def test_muted_robots_send_no_feedback_reminder(monkeypatch):
+    monkeypatch.setenv("ROBOTS_QUIET", "true")
+    assert ff.reminder(ISSUE, [c("Alice")], LATER) is None
