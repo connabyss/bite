@@ -1211,6 +1211,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     recent = [row for _k, (row, at) in ordered if minutes(now, at) <= RING_WITHIN_HOURS * 60]
     rows = {"waiting": recent, "older": [row for _k, (row, at) in ordered if minutes(now, at) > RING_WITHIN_HOURS * 60], "ci": desk.safely("PR checks", lambda: desk.pr_ci(now), [])}
     if full:
+        before = len(desk.errors)  # only the hourly reads' failures ride along with their rows to quick passes
         slow = {"main": desk.main_ci(repos),
                 "robots": desk.safely("robot issues", lambda: desk.robot_issues(None if dry else fixer), []),
                 "slips": desk.slips(repos, now)}
@@ -1224,7 +1225,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         slow["load"] = [list(a) for a in desk.ch_asks]
         rows["ci"] += slow["main"]
         rows["robots"], rows["slips"], rows["overdue"] = slow["robots"], slow["slips"], slow["overdue"]
-        slow_errors = [e for e in desk.errors if not e.startswith(WRITES)]  # what this full pass couldn't read
+        slow_errors = [e for e in desk.errors[before:] if not e.startswith(WRITES)]  # what quick passes reuse
     else:  # keep the hourly checks' rows from the last full pass
         slow = state.get("slow", {})
         # rows from a full pass that couldn't read everything stay unsure until the next full one
@@ -1238,6 +1239,10 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     stale = getattr(desk, "stale", set())  # waits shown from an old answer this pass: a fresh read must ring
     ring_keys, rung = to_ring({k: v for k, v in waiting.items() if k not in stale}, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
+    if ring_keys and not dry and issue is False:
+        # the board (and with it who was already rung) couldn't be read: ringing now could ring the same wait again
+        print("couldn't read the board, so no ring this pass")
+        ring_keys, rung = [], state.get("rung", {})
     if ring_keys and not dry:
         pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
         if pr:

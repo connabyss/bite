@@ -717,3 +717,45 @@ def test_main_uses_the_room_token_for_the_room_and_falls_back_to_the_bots_token(
         monkeypatch.setenv("ROOM_TOKEN", room_token)
         fd.main([])
         assert (want, fd.ROOM) in made
+
+
+def test_a_failed_open_pr_search_clears_on_the_next_quick_pass():
+    # CodeRabbit on bite PR 437: the open-PR search runs every pass, so its failure isn't carried to quick passes
+    class Flaky(Board):
+        def pr_ci(self, now):
+            raise OSError("HTTP 502")
+    room = Room()
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    noon = datetime(2026, 12, 11, 17, 0, tzinfo=timezone.utc)
+    body, _ = fd.run(moved(Flaky(rows_for_ch=False)), True, False, now=noon, ping_on=False, room=room)
+    assert "**For CH: ?**" in body
+    again = Room(board={"number": 1, "html_url": "r", "title": fd.ROOM_TITLE, "state": "open", "body": body})
+    again.call = lambda method, path, body=None: again.posted.append((method, path, body)) or {"number": 1}
+    quick, _ = fd.run(moved(Board(rows_for_ch=False)), False, False, now=noon + timedelta(minutes=10), ping_on=False, room=again)
+    assert "**For CH: ?**" not in quick and "couldn't read" not in quick.split("<!-- front-desk-state")[0]
+
+
+def test_no_ring_when_the_board_that_remembers_rings_cant_be_read():
+    # CodeRabbit on bite PR 437: a failed room board read looked like "never rung", so each pass could ring again
+    now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
+
+    class Ringing(Board):
+        rang = None
+
+        def waiting(self, now_, cache):
+            return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
+
+        def doorbell(self):
+            return 77
+
+        def ring(self, pr, lines, board_url):
+            self.rang = board_url
+    room = Room()
+
+    def broken():
+        raise OSError("HTTP 502")
+    room.room_board = broken
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    public = moved(Ringing())
+    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
+    assert public.rang is None
