@@ -1,6 +1,7 @@
 """Python projects that keep pytest's settings in pyproject.toml or setup.cfg, with tests a folder or two deeper
 (tests/unit/test_api.py), get the pytest command as Bite's guess instead of "no test command found" (issue #251)."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -93,3 +94,68 @@ def test_package_json_without_test_script_falls_back_to_deno(tmp_path):
     write(tmp_path, "package.json", '{"name": "demo"}')
     write(tmp_path, "deno.json", "{}\n")
     assert bite.guess_test_command(tmp_path) == "deno test"
+
+
+UNITTEST = ("python" if bite.WINDOWS else "python3") + " -m unittest"
+
+
+def test_plain_unittest_without_pytest_runs_with_unittest(tmp_path, monkeypatch):
+    # 12-12: a newcomer's repo (caesar-cipher: g.py + test_g.py, plain unittest) stopped at "pytest isn't
+    # installed for this Python" before Bite checked anything. Python's own runner runs those tests.
+    write(tmp_path, "g.py", "def f():\n    return 1\n")
+    write(tmp_path, "test_g.py", "import unittest\nfrom g import f\n\nclass T(unittest.TestCase):\n"
+                                 "    def test_f(self):\n        self.assertEqual(f(), 1)\n")
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    assert bite.guess_test_command(tmp_path) == UNITTEST
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: True)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "with pytest installed, pytest stays the guess"
+
+
+def test_pytest_style_tests_keep_pytest_even_when_it_isnt_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    write(tmp_path, "test_a.py", "def test_a():\n    assert True\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "only pytest finds a bare test function"
+    write(tmp_path, "test_a.py", "import unittest\nimport pytest\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST
+    write(tmp_path, "test_a.py", "import unittest\n")
+    write(tmp_path, "conftest.py", "")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "a pytest config means pytest"
+
+
+def test_unittest_fallback_only_when_unittest_would_run_every_test(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: two layouts where `python -m unittest` quietly runs fewer tests than exist.
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    case = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+    write(tmp_path, "test_a.py", case + "\n\ndef test_bare():\n    assert False\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest never collects a bare test function"
+    write(tmp_path, "test_a.py", case + "\n\nclass TestExtra:\n    def test_bad(self):\n        assert False\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest never collects a plain Test class"
+    write(tmp_path, "test_a.py", case)
+    write(tmp_path, "tests/test_b.py", case)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest's discovery skips tests/ without __init__.py"
+    write(tmp_path, "tests/__init__.py", "")
+    assert bite.guess_test_command(tmp_path) == UNITTEST
+    write(tmp_path, "feature_test.py", case)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest only finds test*.py, never feature_test.py"
+
+
+def test_the_pytest_probe_runs_in_an_empty_folder_of_its_own(monkeypatch):
+    # CodeRabbit on PR 436: `python -c` puts the working folder first on sys.path, so a shared temp folder could
+    # hold someone else's pytest.py. The probe gets a fresh empty folder instead.
+    seen = []
+    monkeypatch.setattr(bite.subprocess, "run", lambda cmd, **kw: seen.append(kw["cwd"]) or
+                        bite.subprocess.CompletedProcess(cmd, 0))
+    assert bite.pytest_installed("python3")
+    assert seen and seen[0] != bite.tempfile.gettempdir() and not Path(seen[0]).exists()
+
+
+def test_the_pytest_probe_ignores_pythonpath(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: the probe runs while Bite reads its settings, outside the test box. A pytest.py
+    # reachable through PYTHONPATH must not answer it (or run): the probe runs Python isolated.
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "pytest.py").write_text("print('ran')\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))
+    venv = tmp_path / "v"  # a Python with no pytest of its own
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    py = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+    assert not bite.pytest_installed(py)

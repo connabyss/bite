@@ -28,7 +28,7 @@ import subprocess
 
 
 import sys
-
+import tempfile
 
 import time
 
@@ -842,7 +842,7 @@ def run_tests(cfg: Config, folder: Path) -> dict:
         count = auto_count(out)
     ok = rc in cfg.ok_codes and not fails and (count is None or count > 0)
     why = (exit_why(cmd, rc, out) if rc else "") or (fails[0][:160] if fails else "") or ("no tests ran" if count == 0 else "")
-    return {"ok": ok, "why": why, "fails": fails, "count": count, "out": out, "secs": secs}
+    return {"ok": ok, "why": why, "fails": fails, "count": count, "out": out, "secs": secs, "rc": rc}
 
 
 def safe_write(root: Path, target: Path, data: bytes):
@@ -990,11 +990,53 @@ def guess_test_command(folder: Path) -> str:
     dotnet = dotnet_target(f)
     if dotnet:
         return "dotnet test " + (f'"{dotnet}"' if " " in dotnet else dotnet)
-    if any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f) or \
-            any(f.glob("test*/test_*.py")) or any(f.glob("test_*.py")) or any(f.glob("*/tests/test_*.py")) or \
-            any(f.glob("test*/**/test_*.py")):
-        return ("python" if WINDOWS else "python3") + " -m pytest -q"
+    py = "python" if WINDOWS else "python3"
+    configured = any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f)
+    tests = [*f.glob("test_*.py"), *f.glob("test*/test_*.py"), *f.glob("*/tests/test_*.py"), *f.glob("test*/**/test_*.py")]
+    if configured or tests:
+        # pytest also runs *_test.py files, which unittest's discovery (test*.py) never finds
+        pytest_named = [*f.glob("*_test.py"), *f.glob("test*/**/*_test.py"), *f.glob("*/tests/*_test.py")]
+        if not configured and not pytest_named and unittest_only(tests, f) and not pytest_installed(py):
+            return py + " -m unittest"  # plain unittest tests and no pytest here: Python's own runner runs them
+        return py + " -m pytest -q"
     return ""
+
+
+def unittest_only(tests, root: Path) -> bool:
+    """`python -m unittest` would run every one of these tests: each file imports unittest, never pytest, has no
+    bare module-level test function (only pytest collects those), and sits where unittest's discovery looks
+    (the project root, or folders that are packages with an __init__.py all the way down)."""
+    seen = False
+    for t in tests:
+        t = Path(t)
+        try:
+            text = t.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if re.search(r"^\s*(import|from)\s+pytest\b", text, re.M):
+            return False
+        if re.search(r"^(?:async\s+)?def\s+test", text, re.M):
+            return False  # a bare test function: unittest skips it, so its result would go missing
+        if any("TestCase" not in (bases or "") for bases in re.findall(r"^class\s+Test\w*\s*(?:\((.*?)\))?\s*:", text, re.M)):
+            return False  # a plain pytest-style Test class: unittest skips it too
+        if not re.search(r"^\s*(import|from)\s+unittest\b", text, re.M):
+            return False  # a bare pytest-style test file: only pytest finds its tests
+        rel = t.parent.relative_to(root).parts
+        if any(not (root.joinpath(*rel[:i + 1]) / "__init__.py").is_file() for i in range(len(rel))):
+            return False  # unittest's discovery never enters a folder that isn't a package
+        seen = True
+    return seen
+
+
+def pytest_installed(py: str) -> bool:
+    """Whether this Python can import pytest (the command Bite would run). Run isolated from a temp folder, so a
+    pytest.py in the caller's folder or on PYTHONPATH can't answer or run."""
+    try:
+        with tempfile.TemporaryDirectory() as empty:  # a fresh private folder: nobody else's pytest.py can be in it
+            # -I: isolated, so no PYTHONPATH or user site folder (which a project could point at) runs on import
+            return subprocess.run([py, "-I", "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def pytest_configured(folder: Path) -> bool:

@@ -43,17 +43,20 @@ def changed(root: Path, base: str) -> list:
     return list(dict.fromkeys(n for n in names if n and not (root / n).is_symlink() and not (root / n).is_dir()))
 
 
-def policy(root: Path) -> str:
+def policy(root: Path, cfg=None) -> str:
     """What the check does, as far as the answer goes: a new Bite version's check, or other mutate settings, give
-    a new answer for the same changes."""
-    try:
-        cfg = repo.load_cfg(root)
-    except (repo.ConfigError, SystemExit, OSError):
-        return CHECK_VERSION
-    return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}"
+    a new answer for the same changes. Pass the settings a check runs with, so its answer is saved under the
+    command it really ran (a second read could guess another runner, if pytest got installed in between)."""
+    if cfg is None:
+        try:
+            cfg = repo.load_cfg(root)
+        except (repo.ConfigError, SystemExit, OSError):
+            return CHECK_VERSION
+    # the test command too: the guessed runner can change (pytest installed later), and so can the answer
+    return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}:{bite.tests_cmd(cfg)}"
 
 
-CHECK_VERSION = "2"  # 2: small breaks in the changed lines (mutate.py)
+CHECK_VERSION = "3"  # 2: small breaks in the changed lines (mutate.py); 3: no tests found with the change out is "cant"
 
 
 def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
@@ -108,7 +111,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
     names = changed(root, base)
-    key = fingerprint(root, base, names, policy(root)) + ("" if breaks else "-")
+    key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-")
     # The commit base names right now: the take-out and the small breaks both use it, even if a branch moves.
     base = (repo.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or base).strip() or base
     tests = [n for n in names if bite.is_test_file(n, cfg)]
@@ -144,6 +147,11 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
+        if recent.ran_none(bite.tests_cmd(fcfg), out):
+            # with the change out the tests weren't found at all: that's no answer, not a test that failed
+            # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed;
+            # a run that passes with every test skipped stays "no test noticed", as before)
+            return {**r, "status": "cant", "why": "with the change taken out, no tests ran"}
         if out["ok"]:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]
             return {**r, "status": "tests_blind" if test_code else "unguarded", "test_code": test_code}
