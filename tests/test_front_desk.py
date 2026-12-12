@@ -996,7 +996,7 @@ def test_a_robots_own_issue_never_stands_in_the_doorway():
     # 12-12 live run: bite issue 418, a robot's starter issue, showed as a person waiting 10 hours
     drawn = []
     real = fd.office.draw
-    fd.office.draw = lambda crews, guests, *a: drawn.append(list(guests)) or real(crews, guests, *a)
+    fd.office.draw = lambda crews, guests, *a, **k: drawn.append(list(guests)) or real(crews, guests, *a, **k)
     try:
         robot = ("k", (("bite issue 418", "u", "A robot opened \"Add the README\" 10 h ago"), NOW - timedelta(hours=10)))
         person = ("p", (("bite PR 430", "u", "aaqib has waited 2 h"), NOW - timedelta(hours=2)))
@@ -1004,3 +1004,38 @@ def test_a_robots_own_issue_never_stands_in_the_doorway():
     finally:
         fd.office.draw = real
     assert [n for n, _h in drawn[0]] == ["430"]
+
+
+def test_a_partial_read_shows_unknown_counts_but_a_failed_write_doesnt():
+    # CodeRabbit on bite PR 437: a failed waiting search left "WAITING: 0" and "ALL CLEAR" under a warning
+    class Errs:
+        errors = ["PR checks: HTTP 502"]
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, _ = fd.office_block(Errs(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert md.startswith("**For CH: ?** · **People waiting: ?**")
+    crews = fd.office.sort_robots([("connabyss/bite", "tests.yml", "busy", "u")])[0]
+    assert fd.office.draw(crews, [], 0, partial=True).png(1) != fd.office.draw(crews, [], 0).png(1)
+
+    class Wrote:
+        errors = ["start welcome: HTTP 403"]  # a restart it couldn't make hides nothing it read (live 12-12)
+    md, _ = fd.office_block(Wrote(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert md.startswith("**For CH: 0** · **People waiting: 0**") and "couldn't read" not in md
+
+
+def test_a_picture_that_couldnt_be_stored_is_marked_as_an_earlier_one():
+    # CodeRabbit on bite PR 437: an old ALL CLEAR picture stayed up under this pass's counts with no word
+    class Room:
+        def safely(self, what, fn, default):
+            try:
+                return fn()
+            except OSError:
+                return default
+
+        def file_or_none(self, path):
+            return {"sha": "old"}
+
+        def call(self, method, path, body=None):
+            raise OSError("HTTP 403")
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, saved = fd.office_block(None, Room(), False, [{}], [], {}, slow, NOW, NOW, {"office": ["b0", "old-url"]})
+    assert "couldn't be redrawn" in md and "(old-url)" in md and saved == ["b0", "old-url"]

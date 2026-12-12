@@ -363,10 +363,11 @@ def sort_robots(rows):
     return [(d, worst[d]) for d in DESKS if d != "MANAGER"], worst["MANAGER"], trouble
 
 
-def draw(crews, guests=(), needs=0, boss="busy", age=0.0):
+def draw(crews, guests=(), needs=0, boss="busy", age=0.0, partial=False):
     """crews: [(desk, state)] from sort_robots(), 6 desks. guests: see doorway(). needs: how many things only CH
     can do. boss: the worst state of the manager's own robots. age: hours since the manager last read
-    everything (None: it couldn't). Exactly 6 desks."""
+    everything (None: it couldn't). partial: some reads failed this pass, so the counts aren't known. Exactly 6
+    desks."""
     if len(crews) != 6:
         raise ValueError(f"the office has 6 desks, got {len(crews)}")
     p = Pic()
@@ -374,9 +375,9 @@ def draw(crews, guests=(), needs=0, boss="busy", age=0.0):
         for x in range(W):
             p.px[y][x] = FLOOR2 if ((x // 8) + (y // 8)) % 2 else FLOOR
     old = age is None or age > 2  # an old picture never claims "all clear"
-    your_desk(p, 4, 8, None if old else needs)
+    your_desk(p, 4, 8, None if old or partial else needs)
     manager(p, 56, 16, boss, age)
-    doorway(p, 100, list(guests), known=age is not None)
+    doorway(p, 100, list(guests), known=age is not None and not partial)
     for i, (name, state) in enumerate(crews):
         desk(p, 4 + (i % 3) * 49, 50 + (i // 3) * 31, name, state, i)
     if sum(state == "broke" for _n, state in crews) >= 3:  # a bad night: the manager sweats

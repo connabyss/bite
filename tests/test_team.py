@@ -525,7 +525,8 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     made = [(p, b) for m, p, b in room.posted if m == "POST"]
     assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
     note = [b for p, b in made if b.get("assignees")]
-    assert len(note) == 1 and not [p for p, b in made if p.endswith("/assignees")]  # GitHub took the assignee and note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
+    assert len(note) == 1 and not [p for p, b in made if p.endswith("/assignees")]  # GitHub took the assignee
+    assert note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
     assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
     assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
     assert not [p for p in public.posted if p[0] == "POST"]  # nothing new in public
@@ -583,3 +584,53 @@ def test_team_loads_on_its_own_with_a_clean_import_path():
     got = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / ".github" / "team.py")], capture_output=True,
                          text=True)
     assert got.stdout.strip() == "ok", got.stderr
+
+
+def test_a_failed_assignment_on_tonights_note_is_retried_on_the_same_issue():
+    # CodeRabbit on bite PR 437: the note went out unassigned, the assignment failed, and no later pass fixed it
+    import urllib.error
+    public, room = Board(), Room()
+
+    def flaky(method, path, body=None):
+        room.posted.append((method, path, body))
+        if path.endswith("/assignees"):
+            raise urllib.error.URLError("HTTP 502")
+        return {"number": 5, "html_url": "r", "assignees": []}
+    room.call = flaky
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    assert '"note_assign": 5' in body
+    again = Room(board={"number": 1, "html_url": "r", "title": fd.ROOM_TITLE, "state": "open", "body": body})
+    again.call = lambda method, path, body=None: again.posted.append((method, path, body)) or {"number": 1}
+    later, _ = fd.run(Board(), True, False, now=datetime(2026, 12, 12, 3, 20, tzinfo=timezone.utc), ping_on=True,
+                      room=again)
+    assert ("POST", f"/repos/{fd.ROOM}/issues/5/assignees", {"assignees": ["connabyss"]}) in again.posted
+    assert not [p for m, p, b in again.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]  # no second note
+    assert "note_assign" not in later
+
+
+def test_an_unreadable_public_board_holds_the_first_room_note():
+    # CodeRabbit on bite PR 437: tonight's note may already be on the public board; a failed read isn't "no note"
+    public, room = Board(), Room()
+
+    def broken():
+        raise OSError("HTTP 502")
+    public.board_issue = broken
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": "connabyss"}]})
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    assert not [b for m, p, b in room.posted if m == "POST" and (b or {}).get("assignees")]
+    assert '"note_retry": true' in body
+
+
+def test_a_missed_job_inside_a_busy_robot_stays_on_the_board_beside_the_office():
+    # CodeRabbit on bite PR 437: the office lists late workflows, not a skipped job inside one that still runs
+    class Late(Room):
+        def overdue(self, repos, now, crons, nudge=None):
+            return [("bite Greeter stale-claims", "u", f"the \"Greeter\" robot's stale-claims{fd.SLOT_MISS}1 day"),
+                    ("bite Docs", "d", "the \"Docs\" robot last ran 3 days ago")], [], crons
+    public, room = Late(), Room()
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": "connabyss"}]})
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    table = body.split("<!-- front-desk-state")[0]
+    assert "stale-claims job hasn't run" in table and "last ran 3 days ago" not in table
