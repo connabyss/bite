@@ -470,6 +470,8 @@ def test_a_hold_with_a_waits_until_date_is_parked_not_chs_until_that_day():
     assert "waits on purpose until 2026-12-17" in dict((r[0], r[2]) for r in rows)["bite PR 1"]
     head = next(ln for ln in fd.render({"ci": rows}, {}, NOW).splitlines() if "on the to-do list" in ln)
     assert "(1 for CH, 1 parked on purpose, the rest" in head  # a parked row is nobody's work, not Claude's
+    named = [("trawl PR 3", "u", "red check: test. Owner: nobody123, with a hint from check-in")]
+    assert "parked" not in fd.render({"ci": named}, {}, NOW)  # a contributor's name is never "parked"
     later = Fake(None).pr_ci(datetime(2026, 12, 17, 1, tzinfo=timezone.utc))
     assert {fd.split_owner(r[2])[1] for r in later} == {"CH"}  # on the day, it comes back to CH
 

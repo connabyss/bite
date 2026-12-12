@@ -534,7 +534,7 @@ def render(rows, state, now, errors=(), office_md=""):
         if top:
             # CH 12-12: "People waiting: 0" over "8 need a look now" read as a contradiction, so say whose they are
             ch = sum(1 for _, _, t in every if re.search(r"\bCH\b", split_owner(t)[1]))
-            parked = sum(1 for _, _, t in every if split_owner(t)[1].startswith("nobody"))  # waits on purpose
+            parked = sum(1 for _, _, t in every if split_owner(t)[1] == "nobody yet")  # waits on purpose
             lines += [f"**{len(every)} on the to-do list** ({ch} for CH"
                       + (f", {parked} parked on purpose" if parked else "") + ", the rest are Claude's to tidy):", "",
                       "| Where | What's going on |", "| --- | --- |"]
