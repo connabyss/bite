@@ -1,6 +1,8 @@
 - id: bite-live
   name: Bite (would a test notice this change?)
   entry: bite live
-  language: python
+  # system, not python: pre-commit's own venv has no pytest, so Bite couldn't run the
+  # project's tests there and the hook would show Passed without checking anything.
+  language: system
   pass_filenames: false
   always_run: true
