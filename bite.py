@@ -990,11 +990,39 @@ def guess_test_command(folder: Path) -> str:
     dotnet = dotnet_target(f)
     if dotnet:
         return "dotnet test " + (f'"{dotnet}"' if " " in dotnet else dotnet)
-    if any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f) or \
-            any(f.glob("test*/test_*.py")) or any(f.glob("test_*.py")) or any(f.glob("*/tests/test_*.py")) or \
-            any(f.glob("test*/**/test_*.py")):
-        return ("python" if WINDOWS else "python3") + " -m pytest -q"
+    py = "python" if WINDOWS else "python3"
+    configured = any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f)
+    tests = [*f.glob("test_*.py"), *f.glob("test*/test_*.py"), *f.glob("*/tests/test_*.py"), *f.glob("test*/**/test_*.py")]
+    if configured or tests:
+        if not configured and unittest_only(tests) and not pytest_installed(py):
+            return py + " -m unittest"  # plain unittest tests and no pytest here: Python's own runner runs them
+        return py + " -m pytest -q"
     return ""
+
+
+def unittest_only(tests) -> bool:
+    """Every test file is plain unittest (imports unittest, never pytest), so `python -m unittest` runs them all."""
+    seen = False
+    for t in tests:
+        try:
+            text = Path(t).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if re.search(r"^\s*(import|from)\s+pytest\b", text, re.M):
+            return False
+        if re.search(r"^\s*(import|from)\s+unittest\b", text, re.M):
+            seen = True
+        else:
+            return False  # a bare pytest-style test file: only pytest finds its tests
+    return seen
+
+
+def pytest_installed(py: str) -> bool:
+    """Whether this Python can import pytest (the command Bite would run)."""
+    try:
+        return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def pytest_configured(folder: Path) -> bool:

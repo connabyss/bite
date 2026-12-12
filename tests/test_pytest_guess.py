@@ -93,3 +93,29 @@ def test_package_json_without_test_script_falls_back_to_deno(tmp_path):
     write(tmp_path, "package.json", '{"name": "demo"}')
     write(tmp_path, "deno.json", "{}\n")
     assert bite.guess_test_command(tmp_path) == "deno test"
+
+
+UNITTEST = ("python" if bite.WINDOWS else "python3") + " -m unittest"
+
+
+def test_plain_unittest_without_pytest_runs_with_unittest(tmp_path, monkeypatch):
+    # 12-12: a newcomer's repo (caesar-cipher: g.py + test_g.py, plain unittest) stopped at "pytest isn't
+    # installed for this Python" before Bite checked anything. Python's own runner runs those tests.
+    write(tmp_path, "g.py", "def f():\n    return 1\n")
+    write(tmp_path, "test_g.py", "import unittest\nfrom g import f\n\nclass T(unittest.TestCase):\n"
+                                 "    def test_f(self):\n        self.assertEqual(f(), 1)\n")
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    assert bite.guess_test_command(tmp_path) == UNITTEST
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: True)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "with pytest installed, pytest stays the guess"
+
+
+def test_pytest_style_tests_keep_pytest_even_when_it_isnt_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    write(tmp_path, "test_a.py", "def test_a():\n    assert True\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "only pytest finds a bare test function"
+    write(tmp_path, "test_a.py", "import unittest\nimport pytest\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST
+    write(tmp_path, "test_a.py", "import unittest\n")
+    write(tmp_path, "conftest.py", "")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "a pytest config means pytest"
