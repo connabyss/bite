@@ -146,8 +146,12 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
-        empty = (out["count"] == 0 or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"])
-                 or re.search(r"^=*\s*no tests ran in [\d.]+s", out["out"], re.M))  # pytest's own empty summary
+        cmd = bite.tests_cmd(fcfg)
+        # a run that timed out says nothing about whether tests ran, so it never counts as empty
+        empty = not out.get("hung") and (
+            out["count"] == 0 or recent.ran_nothing(cmd, out["out"])
+            or re.search(r"^=*\s*no tests ran in [\d.]+s", out["out"], re.M)  # pytest's own empty summary
+            or ("pytest" in cmd and out.get("rc") == 5))  # pytest's "no tests collected" exit, even with a warning
         if not out["ok"] and not out["fails"] and empty:
             # with the change out the tests weren't found at all: that's no answer, not a test that failed
             # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed;

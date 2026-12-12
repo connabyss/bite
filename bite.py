@@ -842,7 +842,7 @@ def run_tests(cfg: Config, folder: Path) -> dict:
         count = auto_count(out)
     ok = rc in cfg.ok_codes and not fails and (count is None or count > 0)
     why = (exit_why(cmd, rc, out) if rc else "") or (fails[0][:160] if fails else "") or ("no tests ran" if count == 0 else "")
-    return {"ok": ok, "why": why, "fails": fails, "count": count, "out": out, "secs": secs}
+    return {"ok": ok, "why": why, "fails": fails, "count": count, "out": out, "secs": secs, "rc": rc}
 
 
 def safe_write(root: Path, target: Path, data: bytes):

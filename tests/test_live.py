@@ -241,6 +241,49 @@ def test_pytest_finding_no_tests_with_the_change_out_is_not_a_catch(tmp_path):
     assert r["status"] == "cant" and "no tests ran" in r["why"], r
 
 
+def test_pytest_empty_run_with_a_warning_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: an empty pytest run that also warns sums up as "1 warning in 0.01s", not
+    # "no tests ran", and still exits 5 (no tests collected). That exit alone means no test ran.
+    root = make(tmp_path)
+    (root / "pytest_stub.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('1 warning in 0.01s'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} pytest_stub.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
+    # CodeRabbit on PR 436: Maven cut off by the time limit never prints "Tests run:", which on its own reads
+    # as "no tests ran". A run that timed out says nothing either way, so it keeps the hang verdict: noticed.
+    root = make(tmp_path)
+    (root / ".bite.ini").write_text("[kit]\ntest_command = mvn -q test\n")
+    java = root / "src" / "main" / "java" / "Cart.java"
+    java.parent.mkdir(parents=True)
+    java.write_text("class Cart { int total(int p) { return p; } }\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "maven")
+    java.write_text("class Cart { int total(int p) { return Math.max(0, p); } }\n")
+    calls = []
+
+    def run(cfg, folder):
+        calls.append(1)
+        if len(calls) == 1:
+            return {"ok": True, "why": "", "fails": [], "count": None, "secs": 1, "rc": 0,
+                    "out": "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"}
+        return {"ok": False, "why": "timed out after 60s", "fails": [], "count": None,
+                "out": "[INFO] Building cart\n", "hung": True, "secs": 60}
+    with patch.object(live.bite, "run_tests", run), patch.object(live.recent, "preflight", lambda cfg: ""):
+        r = live.check(root, breaks=False)
+    assert r["status"] == "guarded", r
+
+
 def test_a_cached_answer_is_not_reused_after_the_test_command_changes(tmp_path):
     # the guessed runner can switch (pytest installed later): the cache key carries the command
     root = make(tmp_path)
