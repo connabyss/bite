@@ -100,6 +100,15 @@ def test_tests_already_failing_are_named_not_called_a_pass(tmp_path):
     assert r["status"] == "cant" and "fail with the change in" in r["why"]
 
 
+def test_couldnt_check_exits_3_so_a_hook_never_reads_it_as_a_pass(tmp_path, monkeypatch, capsys):
+    # CodeRabbit on bite PR 430: a pre-commit hook showed Passed when Bite couldn't check
+    root = make(tmp_path)
+    (root / "cart.py").write_text("def total(prices, discount=0):\n    return 0\n")
+    monkeypatch.chdir(root)
+    assert live.main([]) == live.CANT == 3
+    assert "couldn't check" in capsys.readouterr().out
+
+
 def test_the_hook_never_breaks_the_session(tmp_path, capsys):
     with patch("sys.stdin", io.StringIO("not json")):
         assert live.main(["--hook"]) == 0

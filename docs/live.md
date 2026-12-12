@@ -84,5 +84,6 @@ shows it). The tool checks the folder Bite was started in; the AI can pass `fold
 (for example `main`) to check a whole branch, not just what changed since the last commit.
 
 An AI that can run commands but takes no MCP servers can run `bite live` itself: it prints the same answer and
-exits with 1 when no test noticed the change or a small break got past the tests. Put a line like "After you fix a bug, run `bite live` before you
+exits with 1 when no test noticed the change or a small break got past the tests, and with 3 when it couldn't check
+(no test command, or the tests already fail), which is never a pass. Put a line like "After you fix a bug, run `bite live` before you
 say it's fixed" in its rules file (AGENTS.md, .cursorrules, .github/copilot-instructions.md).
