@@ -475,7 +475,10 @@ def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, stat
     blob = hashlib.sha1(b"blob %d\0" % len(png) + png).hexdigest()
     old = state.get("office") or [None, None]
     url = old[1]
-    if blob != old[0] and not dry:
+    # an unchanged picture still moves once if its saved link isn't on bite's team branch (an old room link
+    # doesn't load on phones; CodeRabbit on PR 448)
+    home_url = f"https://raw.githubusercontent.com/{HOME}/"
+    if (blob != old[0] or not (url or "").startswith(home_url)) and not dry:
         # CH 12-12: a private repo's picture doesn't load in the GitHub phone app, so the picture (made only from
         # public data: robot states of public repos, public issue numbers, counts) lives on bite's `team` branch
         # beside the team log; the board's text stays in the private room
@@ -1308,15 +1311,19 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 f"https://github.com/{ROOM}/issues" if in_room else BOARD_SEARCH)
             delivered = bell.safely("ring", lambda: (bell.ring(pr, lines, out, ROOM) if in_room else
                                                      bell.ring(pr, lines, out)) or True, False)
-            if delivered:
-                print("rang the doorbell for\n" + "\n".join(lines))
-        if ring_on and not delivered:
-            # switched on but not delivered (no doorbell found, or the post failed): it stays due for the next pass
+            if delivered:  # the job log is public: a room ring says only how many, never who
+                print(f"rang the room's doorbell for {len(lines)} wait(s)" if in_room else
+                      "rang the doorbell for\n" + "\n".join(lines))
+        if not delivered:
+            # not delivered (switched off, no doorbell found, or the post failed): it stays due for the next pass,
+            # so a wait seen in probation still gets its first real ring once the bell is on (CodeRabbit, PR 448)
             for item in ring_keys:
                 since = waiting[item][1].strftime("%Y-%m-%dT%H:%M:%SZ")
                 rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
         if not pr:  # probation: it says what it would have done, and wakes nobody
-            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is not true'}): "
+            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
+                  f"would have rung for {len(lines)} wait(s)" if room else
+                  f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
                   "would have rung for\n" + "\n".join(lines))
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     fixed = [f for f in state.get("fixed", []) if f[3] >= day_ago]
