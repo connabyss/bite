@@ -356,3 +356,12 @@ def test_comments_are_read_newest_first(engine):
     t.run(Clerk(Spy()), REPO)
     asked = next(p for p in seen if "/issues/comments" in p)
     assert "sort=updated" in asked and "direction=desc" in asked
+
+
+def test_muted_teammate_checks_no_outside_pull_request_uninvited(engine, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, gh_get, pr: (checked.append(pr["number"]) or "body", "ok"))
+    c = Clerk(GH(pulls=[pull(1, "contributor")], issues={1: {"title": "t", "number": 1, "pull_request": {}}}))
+    c.cfg["outside_comments"] = False
+    t.run(c, REPO)
+    assert checked == [] and c.posts == []
