@@ -2259,6 +2259,15 @@ def claim_ran_nothing(ok_codes, cmd: str, outs) -> bool:
     return any((rc in ok_codes or zero_ran(out)) and ran_nothing(cmd, out) for rc, out in outs)
 
 
+def today_verdict(ok_codes, cmd: str, rc, out: str) -> str:
+    """The claim test, rerun on today's code. A run that found no test to run tells nothing about today either."""
+    if claim_ran_nothing(ok_codes, cmd, [(rc, out)]):
+        return "can't tell (no test ran on today's code)"
+    if rc in ok_codes:
+        return "fixed since"
+    return "can't tell (test doesn't load on today's code)" if rc is None or bite.load_failure(out) else "STILL BROKEN"
+
+
 def run_claim(cfg, folder: Path, test_rel: str, test_src: bytes, cmd: str) -> tuple:
     """(exit code, output) of the claim test placed into this copy, run by Bite itself."""
     t = folder / test_rel
@@ -2324,8 +2333,7 @@ def try_claim(root: Path, c: dict, cfg, budget: float) -> dict:
         rc, out = run_claim(cfg, f, rel, src, cmd)
     finally:
         shutil.rmtree(f.parent, ignore_errors=True)
-    res["today"] = ("fixed since" if rc in cfg.ok_codes else "can't tell (test doesn't load on today's code)"
-                    if rc is None or bite.load_failure(out) else "STILL BROKEN")
+    res["today"] = today_verdict(cfg.ok_codes, cmd, rc, out)
     res["status"] = "FALSE DONE"
     res["matters"] = int(v.get("matters") or 0)
     res["bug"] = v.get("bug") or w.get("why", "")

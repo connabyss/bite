@@ -353,8 +353,9 @@ def run(root: Path, base: str, code: list, folder: Path, fcfg, noticed_out: str,
         if not out["ok"] and not out.get("hung") and bite.load_failure(out["out"]):
             r["broken"] += 1  # the code didn't load at all: that says nothing about the tests
             continue
-        if out["ok"] and recent.ran_nothing(bite.tests_cmd(fcfg), out["out"]):
-            r["broken"] += 1
+        cmd = bite.tests_cmd(fcfg)
+        if recent.ran_none(cmd, out) or (out["ok"] and recent.ran_nothing(cmd, out["out"])):
+            r["broken"] += 1  # no test ran with this break in (it hid them from discovery, say): not a catch
             continue
         r["tried"] += 1
         if out["ok"]:

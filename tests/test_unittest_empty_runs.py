@@ -35,6 +35,16 @@ def test_a_claim_test_that_ran_still_counts():
     assert not recent.claim_ran_nothing([0], "python3 -m unittest", [(1, setup), (1, setup)])
 
 
+def test_a_claim_rerun_on_todays_code_that_ran_no_test_tells_nothing():
+    # CodeRabbit on PR 436: the rerun on today's code took an empty unittest run as "fixed since" (exit 0, Python
+    # 3.11) or "STILL BROKEN" (exit 5, Python 3.12+); neither is known
+    cmd = "python3 -m unittest test_bite_claim.py"
+    for rc, out in ((0, "Ran 0 tests in 0.000s\n\nOK\n"), (5, "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n")):
+        assert recent.today_verdict([0], cmd, rc, out).startswith("can't tell"), (rc, out)
+    assert recent.today_verdict([0], cmd, 0, "Ran 1 test in 0.0s\n\nOK\n") == "fixed since"
+    assert recent.today_verdict([0], cmd, 1, "Ran 1 test in 0.0s\n\nFAILED (failures=1)\n") == "STILL BROKEN"
+
+
 def test_only_pytest_itself_makes_exit_5_mean_no_tests():
     for cmd in ('"/tmp/my venv/bin/pytest" -q', "pytest", "py.test -x", "python3 -m pytest -q", "python -mpytest",
                 r'"C:\Program Files\Python\python.exe" -m pytest', "uv run pytest", "poetry run pytest -q",

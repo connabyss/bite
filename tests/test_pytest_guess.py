@@ -159,3 +159,14 @@ def test_the_pytest_probe_ignores_pythonpath(tmp_path, monkeypatch):
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     py = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
     assert not bite.pytest_installed(py)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in python made from a shell script")
+def test_the_pytest_probe_still_sees_a_pytest_in_the_users_own_site_folder(tmp_path):
+    # CodeRabbit on PR 436: `python -I` also hides the user site folder (pip install --user), which the real test
+    # run uses, so a user-installed pytest looked missing and Bite picked unittest. The stand-in Python "has"
+    # pytest only when the user site stays on: no -I and no -s.
+    fake = tmp_path / "python"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in -I|-s) exit 1;; esac; done\nexit 0\n', encoding="utf-8")
+    fake.chmod(0o755)
+    assert bite.pytest_installed(str(fake))
