@@ -107,10 +107,14 @@ def parse(expression):
 def is_allowed(expression, allowed=ALLOWED):
     """Checks compound license expressions like 'MIT OR Apache-2.0' or '(MIT OR ISC) AND BSD-3-Clause'. A malformed
     one ("MIT OR ", "OR MIT", unmatched parentheses) is never allowed."""
-    # a known name that carries its own parentheses ("ISC License (ISCL)") becomes its short id before parsing
+    sources = getattr(expression, "sources", None)
+    if sources is not None:  # several sources (License field, classifiers): each judged alone, every one must pass
+        return bool(sources) and all(source_allowed(kind, text, allowed) for kind, text in sources)
+    # a known name that carries its own parentheses ("ISC License (ISCL)") becomes its short id before parsing,
+    # only where it stands as a whole word: "ORISC License (ISCL)" is not that name
     for alias in sorted((k for k in ALIASES if "(" in k), key=len, reverse=True):
-        expression = re.sub(re.escape(alias).replace(r"\ ", r"\s+"), f" {ALIASES[alias]} ", expression or "",
-                            flags=re.IGNORECASE)
+        expression = re.sub(r"(?<![^\s(])" + re.escape(alias).replace(r"\ ", r"\s+"), f" {ALIASES[alias]} ",
+                            expression or "", flags=re.IGNORECASE)
     try:
         tree = parse(expression)
     except Malformed:
@@ -123,6 +127,25 @@ def is_allowed(expression, allowed=ALLOWED):
         op, items = node
         return any(map(ok, items)) if op == "or" else all(map(ok, items))
     return ok(tree)
+
+
+class Licenses(str):
+    """What a package says about its license, shown as one line, but judged source by source (.sources:
+    [("expression" or "name", text)]), so text from one source can never borrow another's parentheses or operators
+    (CodeRabbit on PR 456)."""
+
+    def __new__(cls, shown, sources):
+        made = super().__new__(cls, shown)
+        made.sources = sources
+        return made
+
+
+def source_allowed(kind, text, allowed=ALLOWED):
+    """A classifier is a plain name (alias lookup only); a License field or License-Expression is parsed alone."""
+    if kind == "name":
+        return ALIASES.get(text.lower(), text).lower() in {item.lower() for item in allowed}
+    whole = ALIASES.get(text.strip().lower())
+    return is_allowed(whole or text, allowed)
 
 
 def license_from_metadata(meta):
@@ -142,17 +165,21 @@ def license_from_metadata(meta):
 
     if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
         short = ALIASES.get(lic.strip().lower(), lic.strip())
-        # a short License field never hides a classifier that says something else: both must be allowed
+        # a short License field never hides a classifier that says something else: each must be allowed on its own
         others = [n for n in names if n.lower() != short.lower()]
-        return " AND ".join(f"({n})" for n in [short] + others) if others else short
+        if not others:
+            return short
+        return Licenses("; ".join([short] + others), [("expression", short)] + [("name", n) for n in others])
 
     # A whole GNU license text wins over the classifiers, or an MIT classifier would hide it.
     gnu = GNU_LICENSE.search(" ".join((lic or "").split())[:TEXT_START])
     if gnu:
         return gnu.group()
 
-    # Several classifiers don't say "and" or "or", so every one of them must be allowed.
-    return " AND ".join(names) or None
+    # Several classifiers don't say "and" or "or", so every one of them must be allowed, each as a plain name.
+    if not names:
+        return None
+    return Licenses(" AND ".join(names), [("name", n) for n in names])
 
 
 def judge(found, allowed=ALLOWED):

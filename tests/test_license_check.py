@@ -325,3 +325,17 @@ def test_a_compound_license_field_still_needs_the_classifier_allowed():
 def test_a_name_with_parentheses_keeps_its_boundary_next_to_an_operator():
     assert lc.is_allowed("ISC License (ISCL)OR(MIT)")
     assert not lc.is_allowed("ISC License (ISCL)AND(GPL-3.0)")
+
+
+def test_each_source_is_judged_alone_so_none_can_borrow_another_ones_parentheses():
+    # CodeRabbit on PR 456, round 2: joined text was parsed as one expression
+    meta = {"license": "MIT) OR (GPL-3.0", "classifiers": ["License :: Other/Proprietary License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(meta))
+    unspaced = {"classifiers": ["License :: MIT OR(GPL-3.0)", "License :: OSI Approved :: MIT License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(unspaced))  # a classifier is one name, never an expression
+    fine = {"classifiers": ["License :: OSI Approved :: MIT License", "License :: OSI Approved :: BSD License"]}
+    assert lc.is_allowed(lc.license_from_metadata(fine))
+
+
+def test_an_alias_glued_to_an_operator_is_not_that_name():
+    assert not lc.is_allowed("GPL-3.0 ORISC License (ISCL)")
