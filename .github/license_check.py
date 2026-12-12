@@ -83,3 +83,26 @@ def installed_licenses(dists=None):
         result[name] = license_from_metadata(meta)
 
     return result
+
+
+def exit_code(bad, unknown):
+    """Returns 1 if any disallowed license is found, otherwise 0."""
+    return 1 if bad else 0
+
+
+def build_report(found, bad, unknown):
+    """Builds a plain-English summary report of the license check."""
+    if not bad and not unknown:
+        return f"Checked {len(found)} dependencies; all licenses are allowed."
+
+    lines = []
+    if bad:
+        items = ", ".join(f"{pkg} ({found[pkg]})" for pkg in bad)
+        lines.append(f"Disallowed licenses: {items}.")
+        lines.append("Fix: replace the package or ask a maintainer to add the license to the allowed list.")
+
+    if unknown:
+        items = ", ".join(unknown)
+        lines.append(f"Could not read a license for: {items}. Please check them by hand.")
+
+    return "\n".join(lines)

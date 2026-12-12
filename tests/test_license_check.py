@@ -96,3 +96,29 @@ def test_common_spellings_of_allowed_licenses_are_understood():
     bad, unknown = lc.judge(found)
     assert bad == []
     assert unknown == []
+
+
+def test_exit_code_fails_only_for_a_bad_license():
+    assert lc.exit_code(["b"], []) == 1
+    assert lc.exit_code([], ["c"]) == 0
+    assert lc.exit_code([], []) == 0
+
+
+def test_the_report_names_each_bad_package_with_its_license():
+    found = {"a": "MIT", "b": "GPL-3.0"}
+    text = lc.build_report(found, ["b"], [])
+    assert "b (GPL-3.0)" in text
+    assert "a (MIT)" not in text
+
+
+def test_the_report_asks_for_a_manual_look_at_unknown_licenses():
+    found = {"a": "MIT", "c": None}
+    text = lc.build_report(found, [], ["c"])
+    assert "c" in text
+    assert "by hand" in text
+
+
+def test_a_clean_report_says_how_many_packages_were_checked():
+    found = {"a": "MIT", "b": "Apache-2.0"}
+    text = lc.build_report(found, [], [])
+    assert "2 dependencies" in text
