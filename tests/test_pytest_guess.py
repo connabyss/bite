@@ -127,8 +127,20 @@ def test_unittest_fallback_only_when_unittest_would_run_every_test(tmp_path, mon
     case = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
     write(tmp_path, "test_a.py", case + "\n\ndef test_bare():\n    assert False\n")
     assert bite.guess_test_command(tmp_path) == PYTEST, "unittest never collects a bare test function"
+    write(tmp_path, "test_a.py", case + "\n\nclass TestExtra:\n    def test_bad(self):\n        assert False\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest never collects a plain Test class"
     write(tmp_path, "test_a.py", case)
     write(tmp_path, "tests/test_b.py", case)
     assert bite.guess_test_command(tmp_path) == PYTEST, "unittest's discovery skips tests/ without __init__.py"
     write(tmp_path, "tests/__init__.py", "")
     assert bite.guess_test_command(tmp_path) == UNITTEST
+
+
+def test_the_pytest_probe_runs_in_an_empty_folder_of_its_own(monkeypatch):
+    # CodeRabbit on PR 436: `python -c` puts the working folder first on sys.path, so a shared temp folder could
+    # hold someone else's pytest.py. The probe gets a fresh empty folder instead.
+    seen = []
+    monkeypatch.setattr(bite.subprocess, "run", lambda cmd, **kw: seen.append(kw["cwd"]) or
+                        bite.subprocess.CompletedProcess(cmd, 0))
+    assert bite.pytest_installed("python3")
+    assert seen and seen[0] != bite.tempfile.gettempdir() and not Path(seen[0]).exists()

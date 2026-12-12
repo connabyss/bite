@@ -198,3 +198,27 @@ def test_no_tests_found_with_the_change_out_is_not_a_catch(tmp_path):
     (root / "cart.py").write_text(FIXED)
     r = live.check(root)
     assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_answers_cached_before_the_no_tests_ran_fix_are_not_reused(tmp_path):
+    # A Stop hook may have cached "guarded" for a run where no tests were found with the change out. The policy
+    # part of the cache key moved past "2", so those old answers are checked again instead of reused.
+    assert live.policy(make(tmp_path)).split(":")[0] not in ("", "1", "2")
+
+
+def test_a_setup_that_fails_with_the_change_out_still_counts_as_noticed(tmp_path):
+    # unittest's setUpClass failing runs no test methods ("Ran 0 tests") but reports FAILED (errors=1): that
+    # failure came from taking the change out, so it's a catch, not "no tests ran".
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('Ran 1 test in 0.001s'); print('OK')\n"
+        "else:\n"
+        "    print('ERROR: setUpClass (test_cart.T)'); print('Ran 0 tests in 0.000s'); print('FAILED (errors=1)')\n"
+        "    sys.exit(1)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    assert live.check(root)["status"] in ("guarded", "survivors"), "a test noticed: not \"cant\""

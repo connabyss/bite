@@ -53,7 +53,7 @@ def policy(root: Path) -> str:
     return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}"
 
 
-CHECK_VERSION = "2"  # 2: small breaks in the changed lines (mutate.py)
+CHECK_VERSION = "3"  # 2: small breaks in the changed lines (mutate.py); 3: no tests found with the change out is "cant"
 
 
 def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
@@ -144,8 +144,9 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
-        if out["count"] == 0 or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"]):
+        if (out["count"] == 0 and not out["fails"]) or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"]):
             # with the change out the tests weren't found at all: that's no answer, not a test that failed
+            # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed)
             return {**r, "status": "cant", "why": "with the change taken out, no tests ran"}
         if out["ok"]:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]

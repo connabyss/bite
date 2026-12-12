@@ -1015,6 +1015,8 @@ def unittest_only(tests, root: Path) -> bool:
             return False
         if re.search(r"^(?:async\s+)?def\s+test", text, re.M):
             return False  # a bare test function: unittest skips it, so its result would go missing
+        if any("TestCase" not in (bases or "") for bases in re.findall(r"^class\s+Test\w*\s*(?:\((.*?)\))?\s*:", text, re.M)):
+            return False  # a plain pytest-style Test class: unittest skips it too
         if not re.search(r"^\s*(import|from)\s+unittest\b", text, re.M):
             return False  # a bare pytest-style test file: only pytest finds its tests
         rel = t.parent.relative_to(root).parts
@@ -1028,8 +1030,8 @@ def pytest_installed(py: str) -> bool:
     """Whether this Python can import pytest (the command Bite would run). Run from the temp folder, so a
     pytest.py in the caller's folder can't answer or run."""
     try:
-        return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60,
-                              cwd=tempfile.gettempdir()).returncode == 0
+        with tempfile.TemporaryDirectory() as empty:  # a fresh private folder: nobody else's pytest.py can be in it
+            return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
