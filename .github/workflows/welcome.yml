@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "Which job to run by hand (all: every one)"
+        description: "Which job to run by hand (pick all to run every one)"
         type: choice
         default: hello-and-thanks
         options: [all, hello-and-thanks, pr-desk, seats, stale-claims, feedback-followup]
