@@ -258,6 +258,11 @@ DRY_RE = re.compile(r"(?i)\bdry[ _-]?run\b|\bdry:")
 # the timed run it stands in for. Only this exact shape: a boolean input named dry_run.
 LIVE_RE = re.compile(r"\n      dry_run:\n(?:        [^\n]*\n)*?        type: boolean\n")
 OVERDUE_MIN_MINUTES = 180  # under this, GitHub's ordinary cron lateness is no news
+# connabyss's watchdog restarts these repos' quiet robots after 3 hours of silence, on its own hourly turn: the
+# manager calls one late only once the watchdog had its chance (12-12: hourly site robots rang at 3 h, the very
+# minute the watchdog was due to restart them)
+WATCHDOG_REPOS = {"connabyss/connabyss", "connabyss/connabyss.github.io"}
+WATCHDOG_GRACE_MINUTES = 300
 
 
 def raw_body(body):
@@ -1005,6 +1010,8 @@ class Desk(cd.GitHub):
                 # missed = one whole turn plus GitHub's usual lateness gone by (the watchdog in connabyss used the same
                 # rule before restarts moved here); a frequent robot still gets at least 3 hours
                 wait = max(min(2 * gap, gap + OVERDUE_MIN_MINUTES), OVERDUE_MIN_MINUTES)
+                if repo in WATCHDOG_REPOS:
+                    wait = max(wait, WATCHDOG_GRACE_MINUTES)
                 if since is not None and since <= wait:
                     continue
                 # a new robot hasn't missed anything yet: "never run" counts only once it's had its turn
