@@ -1,5 +1,6 @@
 """Offline checks for .github/license_check.py: made-up data, no network."""
 import importlib.util
+import json
 from email.message import Message
 from pathlib import Path
 
@@ -122,3 +123,28 @@ def test_a_clean_report_says_how_many_packages_were_checked():
     found = {"a": "MIT", "b": "Apache-2.0"}
     text = lc.build_report(found, [], [])
     assert "2 dependencies" in text
+
+
+def test_the_badge_lists_each_license_once_in_order():
+    data = lc.badge_data({"a": "MIT", "b": "Apache-2.0", "c": "MIT"}, [], [])
+    assert data == {"schemaVersion": 1, "label": "licenses", "message": "Apache-2.0, MIT", "color": "green"}
+
+
+def test_the_badge_is_red_for_a_bad_license():
+    assert lc.badge_data({"a": "GPL-3.0"}, ["a"], [])["color"] == "red"
+
+
+def test_the_badge_is_yellow_when_a_license_is_unknown():
+    data = lc.badge_data({"a": "MIT", "b": None}, [], ["b"])
+    assert data["color"] == "yellow"
+    assert data["message"] == "MIT"
+
+
+def test_the_badge_says_none_when_there_are_no_licenses():
+    assert lc.badge_data({}, [], [])["message"] == "none"
+
+
+def test_write_badge_writes_the_json_to_the_given_path(tmp_path):
+    out = tmp_path / "badge.json"
+    lc.write_badge(out, {"schemaVersion": 1, "label": "licenses", "message": "MIT", "color": "green"})
+    assert json.loads(out.read_text(encoding="utf-8"))["message"] == "MIT"

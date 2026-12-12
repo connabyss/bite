@@ -3,6 +3,8 @@ No AI involved. Set the repository variable LICENSE_CHECK_OFF to true to stop it
 """
 
 import importlib.metadata
+import json
+from pathlib import Path
 
 ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0", "MPL-2.0"}
 
@@ -106,3 +108,28 @@ def build_report(found, bad, unknown):
         lines.append(f"Could not read a license for: {items}. Please check them by hand.")
 
     return "\n".join(lines)
+
+
+def badge_data(found, bad, unknown):
+    """Builds a Shields.io endpoint dict summarizing detected licenses."""
+    unique_licenses = sorted({lic for lic in found.values() if lic})
+    message = ", ".join(unique_licenses) if unique_licenses else "none"
+
+    if bad:
+        color = "red"
+    elif unknown:
+        color = "yellow"
+    else:
+        color = "green"
+
+    return {
+        "schemaVersion": 1,
+        "label": "licenses",
+        "message": message,
+        "color": color,
+    }
+
+
+def write_badge(path, data):
+    """Writes the badge dictionary as formatted UTF-8 JSON to the given path."""
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
