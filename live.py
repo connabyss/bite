@@ -144,6 +144,9 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
+        if out["count"] == 0 or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"]):
+            # with the change out the tests weren't found at all: that's no answer, not a test that failed
+            return {**r, "status": "cant", "why": "with the change taken out, no tests ran"}
         if out["ok"]:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]
             return {**r, "status": "tests_blind" if test_code else "unguarded", "test_code": test_code}

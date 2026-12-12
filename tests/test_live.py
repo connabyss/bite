@@ -180,3 +180,21 @@ def test_typo_of_since_option_errors_with_exit_code_2(capsys):
 def test_since_with_nothing_after_it_errors_with_exit_code_2(capsys):
     assert live.main(["--since"]) == 2
     assert capsys.readouterr().out == "Bite: --since needs a commit or branch after it, like bite live --since main.\n"
+
+
+def test_no_tests_found_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: if taking the change out leaves the runner finding no tests at all ("Ran 0 tests",
+    # "NO TESTS RAN"), that run failed, but no test noticed anything, so it isn't a ✅.
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('Ran 1 test in 0.001s'); print('OK')\n"
+        "else:\n"
+        "    print('Ran 0 tests in 0.000s'); print('NO TESTS RAN'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
