@@ -92,8 +92,9 @@ Bite names that fix, so you can tell your AI: "add a test that fails without thi
 > **You decide that:** whether to add the missing test, or leave it because the change didn't need one (a rename,
 > a tidy-up). A ✅ means a test would catch that fix breaking. It doesn't prove the code has no other bugs.
 
-Works with: pytest, npm test, deno test, cargo test, go test, dotnet test, Maven and Gradle (Java and Kotlin).
-Use Python's built-in unittest instead of pytest? Bite notices and runs it for you, no setup needed.
+Works with: Python (pytest, or the built-in unittest: Bite notices and runs it for you, no setup needed),
+JavaScript and TypeScript (npm test, Deno), Rust (cargo test), Go (go test), .NET (dotnet test), Java and Kotlin
+(Maven, Gradle).
 Full list: [SUPPORTS.md](https://github.com/connabyss/bite/blob/main/SUPPORTS.md).
 How Bite differs from coverage and mutation testing: [Bite, mutmut and coverage](https://github.com/connabyss/bite/blob/main/docs/comparison.md).
 
