@@ -47,7 +47,13 @@ def parse(ts):
     return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def decide(events, who, now, owner="connabyss"):
+def fixes(item, number):
+    """Whether a pull request's title or body says it fixes (or closes, or resolves) issue number."""
+    text = f"{item.get('title') or ''}\n{item.get('body') or ''}"
+    return re.search(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#{number}\b", text, re.I) is not None
+
+
+def decide(events, who, now, owner="connabyss", number=None):
     """What to do about who's claim, from the issue's timeline: (action, days, marker), action None, "nudge" or
     "free". Pure: no network, so the tests can feed it made-up timelines."""
     comments = [e for e in events if e.get("event") == "commented"]
@@ -69,7 +75,9 @@ def decide(events, who, now, owner="connabyss"):
                      or (src.get("state") == "open" and (src.get("number") in desk
                          # opened before a maintainer assigned them by hand (then the desk posts no note of its
                          # own, trawl PR 173): it counts while it's still being worked on since this claim
-                         or parse(src.get("updated_at") or "1970-01-01T00:00:00Z") >= since)))
+                         or (parse(src.get("updated_at") or "1970-01-01T00:00:00Z") >= since
+                             # and it says it fixes this issue: a passing mention isn't someone working on it
+                             and (number is None or fixes(src, number))))))
                 and (src.get("user") or {}).get("login") == who
                 and (src.get("state") == "open" or pr.get("merged_at"))):
             return None, 0, ""
@@ -101,7 +109,7 @@ def check(repo, now, dry):
         n = issue["number"]
         events = list(pages(f"repos/{repo}/issues/{n}/timeline"))
         for who in [a["login"] for a in issue["assignees"]]:
-            what, days, marker = decide(events, who, now, repo.split("/")[0])
+            what, days, marker = decide(events, who, now, repo.split("/")[0], n)
             if what == "free":
                 if not dry:
                     # Look again right before acting: a new comment, pull request or reassignment since the first
@@ -111,7 +119,7 @@ def check(repo, now, dry):
                     if (fresh["state"] != "open" or who not in still
                             or LABEL not in [lb["name"] for lb in fresh.get("labels", [])]):
                         continue
-                    if decide(list(pages(f"repos/{repo}/issues/{n}/timeline")), who, now)[0] != "free":
+                    if decide(list(pages(f"repos/{repo}/issues/{n}/timeline")), who, now, repo.split("/")[0], n)[0] != "free":
                         continue
                     gh("-X", "DELETE", f"repos/{repo}/issues/{n}/assignees", data={"assignees": [who]})
                     others = [x for x in still if x != who]

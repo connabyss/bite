@@ -16,8 +16,12 @@ def copy(tmp_path):
     return tmp_path
 
 
-def test_the_room_move_is_in_place_today():
-    assert guard.gone() == [] and guard.main(off="") == 0
+def test_the_room_move_passes_when_its_marks_are_there(tmp_path):
+    # a copy, not the live checkout: an undo with FRONT_DESK_OFF on must pass the test jobs too (CodeRabbit, PR 440)
+    for name, mark in guard.KEPT.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"before\n{mark}\nafter\n", encoding="utf-8")
+    assert guard.gone(tmp_path) == [] and guard.main(tmp_path, off="") == 0
 
 
 def test_a_fake_revert_is_stopped_until_front_desk_is_off(tmp_path, capsys):

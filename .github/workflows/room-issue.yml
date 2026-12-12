@@ -61,6 +61,10 @@ jobs:
           # The whole robot name is literal: this repo, .github/workflows/, one plain file name. Nothing else gets
           # into the marker, the jq filter or the issue text.
           [ "$FILE" = ".github/workflows/$BASE" ] || { echo "odd robot: $ROBOT"; exit 1; }
+          # The robots that run the private robot room are ours to fix, not a stranger's: the room's board already
+          # lists them with their failed run, so no public issue (12-12: issue 441 filed the Robot manager here)
+          case "$BASE" in front-desk.yml|watchdog.yml|heartbeat.yml|room-issue.yml)
+            echo "$BASE runs the robot room: its board tracks it, so no public issue"; exit 0;; esac
           RUNS="^https://github\.com/${REPO//./\\.}/actions/runs/[0-9]+$"
           if [ -n "$RUN" ] && ! [[ "$RUN" =~ $RUNS ]]; then
             echo "odd run link: $RUN"; exit 1

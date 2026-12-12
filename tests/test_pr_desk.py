@@ -386,13 +386,6 @@ def test_the_workflow_never_runs_pull_request_code():
     assert "ref:" not in job and "persist-credentials: false" in job and "pr_desk.py" in job
 
 
-if __name__ == "__main__":
-    tests = [f for name, f in sorted(globals().items()) if name.startswith("test_") and callable(f)]
-    for t in tests:
-        t()
-    print(f"ok: pr desk, {len(tests)} checks")
-
-
 def test_no_taken_note_when_a_maintainer_already_gave_them_the_issue():
     # 12-12, bite issue 87: check-in assigned and welcomed a contributor, then their pull request got a robot
     # "Taken: ... is fixing this" on top: noise aimed at someone already greeted
@@ -419,9 +412,79 @@ def test_no_robot_note_once_a_maintainer_is_talking_to_them():
     assert [c for c in gh.said[31] if "Taken" in c["body"]] == []
 
 
+def test_a_maintainers_word_means_no_new_assignment_and_a_shared_one_stays():
+    # CodeRabbit on trawl PR 173: the desk assigned, then skipped its note because a maintainer had spoken, so no
+    # note recorded the assignment; and a second pull request with no note lost the shared one when the first closed
+    gh = FakeGH([pr()], {31: starter()})
+    gh.said[31] = [dict(OWNER_SAID, id=91)]
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.issues[31]["assignees"] == []
+    first, second = pr(), pr(n=8, created="2026-12-19T01:10:00Z")
+    gh = FakeGH([first], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)  # the first gets the desk's assignment and its note
+    gh.said[31].append(dict(OWNER_SAID, id=92, created_at="2026-12-19T01:30:00Z"))
+    gh.open = [first, second]
+    desk.sweep(gh, "connabyss", NOW)  # the second shares it, but the maintainer spoke: no note for it
+    first["state"], first["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [second], [first]
+    desk.sweep(gh, "connabyss", NOW + dt.timedelta(days=1))
+    assert gh.issues[31]["assignees"] == [{"login": "amy"}] and ("unassign", 31) not in gh.log
+    second["state"], second["closed_at"] = "closed", "2026-12-20T12:00:00Z"  # then the second closes too
+    gh.open, gh.closed = [], [first, second]
+    desk.sweep(gh, "connabyss", NOW + dt.timedelta(days=1))
+    assert gh.issues[31]["assignees"] == [] and ("unassign", 31) in gh.log  # the desk's assignment ends with it
+
+
+def test_a_second_pr_inherits_no_claim_once_the_issue_is_no_starter():
+    # CodeRabbit on trawl PR 173: a maintainer took the starter label off; a new claim would be refused, so a
+    # handed-down one is too, and the desk's assignment ends with the recorded pull request
+    first, second = pr(), pr(n=8, created="2026-12-19T01:10:00Z")
+    gh = FakeGH([first], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    gh.said[31].append(dict(OWNER_SAID, id=92, created_at="2026-12-19T01:30:00Z"))
+    gh.open = [first, second]
+    desk.sweep(gh, "connabyss", NOW)
+    gh.issues[31]["labels"] = []
+    first["state"], first["closed_at"] = "closed", "2026-12-19T12:00:00Z"
+    gh.open, gh.closed = [second], [first]
+    desk.sweep(gh, "connabyss", NOW + dt.timedelta(days=1))
+    assert gh.issues[31]["assignees"] == [] and desk.claim_mark(8) not in gh.said[31][-1]["body"]
+
+
 def test_muted_robots_post_nothing_and_assign_nobody(monkeypatch):
     # CH 12-12 "ok mute": the Greeter sets ROBOTS_QUIET while robots stay quiet toward outside contributors
     monkeypatch.setenv("ROBOTS_QUIET", "true")
     gh = FakeGH([pr(title="Update the README", body=TEMPLATE)], {31: starter()})
     desk.sweep(gh, "connabyss", NOW)
     assert [x for x in gh.log if x[0] in ("post", "edit", "unassign")] == [] and gh.issues[31]["assignees"] == []
+
+
+class _Env:
+    """monkeypatch.setenv for a run without pytest: puts the old values back after each test."""
+    def __init__(self):
+        self.old = {}
+
+    def setenv(self, key, value):
+        import os
+        self.old.setdefault(key, os.environ.get(key))
+        os.environ[key] = value
+
+    def undo(self):
+        import os
+        for key, value in self.old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+if __name__ == "__main__":  # at the very end, so every test above is collected (CodeRabbit, trawl PR 173)
+    import inspect
+    tests = [f for name, f in sorted(globals().items()) if name.startswith("test_") and callable(f)]
+    for t in tests:
+        env = _Env()
+        try:
+            t(env) if "monkeypatch" in inspect.signature(t).parameters else t()
+        finally:
+            env.undo()
+    print(f"ok: pr desk, {len(tests)} checks")

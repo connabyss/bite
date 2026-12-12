@@ -137,21 +137,22 @@ class _Patch:
         self.undo.append((obj, name, getattr(obj, name)))
         setattr(obj, name, value)
 
+    def setenv(self, key, value):
+        import os
+        self.undo.append((os.environ, key, os.environ.get(key)))
+        os.environ[key] = value
 
-if __name__ == "__main__":
-    import inspect
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            mp = _Patch()
-            fn(mp) if inspect.signature(fn).parameters else fn()
-            for obj, attr, old in reversed(mp.undo):
-                setattr(obj, attr, old)
-            print("ok", name)
+    def delenv(self, key, raising=True):
+        import os
+        self.undo.append((os.environ, key, os.environ.get(key)))
+        os.environ.pop(key, None)
 
 
 def test_the_footer_names_the_robot_a_stranger_can_find():
     # 12-11: the stale-claims workflow became the Greeter, so the old name would point at nothing
     assert "stale-claims workflow" not in sc.FOOTER and "greeter" in sc.FOOTER
+
+
 
 
 def test_an_older_pull_request_a_maintainer_assigned_them_for_counts_while_it_moves():
@@ -183,3 +184,37 @@ def test_muted_robots_only_say_what_they_would_do(monkeypatch):
     monkeypatch.setattr(sc, "check", lambda repo, now, dry: acted.append(dry) or [])
     sc.main()
     assert acted == [True]
+
+
+def test_an_older_pull_request_counts_only_if_it_says_it_fixes_the_issue():
+    # CodeRabbit on trawl PR 173: an old open pull request that only mentions the issue isn't working on it
+    mention = pr_event("2026-11-25")
+    mention["source"]["issue"].update(updated_at="2026-12-15T00:00:00Z", body="see #31 for context")
+    fixing = pr_event("2026-11-25")
+    fixing["source"]["issue"].update(updated_at="2026-12-15T00:00:00Z", body="Fixes #31")
+    assert sc.decide([ASSIGNED, mention], "alice", at(20), number=31)[0] == "nudge"
+    assert sc.decide([ASSIGNED, fixing], "alice", at(20), number=31)[0] is None
+
+
+
+def test_the_release_pass_checks_the_fixing_reference_against_its_own_issue(monkeypatch):
+    # check() must pass the issue's number on, or an old pull request that only mentions issue 1 keeps the claim
+    mention = pr_event("2026-11-25")
+    mention["source"]["issue"].update(updated_at="2026-12-10T00:00:00Z", body="see #1 for context")
+    stale = [ASSIGNED, mention, comment(sc.BOT, 8)]
+    calls = fake_github(monkeypatch, [stale, stale])
+    assert sc.check("x/y", at(11), dry=False) == [(1, "free", "alice")]
+    assert any("DELETE" in a for a, _ in calls)
+
+if __name__ == "__main__":  # at the very end, so every test is collected
+    import inspect
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            mp = _Patch()
+            fn(mp) if inspect.signature(fn).parameters else fn()
+            for obj, attr, old in reversed(mp.undo):
+                if isinstance(obj, dict):  # an environment variable
+                    obj.pop(attr, None) if old is None else obj.__setitem__(attr, old)
+                else:
+                    setattr(obj, attr, old)
+            print("ok", name)
