@@ -146,20 +146,39 @@ BADGE = "[![Bite-proof ✅](https://img.shields.io/badge/Bite--proof-%E2%9C%85-b
 
 def zero_ran(out: str) -> bool:
     """The runner said outright that it ran no test: unittest's "Ran 0 tests" (Python 3.11 still exits 0 on it) or
-    "NO TESTS RAN", pytest's "no tests ran in 0.01s"."""
+    "NO TESTS RAN", pytest's "no tests ran in 0.01s". Not a setUpClass that failed: that also says "Ran 0 tests",
+    but with FAILED (errors=1), and it noticed something."""
+    if re.search(r"^FAILED \(", out, re.M):
+        return False
     ran = [int(n) for n in re.findall(r"^Ran (\d+) tests? in ", out, re.M)]
     return bool(ran and not any(ran)) or bool(re.search(r"^NO TESTS RAN\b|^=*\s*no tests ran in [\d.]+s", out, re.M))
 
 
+QUIET_STEPS = {"cd", "pushd", "popd", "echo", "export", "set", "true", ":", "chdir"}  # can't exit 5 themselves
+
+
 def runs_pytest(cmd: str) -> bool:
-    """The test command runs pytest itself (`pytest`, `"/venv/bin/pytest" -q`, `python -m pytest`, `uv run pytest`),
-    not a script that only gets "pytest" as an argument: only then does exit code 5 mean no test was collected."""
-    last = re.split(r"&&|\|\||;", cmd)[-1]  # `cd sub && pytest`: the last command is the runner
-    try:
-        toks = [t.strip("\"'") for t in shlex.split(last, posix=False)]
-    except ValueError:
-        return False
-    toks = [t for t in toks if not re.fullmatch(r"[A-Za-z_]\w*=.*", t)]  # FOO=1 pytest
+    """The test command runs pytest itself (`pytest`, `"/venv/bin/pytest" -q`, `python -X utf8 -m pytest`,
+    `uv run pytest`), not a script that only gets "pytest" as an argument: only then does exit code 5 mean no test
+    was collected. In a chain (`cd sub && pytest`, `pytest && echo done`) every other step must be one that can't
+    be the one that exited 5."""
+    steps = [s for s in re.split(r"&&|\|\||;", cmd) if s.strip()]
+    found = False
+    for step in steps:
+        try:
+            toks = [t.strip("\"'") for t in shlex.split(step, posix=False)]
+        except ValueError:
+            return False
+        toks = [t for t in toks if not re.fullmatch(r"[A-Za-z_]\w*=.*", t)]  # FOO=1 pytest
+        if toks and toks[0].lower() in QUIET_STEPS:
+            continue
+        if found or not pytest_step(toks):
+            return False  # a second runner, or another command: which one exited 5 is unclear
+        found = True
+    return found
+
+
+def pytest_step(toks: list) -> bool:
     while len(toks) > 1 and toks[0].lower() in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye") and toks[1] == "run":
         toks = toks[2:]
     name = lambda t: re.split(r"[/\\]", t)[-1].lower()  # noqa: E731
@@ -169,12 +188,16 @@ def runs_pytest(cmd: str) -> bool:
         return True
     if not re.fullmatch(r"(?:python[\d.]*|py)(?:\.exe)?", name(toks[0])):
         return False
-    for i, t in enumerate(toks[1:], 1):
+    rest = iter(toks[1:])
+    for t in rest:
         if t == "-m":
-            return i + 1 < len(toks) and toks[i + 1] in ("pytest", "py.test")
+            return next(rest, "") in ("pytest", "py.test")
         if t.startswith("-m"):
             return t[2:] in ("pytest", "py.test")
-        if not t.startswith("-"):
+        if t in ("-X", "-W", "--check-hash-based-pycs"):
+            next(rest, None)  # the option's value, not a script name
+            continue
+        if not t.startswith("-") or t == "-c":
             return False  # python runner.py pytest: a script, not pytest
     return False
 

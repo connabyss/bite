@@ -30,15 +30,20 @@ def test_a_claim_test_that_ran_still_counts():
     out = "F\n======\nFAIL: test_total\n----\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n"
     assert not recent.claim_ran_nothing([0], "python3 -m unittest", [(1, out), (1, out)])
     assert not recent.claim_ran_nothing([0], "python3 -m unittest", [(0, "Ran 2 tests in 0.0s\n\nOK\n")] * 2)
+    # a claim asserted in setUpClass that fails: "Ran 0 tests" too, but it failed, so the judge must see it
+    setup = "E\n======\nERROR: setUpClass (test_bite_claim.TestClaim)\nAssertionError\n----\nRan 0 tests in 0.001s\n\nFAILED (errors=1)\n"
+    assert not recent.claim_ran_nothing([0], "python3 -m unittest", [(1, setup), (1, setup)])
 
 
 def test_only_pytest_itself_makes_exit_5_mean_no_tests():
     for cmd in ('"/tmp/my venv/bin/pytest" -q', "pytest", "py.test -x", "python3 -m pytest -q", "python -mpytest",
                 r'"C:\Program Files\Python\python.exe" -m pytest', "uv run pytest", "poetry run pytest -q",
-                "FOO=1 pytest", "cd sub && python -m pytest"):
+                "FOO=1 pytest", "cd sub && python -m pytest", "python -X utf8 -m pytest", "python3 -W error -m pytest",
+                "python -Xdev -m pytest", "pytest && echo done", "cd sub; pytest -q"):
         assert recent.runs_pytest(cmd), cmd
     for cmd in ("python runner.py pytest", "python3 run_pytest_suite.py", "make test", "npm test",
-                "python -m unittest", "tox -e pytest", "python -c 'import pytest'", ""):
+                "python -m unittest", "tox -e pytest", "python -c 'import pytest'", "",
+                "python runner.py && pytest", "pytest && python check.py", "python -X utf8 runner.py pytest"):
         assert not recent.runs_pytest(cmd), cmd
 
 
