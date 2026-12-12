@@ -303,7 +303,8 @@ def run(clerk, repo):
         if done.get(f"l{it['number']}") != stamp:
             question = f"{it.get('title') or ''}\n{it.get('body') or ''}".strip()  # a title alone can be the question
             asks.append((f"l{it['number']}", stamp, it["number"], question, it["user"]["login"]))
-    for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open"):
+    # muted (CH 12-12): no uninvited comments on outside contributors' pull requests
+    for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open") if clerk.cfg.get("outside_comments", True) else []:
         user = pr.get("user") or {}
         if (pr.get("draft") or user.get("type") == "Bot" or user.get("login") in (OWNER, me)
                 or pr["updated_at"] < st["since"] or done.get(f"p{pr['number']}") == pr["head"]["sha"]):

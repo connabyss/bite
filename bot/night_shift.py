@@ -335,7 +335,8 @@ def run(cfg, state, now, log, token_for, clock=time.time, issue_token_for=None, 
     owner = str((cfg.get("night_shift_issue") or {}).get("repo", "")).split("/")[0].lower()
     lines += night_suggest.run(lambda r: MergeOnly(token_for(r), {}), handoff.get("suggest", []), st, owner, NEVER,
                                dry_run, log, stopped)
-    for repo in handoff["holding_reply_repos"]:
+    # muted (CH 12-12): no holding replies, which land on outside contributors' items; the daily note lists them
+    for repo in handoff["holding_reply_repos"] if cfg.get("outside_comments", True) else []:
         try:
             lines += hold(MergeOnly(issues(repo), {}), repo, dry_run, log, stopped)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:

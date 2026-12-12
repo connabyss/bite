@@ -1466,3 +1466,9 @@ def test_muted_night_clerk_puts_no_card_on_an_outside_contributors_pull_request(
         return gh.writes
     assert run("aaqib", False) == []
     assert run("connabyss", False)  # the maintainer's own pull request still gets it
+
+
+def test_muted_night_clerk_labels_no_outside_contributors_issue():
+    gh = FakeGitHub(issues=[issue(), issue(10, login="connabyss")])
+    clerk(gh, FakeBrain(local={"labels": ["bug"]}), outside_comments=False).run()
+    assert gh.writes == [("POST", "/repos/connabyss/bite/issues/10/labels", {"labels": ["bug"]})]

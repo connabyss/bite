@@ -986,6 +986,9 @@ class Clerk:
     def label(self, repo, it):
         if it.get("labels"):
             return True  # someone already labeled it
+        if not self.cfg.get("outside_comments", True) and (it.get("user") or {}).get("login", "").lower() != str(
+                self.cfg.get("owner") or "connabyss").lower():
+            return True  # muted (CH 12-12): a person sorts outside contributors' issues, not the robot
         if not self.brain.local_up():
             return False
         allowed = self.cfg["labels_allowed"] + self.cfg.get("labels_extra", {}).get(repo, [])
