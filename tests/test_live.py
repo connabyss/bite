@@ -361,3 +361,25 @@ def test_an_answer_is_saved_under_the_command_the_check_really_ran(tmp_path, mon
     r = live.check(root, breaks=False)
     ran = live.policy(root, real(root))  # the settings the check ran with: its first read
     assert r["key"] == live.fingerprint(root, "HEAD", live.changed(root, "HEAD"), ran) + "-", r
+
+
+def test_a_small_break_that_hides_every_test_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: a break that makes unittest find no test ("Ran 0 tests", NO TESTS RAN, exit 5) said
+    # nothing about the tests, but the small-breaks loop only looked for an empty run when the run passed
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "text = Path('cart.py').read_text()\n"
+        f"if text == {FIXED!r}:\n"
+        "    print('Ran 1 test in 0.001s'); print(); print('OK')\n"
+        f"elif text == {CODE!r}:\n"
+        "    print('FAIL: test_discount'); print('Ran 1 test in 0.001s'); print(); print('FAILED (failures=1)'); sys.exit(1)\n"
+        "else:\n"
+        "    print('Ran 0 tests in 0.000s'); print(); print('NO TESTS RAN'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    m = r.get("mutants") or {}
+    assert m.get("tried", 0) == 0 and m.get("caught", 0) == 0 and m.get("broken", 0) > 0, r

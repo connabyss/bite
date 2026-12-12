@@ -1029,12 +1029,14 @@ def unittest_only(tests, root: Path) -> bool:
 
 
 def pytest_installed(py: str) -> bool:
-    """Whether this Python can import pytest (the command Bite would run). Run isolated from a temp folder, so a
-    pytest.py in the caller's folder or on PYTHONPATH can't answer or run."""
+    """Whether this Python can import pytest (the command Bite would run). Run from a temp folder with -E, so a
+    pytest.py in the caller's folder or on PYTHONPATH can't answer or run, while a pytest installed in the user's
+    own site folder (pip install --user) still counts, as it does when the tests run."""
     try:
         with tempfile.TemporaryDirectory() as empty:  # a fresh private folder: nobody else's pytest.py can be in it
-            # -I: isolated, so no PYTHONPATH or user site folder (which a project could point at) runs on import
-            return subprocess.run([py, "-I", "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
+            # -E: no PYTHONPATH or other PYTHON* settings (which a project could point at); not -I, which would
+            # also hide the user site folder the real test run can use
+            return subprocess.run([py, "-E", "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
