@@ -44,7 +44,7 @@ on:
       job:
         description: "Which job to run by hand (all: every one)"
         type: choice
-        default: all
+        default: hello-and-thanks
         options: [all, hello-and-thanks, pr-desk, seats, stale-claims, feedback-followup]
 
 permissions: {}
