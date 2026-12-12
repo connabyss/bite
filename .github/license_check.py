@@ -4,9 +4,15 @@ No AI involved. Set the repository variable LICENSE_CHECK_OFF to true to stop it
 
 import importlib.metadata
 
-ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0"}
+ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0", "MPL-2.0"}
 
-CLASSIFIER_MAP = {"MIT License": "MIT", "Apache Software License": "Apache-2.0", "ISC License (ISCL)": "ISC", "Python Software Foundation License": "PSF-2.0",
+ALIASES = {
+    "apache 2.0": "Apache-2.0",
+    "apache license 2.0": "Apache-2.0",
+    "apache software license": "Apache-2.0",
+    "mit license": "MIT",
+    "isc license (iscl)": "ISC",
+    "python software foundation license": "PSF-2.0",
 }
 
 
@@ -15,10 +21,12 @@ def is_allowed(expression, allowed=ALLOWED):
     allowed_lower = {item.lower() for item in allowed}
     expr_lower = expression.lower()
 
-    choices = expr_lower.split(" or ")
-
-    for choice in choices:
-        parts = [part.strip() for part in choice.split(" and ")]
+    for choice in expr_lower.split(" or "):
+        parts = [
+            (ALIASES.get(p) or p).lower()
+            for part in choice.split(" and ")
+            if (p := part.strip())
+        ]
         if all(part in allowed_lower for part in parts):
             return True
 
@@ -32,7 +40,6 @@ def license_from_metadata(meta):
         return expr.strip()
 
     lic = meta.get("license")
-    
     if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
         return lic.strip()
 
@@ -40,8 +47,9 @@ def license_from_metadata(meta):
     for classifier in meta.get("classifiers") or []:
         if classifier.startswith(prefix):
             name = classifier[len(prefix):].strip()
-            if name in CLASSIFIER_MAP:
-                return CLASSIFIER_MAP[name]
+            mapped = ALIASES.get(name.lower())
+            if mapped is not None:
+                return mapped
 
     return None
 

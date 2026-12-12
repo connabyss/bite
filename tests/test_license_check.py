@@ -89,3 +89,10 @@ def test_a_whole_license_text_is_ignored_and_the_classifier_is_used():
 def test_no_license_information_gives_none():
     meta = {"expression": None, "license": None, "classifiers": []}
     assert lc.license_from_metadata(meta) is None
+
+
+def test_common_spellings_of_allowed_licenses_are_understood():
+    found = {"a": "Apache 2.0", "b": "MIT License", "c": "Apache Software License"}
+    bad, unknown = lc.judge(found)
+    assert bad == []
+    assert unknown == []
