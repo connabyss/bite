@@ -390,11 +390,17 @@ def ignored(cfg, page, f):
     return None
 
 
+AVATARS = "avatars.githubusercontent.com"
+
+
 def picture_counts(im):
     """Whether a picture on the page gets checked. Faded-out or undrawn ones never do. A picture that didn't load
-    always does, whatever its size: it shrinks to its alt text, and with an empty alt and no size it is 0 px wide."""
+    always does, whatever its size: it shrinks to its alt text, and with an empty alt and no size it is 0 px wide.
+    Contributors' GitHub profile photos never do: they hold no text of ours and change whenever their owner likes."""
     if im.get("opacity", 1) < 0.05 or not im.get("drawn", True):
         return False
+    if any(urllib.parse.urlparse(im.get(k) or "").hostname == AVATARS for k in ("src", "url")):  # people's profile photos: GitHub serves them live
+        return False  # and anyone can change theirs, so a contributor's photo would wobble a README's result run to run
     return bool(im.get("broken")) or im["rect"][2] >= 80 and im["rect"][3] >= 24
 
 
