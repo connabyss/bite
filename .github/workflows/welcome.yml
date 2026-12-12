@@ -365,7 +365,7 @@ jobs:
           PY
 
   pr-desk:
-    if: github.repository_owner == 'connabyss' && (github.event_name != 'issues' && (github.event_name != 'schedule' || github.event.schedule == '41 * * * *')) && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'pr-desk')
+    if: github.repository_owner == 'connabyss' && (github.event_name != 'issues' && (github.event_name != 'schedule' || github.event.schedule == '41 * * * *')) && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'pr-desk') && vars.PR_DESK_OFF != 'true'
     concurrency:
       group: pr-desk
       cancel-in-progress: false
@@ -384,7 +384,7 @@ jobs:
         run: python3 .github/pr_desk.py
 
   feedback-followup:
-    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '41 * * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'feedback-followup')
+    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '41 * * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'feedback-followup') && vars.FEEDBACK_OFF != 'true'
     concurrency:
       group: feedback-followup
       cancel-in-progress: false
@@ -431,7 +431,7 @@ jobs:
           retention-days: 7
 
   stale-claims:
-    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'stale-claims')
+    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'stale-claims') && vars.STARTER_SHELF_OFF != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
