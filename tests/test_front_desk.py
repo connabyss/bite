@@ -189,8 +189,10 @@ def test_a_ring_that_fails_is_tried_again_and_probation_rings_nobody():
     body, ring = fd.run(working, False, False, now=NOW, ring_on=True)
     assert working.rang == [999] and len(list(json.loads(fd.STATE_RE.search(body).group(1))["rung"].values())[0]) == 1
     quiet = FakeDesk(ring_works=True)
-    fd.run(quiet, False, False, now=NOW, ring_on=False)
-    assert quiet.rang == []  # FRONT_DESK_RING not true: log only
+    body, _ = fd.run(quiet, False, False, now=NOW, ring_on=False)
+    assert quiet.rang == []  # FRONT_DESK_RING false: log only
+    # CodeRabbit on PR 448: a wait seen in probation isn't used up, so it still rings once the bell is on
+    assert list(json.loads(fd.STATE_RE.search(body).group(1))["rung"].values()) == [[]]
 
 
 def test_the_board_says_all_quiet_and_keeps_its_stamp_when_nothing_changed():
@@ -979,6 +981,12 @@ def test_the_office_picture_is_stored_once_and_its_broken_robots_are_named_under
     assert "- New robots: [bite new.yml](n) (not on a desk yet" in md
     again, _ = fd.office_block(room, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
     assert len(room.puts) == 1 and again == md  # nothing changed: nothing stored again
+    # CodeRabbit on PR 448: the same picture saved at an old private-room link moves to the team branch once
+    room_link = [saved[0], f"https://raw.githubusercontent.com/{fd.ROOM}/abc/office/office.png"]
+    moved_md, moved = fd.office_block(room, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": room_link})
+    assert len(room.puts) == 2 and moved[1].startswith(f"https://raw.githubusercontent.com/{fd.HOME}/c2/")
+    assert fd.ROOM not in moved_md
+    room.puts.pop()
     md3, _ = fd.office_block(room, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
     assert len(room.puts) == 2 and room.puts[1][2]["sha"] == "old"  # repos unreadable: a new NO DATA picture
     assert "couldn't read everything" in md3 and "**For CH: ?**" in md3
@@ -1057,3 +1065,18 @@ def test_a_big_state_is_squeezed_so_the_board_fits_in_one_issue():
     assert len(body) < 65536 and fd.unpack_state(fd.STATE_RE.findall(body)[-1]) == big
     small = {"noted": "2026-12-12"}
     assert fd.pack_state(small) == '{"noted": "2026-12-12"}' and fd.unpack_state("z:not base64!") == {}
+
+
+def test_a_new_ring_deletes_only_the_desks_own_old_rings():
+    # CodeRabbit on PR 448: another bot (or a person) quoting the ring marker keeps its comment
+    desk = object.__new__(fd.Desk)
+    desk.errors, calls = [], []
+    old = [{"id": 1, "body": fd.RING_MARK + " old", "user": {"login": "connabyss-bots[bot]"}},
+           {"id": 2, "body": fd.RING_MARK + " older", "user": {"login": "github-actions[bot]"}},
+           {"id": 3, "body": fd.RING_MARK + " quoted", "user": {"login": "coderabbitai[bot]"}},
+           {"id": 4, "body": "no marker", "user": {"login": "connabyss-bots[bot]"}}]
+    desk.pages = lambda path: old
+    desk.call = lambda method, path, body=None: calls.append((method, path))
+    desk.ring(6, ["- bite PR 5: waited 3 min"], "board", fd.ROOM)
+    assert calls[0] == ("POST", f"/repos/{fd.ROOM}/issues/6/comments")
+    assert sorted(p for m, p in calls if m == "DELETE") == [f"/repos/{fd.ROOM}/issues/comments/{i}" for i in (1, 2)]

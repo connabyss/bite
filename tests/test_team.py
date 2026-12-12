@@ -683,7 +683,7 @@ def test_a_missed_job_inside_a_busy_robot_stays_on_the_board_beside_the_office()
     assert "stale-claims job hasn't run" in table and "last ran 3 days ago" not in table
 
 
-def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
+def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board(capsys):
     # 12-12 (CH: "when would those have been addressed"): the bell never rang (no doorbell, FRONT_DESK_RING unset).
     # It lives in the private room now, so a ring adds nothing public and may link the room's own board.
     now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
@@ -709,6 +709,8 @@ def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
     fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room, bell=room)
     assert room.bell_home == fd.ROOM and room.rang[:3] == (fd.ROOM, 3, f"https://github.com/{fd.ROOM}/issues/1")
     assert "bite PR 5" in room.rang[3][0] and not getattr(public, "public_bell", False)
+    out = capsys.readouterr().out  # the job log is public: a room ring prints a count, never who waits
+    assert "rang the room's doorbell for 1 wait(s)" in out and "bite PR 5" not in out
     # CodeRabbit on PR 448: without the bell's own token the board's token can't read pull requests, so it tries the
     # public doorbell instead, and a ring that went nowhere stays due for the next pass
     public2, room2 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
