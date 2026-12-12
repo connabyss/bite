@@ -92,7 +92,9 @@ Bite names that fix, so you can tell your AI: "add a test that fails without thi
 > **You decide that:** whether to add the missing test, or leave it because the change didn't need one (a rename,
 > a tidy-up). A ✅ means a test would catch that fix breaking. It doesn't prove the code has no other bugs.
 
-Works with pytest, npm test, deno test, cargo test, go test, dotnet test, Maven and Gradle (Java and Kotlin).
+Works with: Python (pytest, or the built-in unittest: Bite notices and runs it for you, no setup needed),
+JavaScript and TypeScript (npm test, Deno), Rust (cargo test), Go (go test), .NET (dotnet test), Java and Kotlin
+(Maven, Gradle).
 Full list: [SUPPORTS.md](https://github.com/connabyss/bite/blob/main/SUPPORTS.md).
 How Bite differs from coverage and mutation testing: [Bite, mutmut and coverage](https://github.com/connabyss/bite/blob/main/docs/comparison.md).
 
@@ -298,7 +300,7 @@ Monthly sponsors: none yet. Be the first.
 
 Also by me:
 
-- [Past Forever](https://github.com/connabyss/past-forever), a language that runs infinite loops to the end in 10-adic arithmetic and proves each answer it prints.
-- [Trawl](https://github.com/connabyss/trawl), a small language for hunting patterns in the integers, with a native compiler.
+- [Past Forever](https://github.com/connabyss/past-forever), a language for loops that never end: it tells you where their last digits end up, and proves each answer it prints.
+- [Trawl](https://github.com/connabyss/trawl), a small language for hunting patterns in whole numbers. It runs in your browser, or compiled to fast machine code.
 
 MIT licensed.

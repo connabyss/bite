@@ -144,10 +144,77 @@ ROAST = [False]  # --roast: the same results, worded a little more gently
 BADGE = "[![Bite-proof ✅](https://img.shields.io/badge/Bite--proof-%E2%9C%85-black)](https://github.com/connabyss/bite)"
 
 
+def zero_ran(out: str) -> bool:
+    """The runner said outright that it ran no test: unittest's "Ran 0 tests" (Python 3.11 still exits 0 on it) or
+    "NO TESTS RAN", pytest's "no tests ran in 0.01s". Not a setUpClass that failed: that also says "Ran 0 tests",
+    but with FAILED (errors=1), and it noticed something."""
+    if re.search(r"^FAILED \(", out, re.M):
+        return False
+    ran = [int(n) for n in re.findall(r"^Ran (\d+) tests? in ", out, re.M)]
+    return bool(ran and not any(ran)) or bool(re.search(r"^NO TESTS RAN\b|^=*\s*no tests ran in [\d.]+s", out, re.M))
+
+
+QUIET_STEPS = {"cd", "pushd", "popd", "echo", "export", "set", "true", ":", "chdir"}  # can't exit 5 themselves
+
+
+def runs_pytest(cmd: str) -> bool:
+    """The test command runs pytest itself (`pytest`, `"/venv/bin/pytest" -q`, `python -X utf8 -m pytest`,
+    `uv run pytest`), not a script that only gets "pytest" as an argument: only then does exit code 5 mean no test
+    was collected. In a chain (`cd sub && pytest`, `pytest && echo done`) every other step must be one that can't
+    be the one that exited 5."""
+    steps = [s for s in re.split(r"&&|\|\||;", cmd) if s.strip()]
+    found = False
+    for step in steps:
+        try:
+            toks = [t.strip("\"'") for t in shlex.split(step, posix=False)]
+        except ValueError:
+            return False
+        toks = [t for t in toks if not re.fullmatch(r"[A-Za-z_]\w*=.*", t)]  # FOO=1 pytest
+        if toks and toks[0].lower() in QUIET_STEPS:
+            continue
+        if found or not pytest_step(toks):
+            return False  # a second runner, or another command: which one exited 5 is unclear
+        found = True
+    return found
+
+
+def pytest_step(toks: list) -> bool:
+    while len(toks) > 1 and toks[0].lower() in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye") and toks[1] == "run":
+        toks = toks[2:]
+    name = lambda t: re.split(r"[/\\]", t)[-1].lower()  # noqa: E731
+    if not toks:
+        return False
+    if re.fullmatch(r"py\.?test(?:\.exe)?", name(toks[0])):
+        return True
+    if not re.fullmatch(r"(?:python[\d.]*|py)(?:\.exe)?", name(toks[0])):
+        return False
+    rest = iter(toks[1:])
+    for t in rest:
+        if t == "-m":
+            return next(rest, "") in ("pytest", "py.test")
+        if t.startswith("-m"):
+            return t[2:] in ("pytest", "py.test")
+        if t in ("-X", "-W", "--check-hash-based-pycs"):
+            next(rest, None)  # the option's value, not a script name
+            continue
+        if not t.startswith("-") or t == "-c":
+            return False  # python runner.py pytest: a script, not pytest
+    return False
+
+
+def ran_none(cmd: str, run: dict) -> bool:
+    """A failed run that says no test ran at all (not a test that failed). A run that timed out, or one with no
+    summary (a build that broke), isn't that: only what says outright that no test ran."""
+    out = run.get("out") or ""
+    return not run.get("ok") and not run.get("fails") and not run.get("hung") and bool(
+        run.get("count") == 0 or RAN_NOTHING.search(out) or all_skipped(out) or zero_ran(out)
+        or (runs_pytest(cmd) and run.get("rc") == 5))  # pytest's "no tests collected" exit, even with a warning
+
+
 def ran_nothing(cmd: str, out: str) -> bool:
     """A run that passed without running any test (dotnet test on a project that isn't a test project, a filter
-    that matched nothing) shows nothing about the code."""
-    if RAN_NOTHING.search(out) or all_skipped(out):
+    that matched nothing, unittest finding no test) shows nothing about the code."""
+    if RAN_NOTHING.search(out) or all_skipped(out) or zero_ran(out):
         return True
     if re.search(r"\bdotnet(\.exe)?\s+test\b", cmd):
         return not re.search(r"Total(?: tests)?:\s*[1-9]", out)
@@ -1351,6 +1418,10 @@ def check_undo(root: Path, c: dict, cfg) -> str:
             if undone.get("shared") and (QUICK[0] or bite.load_failure(undone["out"])):
                 undone = run_tests(fcfg, folder, alone=True)
         keep_output(root, c, "with the change taken out" + (" (only this commit's own tests)" if fast else ""), undone)
+        if ran_none(bite.tests_cmd(fcfg), undone) or (undone["ok"] and zero_ran(undone["out"])):
+            # with the change out the tests weren't found at all (it took out a package's __init__.py, say): that's
+            # no answer, not a test that noticed
+            return "with the change taken out, no tests ran"
 
         def flag():  # would be flagged: first rule out the usual harmless reasons
             if c.get("skip"):
@@ -2182,6 +2253,12 @@ def jvm_claim_command(cmd: str, rel: str, folder: Path) -> str:
     return f'{cmd} --tests "*BiteClaim*"'
 
 
+def claim_ran_nothing(ok_codes, cmd: str, outs) -> bool:
+    """A claim test run that tested nothing: it passed without running a test, or the runner said it found none
+    (unittest skips a bare `def test_...`, and Python 3.12 exits 5 on that). Such a run neither holds nor fails."""
+    return any((rc in ok_codes or zero_ran(out)) and ran_nothing(cmd, out) for rc, out in outs)
+
+
 def run_claim(cfg, folder: Path, test_rel: str, test_src: bytes, cmd: str) -> tuple:
     """(exit code, output) of the claim test placed into this copy, run by Bite itself."""
     t = folder / test_rel
@@ -2225,7 +2302,7 @@ def try_claim(root: Path, c: dict, cfg, budget: float) -> dict:
             outs.append(run_claim(cfg, f, rel, src, cmd))
         finally:
             shutil.rmtree(f.parent, ignore_errors=True)
-    if any(rc in cfg.ok_codes and ran_nothing(cmd, out) for rc, out in outs):
+    if claim_ran_nothing(cfg.ok_codes, cmd, outs):
         res["status"] = "test didn't load or timed out"
         return res
     if any(rc in cfg.ok_codes for rc, _ in outs):

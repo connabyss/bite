@@ -180,3 +180,184 @@ def test_typo_of_since_option_errors_with_exit_code_2(capsys):
 def test_since_with_nothing_after_it_errors_with_exit_code_2(capsys):
     assert live.main(["--since"]) == 2
     assert capsys.readouterr().out == "Bite: --since needs a commit or branch after it, like bite live --since main.\n"
+
+
+def test_no_tests_found_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: if taking the change out leaves the runner finding no tests at all ("Ran 0 tests",
+    # "NO TESTS RAN"), that run failed, but no test noticed anything, so it isn't a ✅.
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('Ran 1 test in 0.001s'); print('OK')\n"
+        "else:\n"
+        "    print('Ran 0 tests in 0.000s'); print('NO TESTS RAN'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_answers_cached_before_the_no_tests_ran_fix_are_not_reused(tmp_path):
+    # A Stop hook may have cached "guarded" for a run where no tests were found with the change out. The policy
+    # part of the cache key moved past "2", so those old answers are checked again instead of reused.
+    assert live.policy(make(tmp_path)).split(":")[0] not in ("", "1", "2")
+
+
+def test_a_setup_that_fails_with_the_change_out_still_counts_as_noticed(tmp_path):
+    # unittest's setUpClass failing runs no test methods ("Ran 0 tests") but reports FAILED (errors=1): that
+    # failure came from taking the change out, so it's a catch, not "no tests ran".
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('Ran 1 test in 0.001s'); print('OK')\n"
+        "else:\n"
+        "    print('ERROR: setUpClass (test_cart.T)'); print('Ran 0 tests in 0.000s'); print('FAILED (errors=1)')\n"
+        "    sys.exit(1)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    assert live.check(root)["status"] in ("guarded", "survivors"), "a test noticed: not \"cant\""
+
+
+def test_pytest_finding_no_tests_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: pytest's own empty run says "no tests ran in 0.00s" and exits 5, with no count.
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('no tests ran in 0.00s'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_pytest_empty_run_with_a_warning_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: an empty pytest run that also warns sums up as "1 warning in 0.01s", not
+    # "no tests ran", and still exits 5 (no tests collected). That exit alone means no test ran.
+    root = make(tmp_path)
+    (root / "pytest.py").write_text(  # stands in for pytest: `python -m pytest` finds it first in the project
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('1 warning in 0.01s'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} -m pytest\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_a_wrapper_named_like_pytest_that_exits_5_still_counts_as_noticed(tmp_path):
+    # CodeRabbit on PR 436: only pytest itself promises that exit 5 means "no tests collected". A wrapper
+    # script that merely has pytest in its name and exits 5 on a failed test still noticed the change.
+    root = make(tmp_path)
+    (root / "run_pytest_suite.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('the totals are wrong'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} run_pytest_suite.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root, breaks=False)
+    assert r["status"] == "guarded", r
+
+
+def maven_project(tmp_path):
+    root = make(tmp_path)
+    (root / ".bite.ini").write_text("[kit]\ntest_command = mvn -q test\n")
+    java = root / "src" / "main" / "java" / "Cart.java"
+    java.parent.mkdir(parents=True)
+    java.write_text("class Cart { int total(int p) { return p; } }\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "maven")
+    java.write_text("class Cart { int total(int p) { return Math.max(0, p); } }\n")
+    return root
+
+
+def check_with_runs(root, second):
+    calls = []
+
+    def run(cfg, folder):
+        calls.append(1)
+        if len(calls) == 1:
+            return {"ok": True, "why": "", "fails": [], "count": None, "secs": 1, "rc": 0,
+                    "out": "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"}
+        return second
+    with patch.object(live.bite, "run_tests", run), patch.object(live.recent, "preflight", lambda cfg: ""):
+        return live.check(root, breaks=False)
+
+
+def test_a_build_that_breaks_with_the_change_out_still_counts_as_noticed(tmp_path):
+    # CodeRabbit on PR 436: Maven printing no "Tests run:" is no proof that no test ran. With the change taken
+    # out the build broke, which is the tests noticing, as before the no-tests-ran fix.
+    r = check_with_runs(maven_project(tmp_path), {"ok": False, "why": "exit 1", "fails": [], "count": None,
+                                                   "out": "[INFO] BUILD FAILURE\n", "secs": 2, "rc": 1})
+    assert r["status"] == "guarded", r
+
+
+def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
+    # CodeRabbit on PR 436: a run cut off by the time limit may never print its summary, so an output that looks
+    # empty says nothing about whether tests ran. It keeps the old hang verdict: noticed.
+    r = check_with_runs(maven_project(tmp_path), {"ok": False, "why": "timed out after 60s", "fails": [],
+                                                   "count": None, "out": "No tests found for given includes\n",
+                                                   "hung": True, "secs": 60})
+    assert r["status"] == "guarded", r
+
+
+def test_a_cached_answer_is_not_reused_after_the_test_command_changes(tmp_path):
+    # the guessed runner can switch (pytest installed later): the cache key carries the command
+    root = make(tmp_path)
+    before = live.policy(root)
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} -m unittest\n")
+    assert live.policy(root) != before
+
+
+def test_every_test_skipped_with_the_change_out_still_sends_it_back(tmp_path):
+    # a passing run with every test skipped never noticed the change: it stays "no test noticed" (send-back,
+    # exit 1), as before the no-tests-ran fix, not "couldn't check"
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "from pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('3 skipped in 0.01s')\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    assert live.check(root)["status"] == "unguarded"
+
+
+def test_an_answer_is_saved_under_the_command_the_check_really_ran(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: the check read the settings, then read them again for the cache key. If pytest got
+    # installed in between, a unittest answer was saved under the pytest key and reused later.
+    root = make(tmp_path)
+    (root / "cart.py").write_text(FIXED)
+    real, calls = live.repo.load_cfg, []
+
+    def load(folder, *a, **k):
+        cfg = real(folder, *a, **k)
+        calls.append(1)
+        if len(calls) > 1:  # every read after the first guesses another runner
+            cfg.test_cmd = cfg.test_cmd + " --other-runner"
+        return cfg
+    monkeypatch.setattr(live.repo, "load_cfg", load)
+    r = live.check(root, breaks=False)
+    ran = live.policy(root, real(root))  # the settings the check ran with: its first read
+    assert r["key"] == live.fingerprint(root, "HEAD", live.changed(root, "HEAD"), ran) + "-", r

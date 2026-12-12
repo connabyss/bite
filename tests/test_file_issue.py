@@ -131,3 +131,27 @@ def test_the_machine_room_files_its_starter_issue_through_the_shared_limit():
     flow = (ROOT / ".github" / "workflows" / "room-issue.yml").read_text(encoding="utf-8")
     assert "python3 .github/file_issue.py" in flow and "--who contributor" in flow
     assert "gh issue create" not in flow and "sparse-checkout: .github/file_issue.py" in flow
+
+
+def test_the_robots_that_run_the_room_never_get_a_public_issue(tmp_path):
+    # 12-12: the Machine Room filed "Fix the Robot manager robot" as a public starter issue (bite issue 441); the
+    # room's own board already tracks it, and a stranger can't fix it
+    import os
+    import shutil
+    import subprocess
+    if os.name == "nt" or not shutil.which("bash"):  # the workflow runs on Linux; Windows has no shebang PATH tools
+        return
+    flow = (ROOT / ".github" / "workflows" / "room-issue.yml").read_text(encoding="utf-8")
+    script = flow.split("        run: |\n", 1)[1]
+    script = "\n".join(line[10:] for line in script.splitlines())
+    (tmp_path / "gh").write_text("#!/bin/sh\necho called >> \"$(dirname \"$0\")/calls\"\necho 0\n", encoding="utf-8")
+    (tmp_path / "gh").chmod(0o755)
+
+    def run(base):
+        env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", REPO="connabyss/bite",
+                   ROBOT=f"connabyss/bite/.github/workflows/{base}", NAME="Robot", WHAT="", RUN="")
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path)
+    got = run("front-desk.yml")
+    assert got.returncode == 0 and "robot room" in got.stdout and not (tmp_path / "calls").exists()
+    run("fuzz.yml")  # any other robot still goes on to look for an issue that covers it
+    assert (tmp_path / "calls").exists()

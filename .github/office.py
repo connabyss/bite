@@ -290,6 +290,9 @@ def your_desk(p, x, y, needs):
     p.text(x + (42 - text_width(label)) // 2, y + 21, label, AMBER if needs else MINT)
 
 
+CHALK = (150, 170, 150)
+
+
 def doorway(p, x0, guests, known=True):
     """Whoever is waiting on a reply from us. guests: [(number, hours waited)]; hours None = not known. The three
     who waited longest stand in the doorway, oldest first (not known counts as oldest), each with how long on a
@@ -321,6 +324,9 @@ def doorway(p, x0, guests, known=True):
         sx = x0 + 44 - text_width(sign)
         p.rect(sx - 1, 3, sx + text_width(sign), 9, AMBER)
         p.text(sx, 4, sign, OUT)
+    if known and not guests:  # an empty blackboard reads unfinished: say so in chalk
+        for line, y in (("ALL", 9), ("CAUGHT UP", 17)):
+            p.text(x0 + (48 - text_width(line)) // 2, y, line, CHALK)
     label = f"WAITING: {len(guests)}" if known else "WAITING: ?"
     p.text(x0 + (48 - text_width(label)) // 2, 31, label, INK if guests else DIM)
 
@@ -372,6 +378,11 @@ def job_name(path):
     return f"github:{name}" if path.startswith("dynamic/") else name
 
 
+# side projects CH isn't working on (12-12: "honestly dont really care very much about these"): their robots run
+# only by hand, so they're left off the office instead of standing in "not on a desk yet"
+IGNORED_REPOS = {"connabyss/above-your-pay-grade"}
+
+
 def sort_robots(rows):
     """rows: [(repo, job, state, url)] for EVERY robot the manager read this pass, not just the ones shown.
     Returns (crews, boss, trouble):
@@ -381,11 +392,15 @@ def sort_robots(rows):
       (counted as broke), and any job not on a desk, worst first, to list under the picture by name with a link."""
     worst, trouble = {d: "nodata" for d in DESKS}, []
     for repo, job, state, url in rows:
+        if repo in IGNORED_REPOS:
+            continue
         desk = DESK_OF.get(job, "MANAGER")
         if state not in WORST:
             state = "broke"
-        if worst[desk] == "nodata" or WORST[state] > WORST[worst[desk]]:
-            worst[desk] = state
+        shown = state if job in DESK_OF or WORST[state] >= WORST["late"] else "late"  # a robot with no desk is the
+        # manager's to sort out, so it raises the manager's hand: every robot counted in trouble shows in the picture
+        if worst[desk] == "nodata" or WORST[shown] > WORST[worst[desk]]:
+            worst[desk] = shown
         if state in ("late", "broke") or job not in DESK_OF:
             trouble.append((desk, repo, job if job in DESK_OF else f"{job} (not on a desk yet)", state, url))
     trouble.sort(key=lambda t: -WORST[t[3]])
