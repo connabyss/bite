@@ -101,6 +101,7 @@ RINGERS = ("github-actions[bot]", "connabyss-bots[bot]")  # only the desk's own 
 TEAM_BRANCH, OFFICE_PNG = "team", "office/office.png"  # the office picture, public so it loads on a phone
 MARK = "<!-- front-desk -->"
 RING_MARK = "<!-- front-desk-ring -->"
+NOBODY = "- Nobody is waiting right now."  # a ring with only rows to tidy starts with this
 # 12-12 (CH: "what about these"): a robot slip stays on the board for a day after its last post, even once its
 # robot is fixed. The room's tidied.json ([{"robot", "what", "until", "why"}]) says "fixed, posts up to `until` are
 # old news": matching slips from before then leave the board at once. "what" is a piece of the board's wording.
@@ -1247,8 +1248,11 @@ class Desk(cd.GitHub):
         return None
 
     def ring(self, pr, lines, board_url, home=HOME):
-        old = [c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
-               if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") in RINGERS]
+        # a ring with only rows to tidy never retires an earlier ring: that one may hold a wait still open
+        # (CodeRabbit on PR 450), so only a ring that carries waits clears the old ones
+        old = [] if lines and lines[0] == NOBODY else [
+            c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
+            if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") in RINGERS]
         body = "\n".join([RING_MARK, "Someone is waiting on us:", ""] + lines + ["", f"Full board: {board_url}"])
         self.call("POST", f"/repos/{home}/issues/{pr}/comments", {"body": body})
         for c in old:
@@ -1325,7 +1329,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     tidy_due = [t for t in tidy if f"{t[0]}|{t[1]}" not in tidy_rung
                 or minutes(now, parse(tidy_rung[f"{t[0]}|{t[1]}"])) >= TIDY_EVERY_HOURS * 60]
     if tidy_due:
-        lines = (lines or ["- Nobody is waiting right now."]) + [
+        lines = (lines or [NOBODY]) + [
             "", "Low priority, Claude's to tidy (rings once a day while it's listed):"] + [
             f"- [{label}]({url}): {what}" for label, url, what in tidy_due]
     if (ring_keys or tidy_due) and not dry and (issue is False or (room and not issue and public is not None and (
@@ -1336,11 +1340,12 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     if (ring_keys or tidy_due) and not dry:
         # 12-12 (CH: "when would those have been addressed"): the doorbell lives in the private room, next to the
         # board, so a ring never adds a public pull request; without the room it stays the public one
-        # bell: the room's own pull-requests token; without it (its step failed) the public doorbell, never the
-        # board's token, which can't read pull requests (CodeRabbit on PR 448)
+        # bell: the room's own pull-requests token. A room run never rings in public: without its bell (the token
+        # step failed) it doesn't ring, says only counts, and the ring stays due (CodeRabbit on PRs 448-450)
         in_room = bool(room and bell)
         bell = bell if in_room else desk
-        pr = bell.safely("doorbell", lambda: bell.doorbell(ROOM) if in_room else bell.doorbell(), None) if ring_on else None
+        pr = (bell.safely("doorbell", lambda: bell.doorbell(ROOM) if in_room else bell.doorbell(), None)
+              if ring_on and (in_room or not room) else None)
         delivered = False
         if pr:
             # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
@@ -1361,8 +1366,9 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 since = waiting[item][1].strftime("%Y-%m-%dT%H:%M:%SZ")
                 rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
         if not pr:  # probation: it says what it would have done, and wakes nobody
-            print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
-                  f"would have rung for {len(ring_keys)} wait(s), {len(tidy_due)} to tidy" if room else
+            why = ("FRONT_DESK_RING is false" if not ring_on else "no bell token for the room" if room and not in_room
+                   else "no open doorbell pull request")
+            print(f"probation ({why}): would have rung for {len(ring_keys)} wait(s), {len(tidy_due)} to tidy" if room else
                   f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
                   "would have rung for\n" + "\n".join(lines))
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
