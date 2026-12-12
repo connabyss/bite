@@ -197,7 +197,7 @@ def test_the_board_says_all_quiet_and_keeps_its_stamp_when_nothing_changed():
     later = fd.render({"waiting": [], "ci": []}, {"rung": {"k": ["t"]}}, NOW + timedelta(minutes=10))
     assert fd.same_board(body, later)
     busy = fd.render({"waiting": [("bite issue 392", "u", "stranger has waited 8 h")], "ci": []}, {}, NOW)
-    assert not fd.same_board(body, busy) and "**1 needs a look now:**" in busy
+    assert not fd.same_board(body, busy) and "**1 on the to-do list** (0 for CH" in busy
     assert "| [bite issue 392](u) | stranger has waited 8 h |" in busy
 
 
@@ -341,7 +341,7 @@ def test_the_board_shows_five_plain_rows_and_folds_the_rest():
     table = [ln for ln in body.splitlines() if ln.startswith("| [")]
     # people first (12-11: a stranger waiting a day sat folded under 20 robot rows), then red checks
     assert len(table) == fd.SHOWN and table[0].startswith("| [trawl PR 0](u0)")
-    assert "**10 need a look now:**" in body and "<summary>5 more (older waits and smaller things)</summary>" in body
+    assert "**10 on the to-do list** (0 for CH, the rest are Claude's to tidy):" in body and "<summary>5 more (older waits and smaller things)</summary>" in body
     assert body.index("trawl PR 100") < body.index("bite PR 1")
     assert "- [bite PR 1](c): red check: test. For: dongheun89 (Claude helps)" in body
     assert "Owner:" not in body and "check-in" not in body and "CH load" not in body
