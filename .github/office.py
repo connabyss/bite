@@ -84,7 +84,7 @@ def text_width(s):
 
 
 PAL = {"o": OUT, "p": CRAB, "P": CRAB2, "q": CRAB3, "r": LEG, "k": EYE, "w": WHITE, "c": CASE, "C": CASE2}
-CRAB_UP = [  # claws up, typing
+CRAB_UP = [  # claws up (late: waving for attention)
     "oo............oo",
     "qqo..o....o..oqq",
     "qqqo.ow..ow.oqqq",
@@ -94,6 +94,17 @@ CRAB_UP = [  # claws up, typing
     "...oppppppppo...",
     "..oPpppppppppPo.",
     "..oPPPPPPPPPPPo.",
+]
+CRAB_TYPE = [  # working: claws down on a tiny keyboard
+    "................",
+    ".....o....o.....",
+    ".....ow..ow.....",
+    ".....ok..ok.....",
+    "..oopppppppppoo.",
+    ".oqoppqqqqppoqo.",
+    ".oqopppppppopqo.",
+    "oqqoPpppppppoqqo",
+    "oqqPPPPPPPPPPqqo",
 ]
 CRAB_SLEEP = [
     "................",
@@ -157,6 +168,13 @@ def desk(p, x, y, name, state, shell=0):
     elif state == "asleep":
         p.sprite(x + 12, y - 1, CRAB_SLEEP, pal)
         bubble(p, x + 30, y - 4, "Z", DIM)
+        p.set(x + 17, y + 8, SWEAT)  # a little drool
+        p.set(x + 17, y + 9, SWEAT)
+    elif state == "busy":
+        p.sprite(x + 12, y - 1, CRAB_TYPE, pal)
+        p.rect(x + 13, y + 8, x + 26, y + 9, CASE2)  # the keyboard
+        for k in range(x + 14, x + 26, 2):
+            p.set(k, y + 8, CASE)
     else:
         p.sprite(x + 12, y - 1, CRAB_UP, pal)
     if state == "late":
@@ -181,6 +199,10 @@ def desk(p, x, y, name, state, shell=0):
         p.rect(x + 5, y + 5, x + 7, y + 5, AMBER)
         p.set(x + 4, y + 2, AMBER)
         p.set(x + 6, y + 2, AMBER)
+    elif state == "asleep":  # fish screensaver
+        fish = (40, 96, 74)
+        for fx, fy in ((3, 3), (3, 5), (4, 4), (5, 3), (6, 3), (5, 4), (6, 4), (7, 4), (5, 5), (6, 5)):
+            p.set(x + fx, y + fy, fish)
     elif state == "broke":
         for k in range(5):
             p.set(x + 3 + k, y + 3 + k * 4 // 5, screen)
@@ -240,6 +262,13 @@ def your_desk(p, x, y, needs):
     p.rect(x + 1, y + 12, x + 40, y + 16, DESK2)
     p.rect(x + 2, y + 17, x + 3, y + 19, DESK2)
     p.rect(x + 38, y + 17, x + 39, y + 19, DESK2)
+    p.rect(x + 1, y + 5, x + 4, y + 9, CASE)  # CH's coffee mug
+    p.rect(x + 2, y + 6, x + 3, y + 6, (80, 50, 30))
+    p.set(x, y + 6, CASE)
+    p.set(x, y + 7, CASE)
+    if needs == 0:  # steams only when everything's clear on fresh data (old or partial data passes None)
+        for sx, sy in ((2, 3), (3, 2), (2, 1), (3, 0)):
+            p.set(x + sx, y + sy, (170, 180, 175))
     if needs is None:  # the manager couldn't read: never say "all clear"
         p.text(x + (42 - text_width("YOU: ?")) // 2, y + 21, "YOU: ?", RED)
         return

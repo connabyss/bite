@@ -569,8 +569,37 @@ def render(rows, state, now, errors=(), office_md=""):
         lines += ["", f"This run couldn't read everything ({len(errors)} failed read"
                   f"{'' if len(errors) == 1 else 's'}; see the workflow log), so the list may be short."]
     # escaped so a contributor's title can never close the comment or fake a second state block
-    lines.append(f"<!-- front-desk-state {json.dumps(state, sort_keys=True).replace('<', chr(92) + 'u003c').replace('>', chr(92) + 'u003e')} -->")
+    lines.append(f"<!-- front-desk-state {pack_state(state)} -->")
     return "\n".join(lines)
+
+
+STATE_PLAIN_MAX = 20000  # a bigger state is stored squeezed: GitHub refuses an issue body over 65,536 characters
+
+
+def pack_state(state):
+    """The state block's text: plain JSON while it's small, else "z:" + zlib + base64 (12-12: the room's first
+    board, office rows on top of a 58,000-character state, came to over 65,536 and GitHub refused it). Escaped so a
+    contributor's title can never close the comment or fake a second state block (base64 has no < or >)."""
+    import base64
+    import zlib
+    text = json.dumps(state, sort_keys=True).replace("<", chr(92) + "u003c").replace(">", chr(92) + "u003e")
+    if len(text) <= STATE_PLAIN_MAX:
+        return text
+    return "z:" + base64.b64encode(zlib.compress(text.encode("utf-8"), 9)).decode("ascii")
+
+
+def unpack_state(text):
+    """The state from a block's text (plain or squeezed); {} when it can't be read."""
+    import base64
+    import binascii
+    import zlib
+    try:
+        if text.startswith("z:"):
+            text = zlib.decompress(base64.b64decode(text[2:], validate=True)).decode("utf-8")
+        state = json.loads(text)
+    except (ValueError, binascii.Error, zlib.error):
+        return {}
+    return state if isinstance(state, dict) else {}
 
 
 def same_board(old, new):
@@ -1116,7 +1145,9 @@ class Desk(cd.GitHub):
 
     def room_board(self):
         """The room's board: an open issue the bots app made, carrying the board's marker."""
-        found = [i for i in self.pages(f"/repos/{ROOM}/issues?state=all&creator={ROOM_BY.replace('[', '%5B').replace(']', '%5D')}")
+        # oldest first: the board is the bots app's first issue there, so nightly notes never push it off the list
+        found = [i for i in self.pages(f"/repos/{ROOM}/issues?state=all&sort=created&direction=asc&creator="
+                                       f"{ROOM_BY.replace('[', '%5B').replace(']', '%5D')}", cap=1)
                  if i.get("title") == ROOM_TITLE and not i.get("pull_request") and MARK in (i.get("body") or "")]
         return min(found, key=lambda i: i["number"]) if found else None
 
@@ -1195,10 +1226,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
             print(f"the board moved to {ROOM}, which this run can't reach, so nothing was written this pass")
             return "", []
     found = STATE_RE.findall(((public if room and not issue else issue) or {}).get("body") or "")  # first move keeps the state
-    try:
-        state = json.loads(found[-1]) if found else {}  # the real state is always the last block
-    except ValueError:
-        state = {}
+    state = unpack_state(found[-1]) if found else {}  # the real state is always the last block
     repos = desk.safely("repo list", desk.repos, [])
     # findings re-check on every pass until they clear, so a fix shows within minutes, not at the next hourly pass
     full = full or any(state.get("slow", {}).get(k) for k in ("main", "robots", "slips"))
@@ -1239,7 +1267,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     stale = getattr(desk, "stale", set())  # waits shown from an old answer this pass: a fresh read must ring
     ring_keys, rung = to_ring({k: v for k, v in waiting.items() if k not in stale}, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
-    if ring_keys and not dry and issue is False:
+    if ring_keys and not dry and (issue is False or (room and not issue and public is not None and (
+            public is False or MOVED_MARK in (public.get("body") or "")))):
         # the board (and with it who was already rung) couldn't be read: ringing now could ring the same wait again
         print("couldn't read the board, so no ring this pass")
         ring_keys, rung = [], state.get("rung", {})
@@ -1349,6 +1378,11 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     if issue is False:  # never open a second board because one read failed
         # and never print it here: this log is public, and the board may already live in the private room
         print("couldn't look up the board this pass, so it wasn't written")
+        return body, ring_keys
+    if room and not issue and public and MOVED_MARK in (public.get("body") or ""):
+        # the public board already points to the room, so the room's board exists: a lookup that missed it must
+        # never open a second one
+        print("the public board says it moved, but the room's board wasn't found this pass, so nothing was written")
         return body, ring_keys
     if room and not issue and public is False:
         # the room's first board carries the public board's history: unread, it would start from nothing

@@ -127,3 +127,25 @@ def test_a_failed_read_never_says_all_clear_or_nobody_waiting():
 def test_day_and_hour_tags_use_shapes_that_cant_be_read_as_zero():
     assert office.FONT["d"] != office.FONT["0"] and office.FONT["d"] != office.FONT["D"]
     assert office.text_width("13d") == office.text_width("130")
+
+
+def test_chs_coffee_only_steams_when_all_is_clear_on_fresh_data():
+    crews, _, _ = office.sort_robots([])
+    steam = [(4 + dx, 8 + dy) for dx, dy in ((2, 3), (3, 2), (2, 1), (3, 0))]
+
+    def steaming(**k):
+        px = office.draw(crews, **k).px
+        return all(px[y][x] == (170, 180, 175) for x, y in steam)
+    assert steaming(needs=0)
+    assert not steaming(needs=2)  # work waiting: the coffee's gone cold
+    assert not steaming(needs=0, age=5)  # an old picture never looks relaxed
+    assert not steaming(needs=0, age=None)  # nor one the manager couldn't read
+
+
+def test_a_working_crab_types_and_a_sleeping_one_has_a_fish_screensaver():
+    busy = office.draw([(d, "busy") for d in list(office.DESKS)[:6]]).px
+    asleep = office.draw([(d, "asleep") for d in list(office.DESKS)[:6]]).px
+    keyboard = [(x, 58) for x in range(17, 31)]  # first desk at (4, 50): keys at y + 8
+    assert sum(busy[y][x] in (office.CASE, office.CASE2) for x, y in keyboard) >= 12
+    assert not any(asleep[y][x] in (office.CASE, office.CASE2) for x, y in keyboard)
+    assert asleep[54][9] == (40, 96, 74) and busy[54][9] != (40, 96, 74)  # a fish fin on the dark screen
