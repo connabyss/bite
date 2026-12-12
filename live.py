@@ -23,6 +23,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -50,7 +51,8 @@ def policy(root: Path) -> str:
         cfg = repo.load_cfg(root)
     except (repo.ConfigError, SystemExit, OSError):
         return CHECK_VERSION
-    return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}"
+    # the test command too: the guessed runner can change (pytest installed later), and so can the answer
+    return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}:{bite.tests_cmd(cfg)}"
 
 
 CHECK_VERSION = "3"  # 2: small breaks in the changed lines (mutate.py); 3: no tests found with the change out is "cant"
@@ -144,9 +146,12 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
-        if (out["count"] == 0 and not out["fails"]) or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"]):
+        empty = (out["count"] == 0 or recent.ran_nothing(bite.tests_cmd(fcfg), out["out"])
+                 or re.search(r"^=*\s*no tests ran in [\d.]+s", out["out"], re.M))  # pytest's own empty summary
+        if not out["ok"] and not out["fails"] and empty:
             # with the change out the tests weren't found at all: that's no answer, not a test that failed
-            # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed)
+            # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed;
+            # a run that passes with every test skipped stays "no test noticed", as before)
             return {**r, "status": "cant", "why": "with the change taken out, no tests ran"}
         if out["ok"]:
             test_code = [n for n in tests if Path(n).suffix.lower() in repo.CODE_SUFFIXES]

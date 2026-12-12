@@ -222,3 +222,45 @@ def test_a_setup_that_fails_with_the_change_out_still_counts_as_noticed(tmp_path
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
     (root / "cart.py").write_text(FIXED)
     assert live.check(root)["status"] in ("guarded", "survivors"), "a test noticed: not \"cant\""
+
+
+def test_pytest_finding_no_tests_with_the_change_out_is_not_a_catch(tmp_path):
+    # CodeRabbit on PR 436: pytest's own empty run says "no tests ran in 0.00s" and exits 5, with no count.
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('no tests ran in 0.00s'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root)
+    assert r["status"] == "cant" and "no tests ran" in r["why"], r
+
+
+def test_a_cached_answer_is_not_reused_after_the_test_command_changes(tmp_path):
+    # the guessed runner can switch (pytest installed later): the cache key carries the command
+    root = make(tmp_path)
+    before = live.policy(root)
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} -m unittest\n")
+    assert live.policy(root) != before
+
+
+def test_every_test_skipped_with_the_change_out_still_sends_it_back(tmp_path):
+    # a passing run with every test skipped never noticed the change: it stays "no test noticed" (send-back,
+    # exit 1), as before the no-tests-ran fix, not "couldn't check"
+    root = make(tmp_path)
+    (root / "runner.py").write_text(
+        "from pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('3 skipped in 0.01s')\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} runner.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    assert live.check(root)["status"] == "unguarded"
