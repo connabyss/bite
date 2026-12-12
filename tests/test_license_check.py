@@ -148,3 +148,34 @@ def test_write_badge_writes_the_json_to_the_given_path(tmp_path):
     out = tmp_path / "badge.json"
     lc.write_badge(out, {"schemaVersion": 1, "label": "licenses", "message": "MIT", "color": "green"})
     assert json.loads(out.read_text(encoding="utf-8"))["message"] == "MIT"
+
+
+def test_the_off_switch_does_nothing(monkeypatch, capsys):
+    def boom():
+        raise AssertionError("must not run when the check is off")
+
+    monkeypatch.setenv("LICENSE_CHECK_OFF", "true")
+    monkeypatch.setattr(lc, "installed_licenses", boom)
+    assert lc.main([]) == 0
+    assert "LICENSE_CHECK_OFF is true" in capsys.readouterr().out
+
+
+def test_a_clean_run_prints_the_report_and_returns_zero(monkeypatch, capsys):
+    monkeypatch.delenv("LICENSE_CHECK_OFF", raising=False)
+    monkeypatch.setattr(lc, "installed_licenses", lambda: {"a": "MIT", "b": "ISC"})
+    assert lc.main([]) == 0
+    assert "2 dependencies" in capsys.readouterr().out
+
+
+def test_a_bad_license_makes_the_run_fail(monkeypatch):
+    monkeypatch.delenv("LICENSE_CHECK_OFF", raising=False)
+    monkeypatch.setattr(lc, "installed_licenses", lambda: {"b": "GPL-3.0"})
+    assert lc.main([]) == 1
+
+
+def test_the_badge_argument_writes_the_file(monkeypatch, tmp_path):
+    monkeypatch.delenv("LICENSE_CHECK_OFF", raising=False)
+    monkeypatch.setattr(lc, "installed_licenses", lambda: {"a": "MIT"})
+    out = tmp_path / "badge.json"
+    assert lc.main(["--badge", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["message"] == "MIT"

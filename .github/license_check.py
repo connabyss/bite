@@ -2,8 +2,11 @@
 No AI involved. Set the repository variable LICENSE_CHECK_OFF to true to stop it.
 """
 
+import argparse
 import importlib.metadata
 import json
+import os
+import sys
 from pathlib import Path
 
 ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0", "MPL-2.0"}
@@ -133,3 +136,28 @@ def badge_data(found, bad, unknown):
 def write_badge(path, data):
     """Writes the badge dictionary as formatted UTF-8 JSON to the given path."""
     Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def main(argv=None):
+    """Runs the license check CLI and returns an exit code."""
+    if os.environ.get("LICENSE_CHECK_OFF", "").strip().lower() == "true":
+        print("LICENSE_CHECK_OFF is true: doing nothing.")
+        return 0
+
+    parser = argparse.ArgumentParser(description="Check dependency licenses.")
+    parser.add_argument("--badge", metavar="PATH", help="Write Shields.io badge JSON to PATH")
+    args = parser.parse_args(argv)
+
+    found = installed_licenses()
+    bad, unknown = judge(found)
+
+    print(build_report(found, bad, unknown))
+
+    if args.badge:
+        write_badge(args.badge, badge_data(found, bad, unknown))
+
+    return exit_code(bad, unknown)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
