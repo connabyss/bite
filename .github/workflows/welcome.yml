@@ -226,7 +226,7 @@ jobs:
           best = None
           for line in os.environ["OPEN"].splitlines():
               num, title, url = line.split("\t")
-              if re.search(r"\bshort readme\b", title, re.I):
+              if re.search(r"\bshort[-\s]+readme\b", title, re.I):
                   continue  # CH wants full translations only: never point anyone at a "short README" one
               score = len(words(title) & past)
               if best is None or score > best[0]:

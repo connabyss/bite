@@ -124,7 +124,7 @@ DEFAULTS = {
     "night_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever"],
     "sort_every_minutes": 30,
     "auto_merge_outside": False,
-    "outside_comments": True,
+    "outside_comments": False,  # muted (CH 12-12): no robot talks to outside contributors unless set true
     "ping_hour": 22,
     # bot-raised issues the night shift sorts (robot / claude / ch); any open over issue_alert_hours goes in the ping
     "issue_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever", "connabyss/connabyss",

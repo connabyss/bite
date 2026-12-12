@@ -366,3 +366,6 @@ def test_sharing_only_the_projects_name_is_not_close_and_short_readme_offers_are
     out = thank(tmp_path, "feat: add Bite live pre-commit hook", 2, issues)
     assert "x/253" not in out and "close to what you've done" not in out
     assert "[Try a new trick on Bite and add it to TRICKS.md](https://x/204) is open, and nobody" in out
+    hyphen = ("254\tTranslate the short-README into French\thttps://x/254\n"
+              "204\tTry a new trick on Bite and add it to TRICKS.md\thttps://x/204\n")
+    assert "x/254" not in thank(tmp_path, "feat: add Bite live pre-commit hook", 2, hyphen)
