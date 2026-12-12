@@ -1328,7 +1328,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         else:
             note_state["practice_note"] = note.replace(f"@{OWNER}", OWNER)  # never a live mention, even hidden
             print("manager (practice, MANAGER_PING is not true): would have sent "
-                  + ("tonight's note" if room else "\n" + note))
+                  + ("tonight's note" if room or issue is False else "\n" + note))  # unknown board: maybe moved
     new_state = {**note_state, "cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
                  "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}, **(
@@ -1347,7 +1347,12 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         print("would ring:", ring_keys)
         return body, ring_keys
     if issue is False:  # never open a second board because one read failed
-        print("couldn't look up the board this pass, so it wasn't written" + ("" if room else ":\n" + body))
+        # and never print it here: this log is public, and the board may already live in the private room
+        print("couldn't look up the board this pass, so it wasn't written")
+        return body, ring_keys
+    if room and not issue and public is False:
+        # the room's first board carries the public board's history: unread, it would start from nothing
+        print("couldn't read the public board, so the room's first board waits for the next pass")
         return body, ring_keys
     # public: closed, off the repo's open list; in the private room: open, so it's the one thing there to read
     keep = "open" if room else "closed"

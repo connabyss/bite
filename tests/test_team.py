@@ -759,3 +759,27 @@ def test_no_ring_when_the_board_that_remembers_rings_cant_be_read():
     public = moved(Ringing())
     fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
     assert public.rang is None
+
+
+def test_a_board_that_couldnt_be_looked_up_is_never_printed_in_the_public_log(capsys):
+    # CodeRabbit on bite PR 437: after the move, no room and a failed public lookup printed the board in public
+    public = Board()
+
+    def broken():
+        raise OSError("HTTP 502")
+    public.board_issue = broken
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=False)
+    out = capsys.readouterr().out
+    assert body and "bite issue 9" in body and "bite issue 9" not in out and fd.STATE_RE.search(out) is None
+
+
+def test_the_rooms_first_board_waits_for_the_public_boards_history():
+    # CodeRabbit on bite PR 437: no room board yet and an unread public board made a room board with no history
+    public, room = Board(), Room()
+
+    def broken():
+        raise OSError("HTTP 502")
+    public.board_issue = broken
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    fd.run(public, True, False, now=datetime(2026, 12, 11, 17, 0, tzinfo=timezone.utc), ping_on=False, room=room)
+    assert not [p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]
