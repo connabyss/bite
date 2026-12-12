@@ -30,7 +30,9 @@ Never opened a pull request before? This is the whole trip, start to finish.
    ```
    GitHub prints a link to open the pull request. Write `Fixes #123` in it and tick the checklist honestly.
 6. **What happens next.** CI runs on Linux, Windows and macOS, and a review bot (CodeRabbit) leaves comments
-   within a few minutes. Fix what's real or reply saying why not. A maintainer answers within a day, and once
+   within a few minutes. CodeRabbit is an AI reviewer: once you've fixed what it flagged, click **Resolve
+   conversation** on that comment, or reply if you disagree. Not sure? Ask, and a maintainer will resolve it
+   for you. A maintainer answers within a day, says in one note which of its points matter, and once
    it's green and the comments are handled, we squash-merge it. Your name goes in CONTRIBUTORS.md.
 
 Stuck at any step? Say so on the issue. That's normal, and we'll help you finish.

@@ -889,3 +889,153 @@ def test_a_robot_whose_hand_start_is_a_dry_run_by_default_is_started_for_real():
     rows, fixed, _ = Fake(None).overdue([{"name": "bite", "full_name": fd.HOME}], NOW, {},
                                         lambda r, w, b, inputs=None: started.append(inputs) or True)
     assert started == [{"dry_run": "false"}] and rows == [] and "started a run itself" in fixed[0][2]
+
+
+def test_a_game_issue_is_not_someone_waiting_and_the_room_is_never_searched():
+    # 12-12: Fresh Catch's daily challenge (trawl 175) showed as "nobody has picked it up" 4 minutes after it opened
+    game = {"user": {"login": "github-actions[bot]"}, "state": "open", "labels": [{"name": "fresh-catch"}],
+            "title": "Fresh Catch 2026-12-12-1: out-fish the robot",
+            "created_at": at(4).strftime("%Y-%m-%dT%H:%M:%SZ"), "body": "Today's sequence"}
+    assert not fd.robot_opened(game, NOW) and fd.robot_opened(dict(game, labels=[]), NOW)
+
+    class Reader(fd.Desk):
+        def __init__(self):
+            self.asked = []
+
+        def pages(self, path, cap=5, strict=False):
+            self.asked.append(path)
+            return []
+    desk = Reader()
+    desk.search("user:connabyss is:issue is:open")
+    assert "-repo%3Aconnabyss/robot-room" in desk.asked[0]  # its board and nightly notes never count as waits
+
+
+def test_every_robot_gets_a_state_for_the_office_and_night_clerk_counts_too():
+    paths = [".github/workflows/tests.yml", ".github/workflows/wall.yml", ".github/workflows/speed.yml",
+             ".github/workflows/fuzz.yml", "dynamic/pages/pages-build-deployment", ".github/workflows/welcome.yml"]
+    run = lambda path, when, concl="success", event="schedule", who="github-actions[bot]": {  # noqa: E731
+        "path": path, "created_at": when, "status": "completed", "conclusion": concl, "event": event,
+        "html_url": f"r/{path}", "triggering_actor": {"login": who}}
+    runs = [run(paths[0], "2026-12-12T02:00:00Z", "failure", "pull_request"),  # a contributor's red check
+            run(paths[0], "2026-12-12T01:00:00Z", event="push"),
+            run(paths[1], "2026-12-12T01:00:00Z", "failure"),
+            run(paths[2], "2026-12-01T01:00:00Z"),  # older than the repo's newest 100 runs would reach
+            run(paths[3], "2026-12-12T00:00:00Z", who="night-clerk-bite[bot]"),
+            run(paths[5], "2026-12-12T00:00:00Z")]
+
+    class Reader(fd.Desk):
+        def __init__(self):
+            fd.Desk.__init__(self, "t")
+
+        def call(self, method, path, body=None):
+            if path.endswith("/workflows?per_page=100"):
+                return {"workflows": [{"id": i, "path": p, "state": "disabled_manually" if p.endswith("welcome.yml")
+                                       else "active"} for i, p in enumerate(paths)]}
+            if "/actions/workflows/" in path:
+                mine = paths[int(path.split("/actions/workflows/")[1].split("/")[0])]
+                return {"workflow_runs": [x for x in runs if x["path"] == mine]}
+            return {"workflow_runs": [x for x in runs if x["created_at"] >= "2026-12-11"]}  # the repo's newest
+    desk = Reader()
+    desk.late.add(("connabyss/bite", ".github/workflows/fuzz.yml"))
+    got = {job: (state, url) for _r, job, state, url in desk.robot_rows(
+        [{"full_name": "connabyss/bite", "name": "bite", "default_branch": "main"}], NOW)}
+    assert got["tests.yml"][0] == "busy"  # a contributor's red pull request check isn't a broken robot
+    assert got["wall.yml"] == ("broke", "r/.github/workflows/wall.yml")  # broken: its failed run
+    assert got["speed.yml"][0] == "asleep"
+    assert got["fuzz.yml"] == ("late", "https://github.com/connabyss/bite/actions/workflows/fuzz.yml")  # the gap
+    assert got["welcome.yml"][0] == "asleep"  # turned off by hand
+    assert got["github:pages-build-deployment"][0] == "asleep"
+    assert got["clerk:night_sort"][0] == "busy"  # Night Clerk started a run in the last few hours
+    assert set(got) <= set(fd.office.DESK_OF)
+
+
+def test_the_office_picture_is_stored_once_and_its_broken_robots_are_named_under_it():
+    class Room:
+        def __init__(self):
+            self.puts = []
+
+        def safely(self, what, fn, default):
+            return fn()
+
+        def file_or_none(self, path):
+            return {"sha": "old"} if self.puts else None
+
+        def call(self, method, path, body=None):
+            self.puts.append((method, path, body))
+            return {"commit": {"sha": f"c{len(self.puts)}"}}
+    room = Room()
+    slow = {"desks": [["connabyss/connabyss", "wall.yml", "broke", "r/9"], ["connabyss/bite", "tests.yml", "busy", "u"],
+                      ["connabyss/bite", "new.yml", "busy", "n"]]}
+    waits = [("k", (("bite PR 430", "u", "waited"), NOW - timedelta(hours=30)))]
+    md, saved = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {})
+    assert room.puts[0][1] == f"/repos/{fd.ROOM}/contents/office.png" and "sha" not in room.puts[0][2]
+    assert md.startswith("**For CH: 0** · **People waiting: 1** · **Robots in trouble: 2**")
+    assert f"](https://github.com/{fd.ROOM}/blob/c1/office.png?raw=true)" in md and fd.KEY in md
+    assert "- Pages desk: [connabyss wall.yml](r/9) (broken: its newest run failed)" in md
+    assert "- New robots: [bite new.yml](n) (not on a desk yet" in md
+    again, _ = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
+    assert len(room.puts) == 1 and again == md  # nothing changed: nothing stored again
+    md3, _ = fd.office_block(None, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
+    assert len(room.puts) == 2 and room.puts[1][2]["sha"] == "old"  # repos unreadable: a new NO DATA picture
+    assert "couldn't read everything" in md3 and "**For CH: ?**" in md3
+
+
+def test_an_old_or_partial_read_says_so_at_the_top():
+    class Errs:
+        errors = ["repo list: HTTP 502"]
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, _ = fd.office_block(Errs(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert "1 failed read" in md.split("![")[0]
+    old, _ = fd.office_block(None, object(), True, [{}], [], {}, slow, NOW - timedelta(hours=5), NOW, {})
+    assert "5 hours old" in old and "**For CH: ?**" in old
+    body = fd.render({"waiting": []}, {}, NOW, ["x"], md)
+    assert "All quiet" not in body and "Nothing on the list" in body
+
+
+def test_a_robots_own_issue_never_stands_in_the_doorway():
+    # 12-12 live run: bite issue 418, a robot's starter issue, showed as a person waiting 10 hours
+    drawn = []
+    real = fd.office.draw
+    fd.office.draw = lambda crews, guests, *a, **k: drawn.append(list(guests)) or real(crews, guests, *a, **k)
+    try:
+        robot = ("k", (("bite issue 418", "u", "A robot opened \"Add the README\" 10 h ago"), NOW - timedelta(hours=10)))
+        person = ("p", (("bite PR 430", "u", "aaqib has waited 2 h"), NOW - timedelta(hours=2)))
+        fd.office_block(None, object(), True, [{}], [robot, person], {}, {}, NOW, NOW, {})
+    finally:
+        fd.office.draw = real
+    assert [n for n, _h in drawn[0]] == ["430"]
+
+
+def test_a_partial_read_shows_unknown_counts_but_a_failed_write_doesnt():
+    # CodeRabbit on bite PR 437: a failed waiting search left "WAITING: 0" and "ALL CLEAR" under a warning
+    class Errs:
+        errors = ["PR checks: HTTP 502"]
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, _ = fd.office_block(Errs(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert md.startswith("**For CH: ?** · **People waiting: ?**")
+    crews = fd.office.sort_robots([("connabyss/bite", "tests.yml", "busy", "u")])[0]
+    assert fd.office.draw(crews, [], 0, partial=True).png(1) != fd.office.draw(crews, [], 0).png(1)
+
+    class Wrote:
+        errors = ["start welcome: HTTP 403"]  # a restart it couldn't make hides nothing it read (live 12-12)
+    md, _ = fd.office_block(Wrote(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert md.startswith("**For CH: 0** · **People waiting: 0**") and "couldn't read" not in md
+
+
+def test_a_picture_that_couldnt_be_stored_is_marked_as_an_earlier_one():
+    # CodeRabbit on bite PR 437: an old ALL CLEAR picture stayed up under this pass's counts with no word
+    class Room:
+        def safely(self, what, fn, default):
+            try:
+                return fn()
+            except OSError:
+                return default
+
+        def file_or_none(self, path):
+            return {"sha": "old"}
+
+        def call(self, method, path, body=None):
+            raise OSError("HTTP 403")
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, saved = fd.office_block(None, Room(), False, [{}], [], {}, slow, NOW, NOW, {"office": ["b0", "old-url"]})
+    assert "couldn't be redrawn" in md and "(old-url)" in md and saved == ["b0", "old-url"]

@@ -71,6 +71,19 @@ jobs:
           private-key: ${{ secrets.BOTS_APP_KEY }}
           owner: ${{ github.repository_owner }}
           permission-actions: write
+      # the same app, on the private robot room only: its board and tonight's note (issues) and the office picture
+      # (contents). Kept to that one repo so no other repo's token can write files.
+      - id: room
+        if: vars.BOTS_APP_CLIENT_ID != '' && env.HAS_BOTS_APP_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.BOTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOTS_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: robot-room
+          permission-issues: write
+          permission-contents: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
@@ -79,6 +92,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FIX_TOKEN: ${{ steps.app.outputs.token }}
           NUDGE_TOKEN: ${{ steps.nudge.outputs.token }}
+          ROOM_TOKEN: ${{ steps.room.outputs.token }}
           FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
           MANAGER_PING: ${{ vars.MANAGER_PING }}  # live; false = practice: tonight's note only shows on the board
         # the hourly cron or a hand start asks for the full pass; the script also runs one when the last was an hour ago
