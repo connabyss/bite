@@ -711,13 +711,13 @@ def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board(capsys):
     assert "bite PR 5" in room.rang[3][0] and not getattr(public, "public_bell", False)
     out = capsys.readouterr().out  # the job log is public: a room ring prints a count, never who waits
     assert "rang the room's doorbell for 1 wait(s)" in out and "bite PR 5" not in out
-    # CodeRabbit on PR 448: without the bell's own token the board's token can't read pull requests, so it tries the
-    # public doorbell instead, and a ring that went nowhere stays due for the next pass
+    # CodeRabbit on PRs 448-450: without the bell's own token a room run never rings in public (the board's token
+    # can't read pull requests either), and a ring that went nowhere stays due for the next pass
     public2, room2 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
                                                        "title": fd.ROOM_TITLE, "state": "open", "body": ""})
     room2.call = lambda method, path, body=None: room2.posted.append((method, path, body)) or {"number": 1}
     fd.run(public2, True, False, now=now, ring_on=True, ping_on=False, room=room2)
-    assert public2.public_bell and not hasattr(room2, "rang")
+    assert not getattr(public2, "public_bell", False) and not hasattr(room2, "rang")
     board = [b for m, p, b in room2.posted if m == "PATCH" and p.endswith("/issues/1")]
     state = fd.unpack_state(fd.STATE_RE.findall(board[-1]["body"])[0]) if board else {}
     assert all(times == [] for times in state.get("rung", {}).values())  # not counted as rung
