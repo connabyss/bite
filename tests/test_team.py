@@ -693,7 +693,8 @@ def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
             return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
 
         def doorbell(self, home=fd.HOME):
-            raise AssertionError("a public doorbell is never looked up once the room is there")
+            self.public_bell = True
+            return None  # no public doorbell: the ring stays due
 
     class RoomBell(Room):
         def doorbell(self, home=fd.HOME):
@@ -705,9 +706,31 @@ def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
     public, room = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
                                                      "title": fd.ROOM_TITLE, "state": "open", "body": ""})
     room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
-    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
+    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room, bell=room)
     assert room.bell_home == fd.ROOM and room.rang[:3] == (fd.ROOM, 3, f"https://github.com/{fd.ROOM}/issues/1")
-    assert "bite PR 5" in room.rang[3][0]
+    assert "bite PR 5" in room.rang[3][0] and not getattr(public, "public_bell", False)
+    # CodeRabbit on PR 448: without the bell's own token the board's token can't read pull requests, so it tries the
+    # public doorbell instead, and a ring that went nowhere stays due for the next pass
+    public2, room2 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                       "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    room2.call = lambda method, path, body=None: room2.posted.append((method, path, body)) or {"number": 1}
+    fd.run(public2, True, False, now=now, ring_on=True, ping_on=False, room=room2)
+    assert public2.public_bell and not hasattr(room2, "rang")
+    board = [b for m, p, b in room2.posted if m == "PATCH" and p.endswith("/issues/1")]
+    state = fd.unpack_state(fd.STATE_RE.findall(board[-1]["body"])[0]) if board else {}
+    assert all(times == [] for times in state.get("rung", {}).values())  # not counted as rung
+    # and a bell whose own lookup fails says so on the board, not just in its own client
+    class BrokenBell(RoomBell):
+        def doorbell(self, home=fd.HOME):
+            raise OSError("pull list unreadable")
+    public3, room3 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                       "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    room3.call = lambda method, path, body=None: room3.posted.append((method, path, body)) or {"number": 1}
+    bell3 = BrokenBell(board=None)
+    bell3.errors = []
+    fd.run(public3, True, False, now=now, ring_on=True, ping_on=False, room=room3, bell=bell3)
+    board3 = [b for m, p, b in room3.posted if m == "PATCH" and p.endswith("/issues/1")]
+    assert "couldn't read everything" in board3[-1]["body"]
 
 
 def test_tonights_public_comments_count_even_after_the_board_moved():

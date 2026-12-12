@@ -97,6 +97,7 @@ MOVED = ("<!-- front-desk -->\n" + MOVED_MARK + "\n"  # the marks keep it findab
          "Questions or a pull request waiting on us? Comment on it and a person answers.")
 NOTE_HOUR = 22  # 10 PM in New York: CH gets off work then (12-09)
 DOORBELL_TITLE = "Front desk doorbell"
+RINGERS = ("github-actions[bot]", "connabyss-bots[bot]")  # only the desk's own rings are ever deleted
 TEAM_BRANCH, OFFICE_PNG = "team", "office/office.png"  # the office picture, public so it loads on a phone
 MARK = "<!-- front-desk -->"
 RING_MARK = "<!-- front-desk-ring -->"
@@ -1220,7 +1221,7 @@ class Desk(cd.GitHub):
 
     def ring(self, pr, lines, board_url, home=HOME):
         old = [c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
-               if RING_MARK in (c.get("body") or "") and is_bot((c.get("user") or {}).get("login"))]
+               if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") in RINGERS]
         body = "\n".join([RING_MARK, "Someone is waiting on us:", ""] + lines + ["", f"Full board: {board_url}"])
         self.call("POST", f"/repos/{home}/issues/{pr}/comments", {"body": body})
         for c in old:
@@ -1294,20 +1295,27 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     if ring_keys and not dry:
         # 12-12 (CH: "when would those have been addressed"): the doorbell lives in the private room, next to the
         # board, so a ring never adds a public pull request; without the room it stays the public one
-        bell = (bell or room) if room else desk  # bell: the room token that may comment on its pull request
-        pr = bell.safely("doorbell", lambda: bell.doorbell(ROOM) if room else bell.doorbell(), None) if ring_on else None
+        # bell: the room's own pull-requests token; without it (its step failed) the public doorbell, never the
+        # board's token, which can't read pull requests (CodeRabbit on PR 448)
+        in_room = bool(room and bell)
+        bell = bell if in_room else desk
+        pr = bell.safely("doorbell", lambda: bell.doorbell(ROOM) if in_room else bell.doorbell(), None) if ring_on else None
+        delivered = False
         if pr:
             # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
-            # a public ring links the public board (which points on); a room ring links the room's own board
-            out = (issue or {}).get("html_url") or BOARD_SEARCH
-            if bell.safely("ring", lambda: (bell.ring(pr, lines, out, ROOM) if room else bell.ring(pr, lines, out)) or True,
-                           False):
+            # a room ring links the room's board; a public ring links the public board (which points on)
+            out = ((issue if in_room else (public if room else issue)) or {}).get("html_url") or (
+                f"https://github.com/{ROOM}/issues" if in_room else BOARD_SEARCH)
+            delivered = bell.safely("ring", lambda: (bell.ring(pr, lines, out, ROOM) if in_room else
+                                                     bell.ring(pr, lines, out)) or True, False)
+            if delivered:
                 print("rang the doorbell for\n" + "\n".join(lines))
-            else:
-                for item in ring_keys:
-                    since = waiting[item][1].strftime("%Y-%m-%dT%H:%M:%SZ")
-                    rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
-        else:  # probation: it says what it would have done, once per ring, and wakes nobody
+        if ring_on and not delivered:
+            # switched on but not delivered (no doorbell found, or the post failed): it stays due for the next pass
+            for item in ring_keys:
+                since = waiting[item][1].strftime("%Y-%m-%dT%H:%M:%SZ")
+                rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
+        if not pr:  # probation: it says what it would have done, and wakes nobody
             print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is not true'}): "
                   "would have rung for\n" + "\n".join(lines))
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1385,6 +1393,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                  "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}, **(
                      {"slow_errors": slow_errors} if slow_errors else {})}
+    if bell is not desk:  # the room's own bell client keeps its own error list: show its failures too
+        desk.errors += [e for e in getattr(bell, "errors", []) if e not in desk.errors]
     pic = office_block(desk, room, dry, repos, ordered, rows, slow, now if full else last_full, now, state)
     if pic:
         new_state["office"] = pic[1]
