@@ -504,41 +504,95 @@ def test_a_daily_robot_counts_as_missed_one_day_plus_three_hours_after_its_last_
         assert started == want, minutes_ago
 
 
-def test_a_daily_job_inside_an_hourly_workflow_is_started_alone_when_its_slot_is_missed():
-    # 12-12: the Greeter runs every hour, so the whole-workflow check never saw its daily stale-claims job miss a day
+def _greeter(runs, options="[all, hello, stale-claims, tidy]", total=None):
+    """A fake desk over a Greeter-like workflow: hourly hello, and stale-claims + tidy on one daily line. runs: list of
+    (id, event, minutes ago, status, {job: conclusion})."""
     import base64
     flow = ("on:\n  schedule:\n    - cron: \"17 * * * *\"\n    - cron: \"23 15 * * *\"\n  workflow_dispatch:\n"
             "    inputs:\n      job:\n        description: \"Which job\"\n        type: choice\n"
-            "        default: hello\n        options: [all, hello, stale-claims]\n\njobs:\n"
+            f"        default: hello\n        options: {options}\n\njobs:\n"
             "  hello:\n    if: github.event.schedule == '17 * * * *'\n    runs-on: ubuntu-latest\n"
-            "  stale-claims:\n    if: github.event.schedule == '23 15 * * *'\n    runs-on: ubuntu-latest\n")
-    ran = {"stale": "skipped"}
+            "  stale-claims:\n    if: github.event.schedule == '23 15 * * *'\n    runs-on: ubuntu-latest\n"
+            "  tidy:\n    if: github.event.schedule == '23 15 * * *'\n    runs-on: ubuntu-latest\n")
+    seen = []
 
     class Fake(fd.Desk):
         def call(self, method, path, body=None):
+            seen.append(path)
             if path.endswith("/actions/workflows?per_page=100"):
                 return {"workflows": [{"id": 5, "name": "Greeter", "state": "active", "path": ".github/workflows/w.yml",
-                                       "updated_at": "u1", "html_url": "https://github.com/x/g"}]}
+                                       "updated_at": "u1", "html_url": "https://github.com/x/g",
+                                       "created_at": "2026-01-01T00:00:00Z"}]}
             if "/contents/" in path:
                 return {"content": base64.b64encode(flow.encode()).decode()}
-            if "/runs?" in path:  # an hourly run 20 minutes ago, so the workflow as a whole looks fine
-                return {"workflow_runs": [{"id": 1, "created_at": at(20).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
-            if path.endswith("/runs/1/jobs?per_page=100"):
-                return {"jobs": [{"name": "hello", "conclusion": "success"},
-                                 {"name": "stale-claims", "conclusion": ran["stale"]}]}
+            if "&per_page=1" in path and "event=" not in path:  # the whole-workflow check: an hourly run 20 min ago
+                return {"workflow_runs": [{"created_at": at(20).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+            if "/runs?" in path:
+                assert "created=%3E%3D" in path  # only the window that matters is read
+                event = path.split("event=")[1].split("&")[0]
+                got = [{"id": i, "status": st, "created_at": at(m).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                       for i, ev, m, st, _j in runs if ev == event and m <= 27 * 60]
+                return {"workflow_runs": got, "total_count": total or len(got)}
+            if "/jobs?" in path:
+                rid = int(path.split("/runs/")[1].split("/")[0])
+                return {"jobs": [{"name": k, "conclusion": v} for i, *_r, jobs in runs if i == rid for k, v in jobs.items()]}
             raise AssertionError(path)
 
-    repos = [{"name": "bite", "full_name": "connabyss/bite"}]
+    return Fake(None), flow, seen
+
+
+def _check(desk):
     started = []
-    rows, fixed, _ = Fake(None).overdue(repos, NOW, {}, lambda r, w, b, inputs=None: started.append(inputs) or True)
-    assert started == [{"job": "stale-claims"}] and rows == []
-    assert fixed[0][0] == "bite Greeter stale-claims" and "started that job itself" in fixed[0][2]
-    ran["stale"] = "success"  # it ran in that run: nothing to start
-    started.clear()
-    assert Fake(None).overdue(repos, NOW, {}, lambda r, w, b, inputs=None: started.append(inputs) or True)[:2] == ([], [])
-    assert started == []
-    assert fd.slot_jobs(flow) == ({"17 * * * *": ["hello"], "23 15 * * *": ["stale-claims"]},
-                                  ["all", "hello", "stale-claims"])
+    rows, fixed, _ = desk.overdue([{"name": "bite", "full_name": "connabyss/bite"}], NOW, {},
+                                  lambda r, w, b, inputs=None: started.append(inputs) or True)
+    return started, rows, fixed
+
+
+HOURLY_SKIP = {"hello": "success", "stale-claims": "skipped", "tidy": "skipped"}
+
+
+def test_a_daily_job_inside_an_hourly_workflow_is_started_alone_when_its_slot_is_missed():
+    # 12-12: the Greeter runs every hour, so the whole-workflow check never saw its daily stale-claims job miss a day
+    hourly = [(i, "schedule", 30 * i, "completed", HOURLY_SKIP) for i in range(1, 50)]
+    desk, flow, _ = _greeter(hourly)
+    started, rows, fixed = _check(desk)
+    assert started == [{"job": "stale-claims"}, {"job": "tidy"}] and rows == []
+    assert fixed[0][0] == "bite Greeter stale-claims" and "asked GitHub to start just that job" in fixed[0][2]
+    assert fd.slot_jobs(flow) == ({"17 * * * *": ["hello"], "23 15 * * *": ["stale-claims", "tidy"]},
+                                  ["all", "hello", "stale-claims", "tidy"])
+
+
+def test_a_daily_job_that_ran_behind_many_hourly_runs_is_not_started_again():
+    # CodeRabbit on PR 429: the newest 10 runs covered only 5 hours, so a daily job that ran 20 h ago looked missed
+    runs = [(i, "schedule", 30 * i, "completed", HOURLY_SKIP) for i in range(1, 50)]
+    runs.append((99, "schedule", 20 * 60, "completed", {"hello": "skipped", "stale-claims": "success",
+                                                        "tidy": "skipped"}))
+    started, rows, fixed = _check(_greeter(runs)[0])
+    # stale-claims ran, so only tidy (same line, its own check) is started: one job never clears another
+    assert started == [{"job": "tidy"}] and [f[0] for f in fixed] == ["bite Greeter tidy"]
+
+
+def test_a_hand_start_still_running_or_skipped_is_not_started_again():
+    pending = [(1, "workflow_dispatch", 5, "in_progress", {})]
+    assert _check(_greeter(pending)[0])[0] == []
+    # it ran, but every job skipped (an off switch): report it once, don't keep starting it
+    skipped = [(1, "workflow_dispatch", 50, "completed", {"hello": "skipped", "stale-claims": "skipped",
+                                                          "tidy": "skipped"})]
+    started, rows, fixed = _check(_greeter(skipped)[0])
+    assert started == [] and fixed == [] and "off switch" in rows[0][2]
+    # a hand start of another job (hello ran) says nothing about stale-claims: it is still started
+    other = [(1, "workflow_dispatch", 50, "completed", {"hello": "success", "stale-claims": "skipped",
+                                                        "tidy": "skipped"})]
+    assert _check(_greeter(other)[0])[0] == [{"job": "stale-claims"}, {"job": "tidy"}]
+
+
+def test_a_missed_job_is_only_reported_when_history_is_cut_off_or_no_exact_choice_exists():
+    hourly = [(i, "schedule", 30 * i, "completed", HOURLY_SKIP) for i in range(1, 50)]
+    # more runs than one page: the window isn't fully read, so no guess at all
+    assert _check(_greeter(hourly, total=500)[0])[:2] == ([], [])
+    # no exact choice for the job: never widen to "all", report it instead
+    started, rows, fixed = _check(_greeter(hourly, options="[all, hello]")[0])
+    assert started == [] and fixed == [] and [r[0] for r in rows] == ["bite Greeter stale-claims", "bite Greeter tidy"]
 
 
 def test_a_deleted_workflow_github_still_lists_is_skipped_not_an_error():

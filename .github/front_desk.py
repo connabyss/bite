@@ -789,54 +789,68 @@ class Desk(cd.GitHub):
     def missed_slots(self, r, wf, hit, now, nudge, rows, fixed):
         """A job that runs on one schedule line of a busier workflow (the Greeter's daily stale claims, its 3-hourly
         first-reply clock) can miss its slot while the workflow itself runs every hour, so the whole-workflow check
-        never sees it. Each such job counts as missed when no run since its slot ran it; a hand start then picks just
-        that job when the workflow lets it (inputs.job), so nothing else runs twice."""
+        never sees it. Each such job is checked on its own: missed when no run in the last turn plus 3 hours really
+        ran it (skipped doesn't count). Then a hand start picks just that job, and only when the workflow offers that
+        exact choice (inputs.job), so nothing else runs twice."""
         repo, branch = r["full_name"], r.get("default_branch") or "main"
         slots, options = (hit[3], hit[4]) if len(hit) >= 5 else ({}, [])
         for cron, jobs in sorted(slots.items()):
             gap = cron_gap([cron])
             if not gap or gap < OVERDUE_MIN_MINUTES:  # an hourly slot is the whole-workflow check's job
                 continue
-            last = self.safely(f"{r['name']} {wf.get('name')} {jobs[0]} last run",
-                               lambda jobs=jobs: self.last_job_run(repo, wf["id"], branch, jobs), False)
-            if last is False:  # couldn't read the history: never guess
-                continue
-            since = minutes(now, last) if last else None
-            if since is not None and since <= gap + OVERDUE_MIN_MINUTES:
-                continue
-            if since is None and wf.get("created_at") and \
-                    minutes(now, parse(wf["created_at"])) <= gap + OVERDUE_MIN_MINUTES:
-                continue
-            said = "hasn't run in the last 10 runs" if since is None else f"last ran {age(since)} ago"
-            what = f"the \"{wf.get('name')}\" robot's {jobs[0]} job {said}; its slot says every {age(gap)}"
-            pick = jobs[0] if jobs[0] in options else "all" if "all" in options else None
-            if hit[2] and nudge and pick and gap <= 1440 and self.safely(
-                    f"start {wf.get('name')} {jobs[0]}",
-                    lambda pick=pick: nudge(repo, wf["id"], branch, {"job": pick}), False):
-                fixed.append((f"{r['name']} {wf.get('name')} {jobs[0]}", wf.get("html_url") or "",
-                              what + ", so it started that job itself"))
-                continue
-            rows.append((f"{r['name']} {wf.get('name')} {jobs[0]}",
-                         wf.get("html_url") or f"https://github.com/{repo}/actions",
-                         what + ". Owner: check-in (start it, or fix its schedule)"))
+            window = gap + OVERDUE_MIN_MINUTES
+            if wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= window:
+                continue  # a new robot hasn't had its turn yet
+            for job in jobs:
+                got = self.safely(f"{r['name']} {wf.get('name')} {job} last run",
+                                  lambda job=job: self.job_since(repo, wf["id"], branch, job, now, window), None)
+                if got in (None, "ran", "pending"):  # unknown history is never a miss; a start in flight is enough
+                    continue
+                name, link = f"{r['name']} {wf.get('name')} {job}", wf.get("html_url") or f"https://github.com/{repo}/actions"
+                what = f"the \"{wf.get('name')}\" robot's {job} job hasn't run in {age(window)}; its slot says every {age(gap)}"
+                if got == "skipped":  # it was started by hand and still didn't run: a switch or a gate keeps it off
+                    rows.append((name, link, what + ". A hand start ran but skipped it, so check its off switch "
+                                 "(repo variables) or its if: line. Owner: check-in"))
+                    continue
+                if hit[2] and nudge and job in options and gap <= 1440 and self.safely(
+                        f"start {wf.get('name')} {job}", lambda job=job: nudge(repo, wf["id"], branch, {"job": job}),
+                        False):
+                    fixed.append((name, link, what + ", so it asked GitHub to start just that job (the next hourly "
+                                  "check sees whether it ran)"))
+                    continue
+                rows.append((name, link, what + ". Owner: check-in (start it, or fix its schedule)"))
 
-    def last_job_run(self, repo, workflow_id, branch, jobs):
-        """When one of these jobs last really ran (not skipped) in a timed or hand-started run, or None if it isn't
-        in the newest 10 of each."""
-        best = None
-        for event in ("schedule", "workflow_dispatch"):
+    def job_since(self, repo, workflow_id, branch, job, now, window):
+        """Whether this job really ran (not skipped) in a timed or hand-started run of the last `window` minutes:
+        "ran", "pending" (a hand start is still queued or running), "skipped" (a hand start ran without it), or
+        "missed". None when the history can't be read in full: missing history is never a miss."""
+        since = (now - timedelta(minutes=window)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state = "missed"
+        for event in ("workflow_dispatch", "schedule"):
             got = self.call("GET", f"/repos/{repo}/actions/workflows/{workflow_id}/runs?branch={branch}&event={event}"
-                                   f"&per_page=10") or {}
-            for run in got.get("workflow_runs") or []:
-                when = parse(run["created_at"])
-                if best and when <= best:
-                    break
+                                   f"&created=%3E%3D{since}&per_page=100")
+            if not isinstance(got, dict):
+                return None
+            runs = got.get("workflow_runs") or []
+            if got.get("total_count", len(runs)) > len(runs):  # more than one page: too many to read, so unknown
+                return None
+            for run in runs:
+                if run.get("status") != "completed":
+                    if event == "workflow_dispatch":
+                        state = "pending"
+                    continue
                 done = (self.call("GET", f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs")
-                if any(j.get("name") in jobs and j.get("conclusion") not in (None, "skipped", "cancelled")
-                       for j in done or []):
-                    best = when
-                    break
-        return best
+                for j in done or []:
+                    if j.get("name") != job:
+                        continue
+                    if j.get("conclusion") not in (None, "skipped", "cancelled"):
+                        return "ran"
+                    # a hand start where every job skipped: ours was asked for and a switch kept it off (a hand
+                    # start of another job runs that one, so it doesn't count here)
+                    if event == "workflow_dispatch" and state == "missed" and all(
+                            x.get("conclusion") in ("skipped", None) for x in done):
+                        state = "skipped"
+        return state
 
     # ---- robots and slips ----
     def robot_issues(self, fixer=None):
