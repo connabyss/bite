@@ -101,6 +101,11 @@ RINGERS = ("github-actions[bot]", "connabyss-bots[bot]")  # only the desk's own 
 TEAM_BRANCH, OFFICE_PNG = "team", "office/office.png"  # the office picture, public so it loads on a phone
 MARK = "<!-- front-desk -->"
 RING_MARK = "<!-- front-desk-ring -->"
+# 12-12 (CH: "what about these"): a robot slip stays on the board for a day after its last post, even once its
+# robot is fixed. The room's tidied.json ([{"robot", "what", "until", "why"}]) says "fixed, posts up to `until` are
+# old news": matching slips from before then leave the board at once. "what" is a piece of the board's wording.
+TIDIED = "tidied.json"
+TIDY_EVERY_HOURS = 24  # a row that's Claude's to tidy rings the doorbell once, then once a day while it's listed
 STATE_RE = re.compile(r"<!-- front-desk-state (.*?) -->", re.S)
 SKIP_REPOS = {"coroner"}
 
@@ -745,7 +750,10 @@ class Desk(cd.GitHub):
             kind = "PR" if item.get("pull_request") else "issue"
             if found:
                 out[key] = self.row(f"{repo} {kind} {item['number']}", key, found, now, item.get("title"))
-            elif new_robot and not picked_up:
+            elif new_robot and not picked_up and not ({(lb.get("name") or "").lower() for lb in item.get("labels") or []}
+                                                      & STARTER_LABELS):
+                # a robot's open starter issue (say bite issue 418, a README translation) is an offer to newcomers,
+                # not a to-do: it waits for a stranger on purpose (CH 12-12, "what about these")
                 at = parse(item["created_at"])
                 out[key] = ((f"{repo} issue {item['number']}", key,
                              f"A robot opened \"{(item.get('title') or '')[:70]}\" "
@@ -877,6 +885,18 @@ class Desk(cd.GitHub):
                     rows.append((f"{r['name']} {branch}", run["html_url"],
                                  f"the latest \"{wf}\" run on {branch} failed. Owner: check-in"))
         return rows
+
+    def tidied_list(self):
+        """The room's tidied.json, or [] when there's none."""
+        import base64
+        got = self.file_or_none(f"/repos/{ROOM}/contents/{TIDIED}")
+        listed = json.loads(base64.b64decode(got["content"]).decode("utf-8")) if got else []
+        return [t for t in listed if isinstance(t, dict)] if isinstance(listed, list) else []
+
+    def was_tidied(self, login, text, at):
+        """True when tidied.json says this robot's slip (by a piece of its wording) was fixed after `at`."""
+        return any(t.get("robot") in (login, "*") and str(t.get("what") or "\0") in text and at <= str(t.get("until") or "")
+                   for t in getattr(self, "tidy_done", []) or [])
 
     def file_or_none(self, path):
         """A file's contents, or None when it's gone (GitHub keeps listing a deleted workflow as active)."""
@@ -1132,6 +1152,8 @@ class Desk(cd.GitHub):
                     author = author if is_outside(author) else None  # only someone else's PR can be misnamed
                 num = c["issue_url"].rsplit("/", 1)[1]
                 for flag in bot_comment_flags(login, body, author):
+                    if self.was_tidied(login, flag, c["created_at"]):
+                        continue
                     rows.append((f"{r['name']} {num}, {login}'s comment", c["html_url"], f"{flag}. Owner: check-in "
                                  "(fix the robot's wording)"))
                 if login in team.OUR_ROBOTS:
@@ -1140,11 +1162,13 @@ class Desk(cd.GitHub):
                     on_items.setdefault((repo, int(num)), c["html_url"].split("#")[0])
                     for problem in team.lint(login, body):
                         what, _sep, detail = problem.partition(": ")
+                        if self.was_tidied(login, what, c["created_at"]):
+                            continue
                         mistakes.setdefault((login, what), []).append((c["created_at"], c["html_url"], detail))
                 # CodeRabbit is someone else's robot: its @mentions aren't ours to move into the nightly ping
                 if is_bot(login) and login not in OUTSIDE_ROBOTS and pings_ch(body):
                     self.ch_asks.append((login, c["html_url"]))
-                    if not expected_ping(body):
+                    if not expected_ping(body) and not self.was_tidied(login, "pinged CH", c["created_at"]):
                         pings.setdefault(login, []).append((c["created_at"], c["html_url"]))
         for (login, what), got in sorted(mistakes.items()):
             when, link, detail = max(got)
@@ -1251,6 +1275,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     found = STATE_RE.findall(((public if room and not issue else issue) or {}).get("body") or "")  # first move keeps the state
     state = unpack_state(found[-1]) if found else {}  # the real state is always the last block
     repos = desk.safely("repo list", desk.repos, [])
+    if room:  # slips CH or Claude already fixed at the source leave the board now, not a day later
+        desk.tidy_done = room.safely("tidied list", room.tidied_list, [])
     # findings re-check on every pass until they clear, so a fix shows within minutes, not at the next hourly pass
     full = full or any(state.get("slow", {}).get(k) for k in ("main", "robots", "slips"))
     last_full = state.get("last_full")  # the chain starts quick passes; an hour since the last full one makes this one full
@@ -1290,12 +1316,24 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     stale = getattr(desk, "stale", set())  # waits shown from an old answer this pass: a fresh read must ring
     ring_keys, rung = to_ring({k: v for k, v in waiting.items() if k not in stale}, state.get("rung", {}), now)
     lines = [f"- [{row[0]}]({row[1]}): {row[2]}" for key, (row, _at) in ordered if key in ring_keys]
-    if ring_keys and not dry and (issue is False or (room and not issue and public is not None and (
+    # 12-12 (CH: "what about these"): rows that are Claude's to tidy ring the doorbell too, low priority, once and
+    # then once a day while listed, so they get cleared, not just listed
+    tidy_rung = {k: v for k, v in (state.get("tidy_rung") or {}).items() if isinstance(v, str)}
+    tidy = [(label, url, split_owner(text)[0]) for key in ORDER if key not in ("waiting", "older")
+            for label, url, text in rows.get(key, []) if split_owner(text)[1] == "Claude"]
+    tidy_rung = {k: v for k, v in tidy_rung.items() if k in {f"{lb}|{u}" for lb, u, _w in tidy}}  # forget cleared rows
+    tidy_due = [t for t in tidy if f"{t[0]}|{t[1]}" not in tidy_rung
+                or minutes(now, parse(tidy_rung[f"{t[0]}|{t[1]}"])) >= TIDY_EVERY_HOURS * 60]
+    if tidy_due:
+        lines = (lines or ["- Nobody is waiting right now."]) + [
+            "", "Low priority, Claude's to tidy (rings once a day while it's listed):"] + [
+            f"- [{label}]({url}): {what}" for label, url, what in tidy_due]
+    if (ring_keys or tidy_due) and not dry and (issue is False or (room and not issue and public is not None and (
             public is False or MOVED_MARK in (public.get("body") or "")))):
         # the board (and with it who was already rung) couldn't be read: ringing now could ring the same wait again
         print("couldn't read the board, so no ring this pass")
-        ring_keys, rung = [], state.get("rung", {})
-    if ring_keys and not dry:
+        ring_keys, rung, tidy_due = [], state.get("rung", {}), []
+    if (ring_keys or tidy_due) and not dry:
         # 12-12 (CH: "when would those have been addressed"): the doorbell lives in the private room, next to the
         # board, so a ring never adds a public pull request; without the room it stays the public one
         # bell: the room's own pull-requests token; without it (its step failed) the public doorbell, never the
@@ -1311,8 +1349,10 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 f"https://github.com/{ROOM}/issues" if in_room else BOARD_SEARCH)
             delivered = bell.safely("ring", lambda: (bell.ring(pr, lines, out, ROOM) if in_room else
                                                      bell.ring(pr, lines, out)) or True, False)
+            if delivered:
+                tidy_rung.update({f"{lb}|{u}": now.strftime("%Y-%m-%dT%H:%M:%SZ") for lb, u, _w in tidy_due})
             if delivered:  # the job log is public: a room ring says only how many, never who
-                print(f"rang the room's doorbell for {len(lines)} wait(s)" if in_room else
+                print(f"rang the room's doorbell for {len(ring_keys)} wait(s), {len(tidy_due)} to tidy" if in_room else
                       "rang the doorbell for\n" + "\n".join(lines))
         if not delivered:
             # not delivered (switched off, no doorbell found, or the post failed): it stays due for the next pass,
@@ -1322,7 +1362,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 rung[f"{item}@{since}"] = rung[f"{item}@{since}"][:-1]
         if not pr:  # probation: it says what it would have done, and wakes nobody
             print(f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
-                  f"would have rung for {len(lines)} wait(s)" if room else
+                  f"would have rung for {len(ring_keys)} wait(s), {len(tidy_due)} to tidy" if room else
                   f"probation ({'no open doorbell pull request' if ring_on else 'FRONT_DESK_RING is false'}): "
                   "would have rung for\n" + "\n".join(lines))
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1396,7 +1436,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
             note_state["practice_note"] = note.replace(f"@{OWNER}", OWNER)  # never a live mention, even hidden
             print("manager (practice, MANAGER_PING is not true): would have sent "
                   + ("tonight's note" if room or issue is False else "\n" + note))  # unknown board: maybe moved
-    new_state = {**note_state, "cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
+    new_state = {**note_state, "cache": cache, "rung": rung, **({"tidy_rung": tidy_rung} if tidy_rung else {}), "fixed": fixed, "crons": crons,
                  "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}, **(
                      {"slow_errors": slow_errors} if slow_errors else {})}

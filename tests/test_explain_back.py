@@ -234,3 +234,12 @@ def test_both_limits_hold_across_the_whole_section_and_a_trailing_ellipsis_is_dr
     assert body.count("- Confusing:") == 3 and "button" not in body
     assert "`a1`" not in body and body.split("<details>")[1].count("`") == 2 * eb.MAX_JARGON
     assert "**room**, **home** could trip up a newcomer" in body
+
+
+def test_a_quote_the_model_cut_short_keeps_only_its_whole_sentences():
+    # 12-12 trawl PR 176: "...prints its first 30 terms (only 20 are shown) in fewer tokens…" went out cut mid-sentence
+    clean = lambda t, n: t
+    assert eb.whole(clean, "Write a short program. It prints its first 30 terms in fewer tokens…", 240) == \
+        "Write a short program."
+    assert eb.whole(clean, "It prints its first 30 terms in fewer tokens...", 240) == ""
+    assert eb.whole(clean, "A whole sentence.", 240) == "A whole sentence."
