@@ -342,3 +342,22 @@ def test_every_test_skipped_with_the_change_out_still_sends_it_back(tmp_path):
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
     (root / "cart.py").write_text(FIXED)
     assert live.check(root)["status"] == "unguarded"
+
+
+def test_an_answer_is_saved_under_the_command_the_check_really_ran(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: the check read the settings, then read them again for the cache key. If pytest got
+    # installed in between, a unittest answer was saved under the pytest key and reused later.
+    root = make(tmp_path)
+    (root / "cart.py").write_text(FIXED)
+    real, calls = live.repo.load_cfg, []
+
+    def load(folder, *a, **k):
+        cfg = real(folder, *a, **k)
+        calls.append(1)
+        if len(calls) > 1:  # every read after the first guesses another runner
+            cfg.test_cmd = cfg.test_cmd + " --other-runner"
+        return cfg
+    monkeypatch.setattr(live.repo, "load_cfg", load)
+    r = live.check(root, breaks=False)
+    ran = live.policy(root, real(root))  # the settings the check ran with: its first read
+    assert r["key"] == live.fingerprint(root, "HEAD", live.changed(root, "HEAD"), ran) + "-", r
