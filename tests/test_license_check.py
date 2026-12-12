@@ -288,3 +288,54 @@ def test_packages_without_a_name_are_each_reported():
     text = lc.build_report(found, bad, unknown)
     assert "package 1 (no name) (GPL-3.0)" in text
     assert "package 2 (no name)" in text
+
+
+def test_an_empty_side_or_a_stray_operator_is_never_allowed():
+    # CodeRabbit on bite PR 455 (thanks to mohamednabel91 for the robot): "MIT OR " read as allowed
+    for expr in ("MIT OR ", "OR MIT", "MIT AND", "MIT OR OR ISC", "(MIT) ISC)", ""):
+        assert not lc.is_allowed(expr), expr
+
+
+def test_parentheses_need_no_spaces_around_them():
+    assert lc.is_allowed("(MIT)OR(Apache-2.0)")
+    assert lc.is_allowed("(MIT OR ISC)AND(BSD-3-Clause)")
+    assert not lc.is_allowed("(MIT)AND(GPL-3.0)")
+
+
+def test_a_short_license_field_never_hides_a_classifier_that_disagrees():
+    meta = {"license": "MIT", "classifiers": ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]}
+    assert not lc.is_allowed(lc.license_from_metadata(meta))
+    same = {"license": "MIT", "classifiers": ["License :: OSI Approved :: MIT License"]}
+    assert lc.license_from_metadata(same) == "MIT" and lc.is_allowed(lc.license_from_metadata(same))
+
+
+def test_a_switched_off_run_leaves_no_old_badge_behind(tmp_path, monkeypatch):
+    badge = tmp_path / "licenses-badge.json"
+    badge.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("LICENSE_CHECK_OFF", "true")
+    assert lc.main(["--badge", str(badge)]) == 0 and not badge.exists()
+
+
+def test_a_compound_license_field_still_needs_the_classifier_allowed():
+    # CodeRabbit on PR 456: unwrapped, "(MIT)OR(Apache-2.0) AND (Other/Proprietary License)" read as MIT OR (...)
+    meta = {"license": "(MIT)OR(Apache-2.0)", "classifiers": ["License :: Other/Proprietary License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(meta))
+
+
+def test_a_name_with_parentheses_keeps_its_boundary_next_to_an_operator():
+    assert lc.is_allowed("ISC License (ISCL)OR(MIT)")
+    assert not lc.is_allowed("ISC License (ISCL)AND(GPL-3.0)")
+
+
+def test_each_source_is_judged_alone_so_none_can_borrow_another_ones_parentheses():
+    # CodeRabbit on PR 456, round 2: joined text was parsed as one expression
+    meta = {"license": "MIT) OR (GPL-3.0", "classifiers": ["License :: Other/Proprietary License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(meta))
+    unspaced = {"classifiers": ["License :: MIT OR(GPL-3.0)", "License :: OSI Approved :: MIT License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(unspaced))  # a classifier is one name, never an expression
+    fine = {"classifiers": ["License :: OSI Approved :: MIT License", "License :: OSI Approved :: BSD License"]}
+    assert lc.is_allowed(lc.license_from_metadata(fine))
+
+
+def test_an_alias_glued_to_an_operator_is_not_that_name():
+    assert not lc.is_allowed("GPL-3.0 ORISC License (ISCL)")

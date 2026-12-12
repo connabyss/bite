@@ -3,6 +3,8 @@ name: license-check
 # Lists the license of every dependency the tests install and fails the run on one that isn't allowed
 # (.github/license_check.py). It also writes a small shields.io badge file and keeps it as a run artifact.
 # Fixed rules, no AI. Stop it by setting the repository variable LICENSE_CHECK_OFF to true.
+# It covers what the tests install on Ubuntu with Python 3.13 only; a package that only another OS or Python pulls
+# in isn't checked. Built by mohamednabel91 (bite PR 455).
 on:
   pull_request:
     paths:
@@ -31,10 +33,12 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install --require-hashes -r .github/requirements/test.txt
-      - env:
+      - id: scan
+        env:
           LICENSE_CHECK_OFF: ${{ vars.LICENSE_CHECK_OFF }}
         run: python .github/license_check.py --badge licenses-badge.json
-      - if: always()
+      # only a badge from a scan that ran (passed or found a bad license), never a leftover
+      - if: always() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: licenses-badge
