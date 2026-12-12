@@ -37,9 +37,15 @@ on:
   schedule:
     - cron: "17 * * * *"  # every hour, at minute 17
     - cron: "41 * * * *"  # every hour, at minute 41: PR desk backstop and feedback follow-up
-    - cron: "47 */3 * * *"  # every 3 hours: the first-reply clock and the next-issue nudge
+    - cron: "17 */3 * * *"  # every 3 hours: the first-reply clock and the next-issue nudge
     - cron: "23 15 * * *"  # once a day: stale claims
   workflow_dispatch:
+    inputs:
+      job:
+        description: "Which job to run by hand (all: every one)"
+        type: choice
+        default: all
+        options: [all, hello-and-thanks, pr-desk, seats, stale-claims, feedback-followup]
 
 permissions: {}
 
@@ -97,7 +103,7 @@ jobs:
           gh api "repos/$REPO/issues/$NUMBER/comments" -f body="$(printf '%s\n' "$body" | sed 's/^          //')" --silent
 
   pull-requests:
-    if: github.event_name != 'issues' && github.repository == 'connabyss/bite' && (github.event_name != 'schedule' || github.event.schedule == '17 * * * *')
+    if: github.event_name != 'issues' && github.repository == 'connabyss/bite' && (github.event_name != 'schedule' || github.event.schedule == '17 * * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'hello-and-thanks')
     # one check at a time, so a hand-started run and the hourly one can't both post the same comment
     concurrency:
       group: welcome-pull-requests
@@ -359,7 +365,7 @@ jobs:
           PY
 
   pr-desk:
-    if: github.repository_owner == 'connabyss' && (github.event_name != 'issues' && (github.event_name != 'schedule' || github.event.schedule == '41 * * * *'))
+    if: github.repository_owner == 'connabyss' && (github.event_name != 'issues' && (github.event_name != 'schedule' || github.event.schedule == '41 * * * *')) && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'pr-desk')
     concurrency:
       group: pr-desk
       cancel-in-progress: false
@@ -378,7 +384,7 @@ jobs:
         run: python3 .github/pr_desk.py
 
   feedback-followup:
-    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '41 * * * *')
+    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '41 * * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'feedback-followup')
     concurrency:
       group: feedback-followup
       cancel-in-progress: false
@@ -396,7 +402,7 @@ jobs:
         run: python3 .github/feedback_followup.py
 
   seats:
-    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 */3 * * *')
+    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */3 * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'seats') && vars.SEATS_OFF != 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -425,7 +431,7 @@ jobs:
           retention-days: 7
 
   stale-claims:
-    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * *')
+    if: github.repository_owner == 'connabyss' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * *') && (github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'stale-claims')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
