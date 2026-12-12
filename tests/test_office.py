@@ -149,3 +149,10 @@ def test_a_working_crab_types_and_a_sleeping_one_has_a_fish_screensaver():
     assert sum(busy[y][x] in (office.CASE, office.CASE2) for x, y in keyboard) >= 12
     assert not any(asleep[y][x] in (office.CASE, office.CASE2) for x, y in keyboard)
     assert asleep[54][9] == (40, 96, 74) and busy[54][9] != (40, 96, 74)  # a fish fin on the dark screen
+
+
+def test_side_projects_ch_isnt_working_on_never_stand_in_the_office():
+    # CH 12-12 on above-your-pay-grade's hand-run robots listed as "not on a desk yet": "honestly dont really care"
+    rows = [("connabyss/above-your-pay-grade", "screens.yml", "broke", "u"), ("connabyss/bite", "tests.yml", "busy", "t")]
+    crews, boss, trouble = office.sort_robots(rows)
+    assert trouble == [] and boss == "nodata" and dict(crews)["CHECKS"] == "busy"

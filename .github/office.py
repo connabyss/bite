@@ -372,6 +372,11 @@ def job_name(path):
     return f"github:{name}" if path.startswith("dynamic/") else name
 
 
+# side projects CH isn't working on (12-12: "honestly dont really care very much about these"): their robots run
+# only by hand, so they're left off the office instead of standing in "not on a desk yet"
+IGNORED_REPOS = {"connabyss/above-your-pay-grade"}
+
+
 def sort_robots(rows):
     """rows: [(repo, job, state, url)] for EVERY robot the manager read this pass, not just the ones shown.
     Returns (crews, boss, trouble):
@@ -381,6 +386,8 @@ def sort_robots(rows):
       (counted as broke), and any job not on a desk, worst first, to list under the picture by name with a link."""
     worst, trouble = {d: "nodata" for d in DESKS}, []
     for repo, job, state, url in rows:
+        if repo in IGNORED_REPOS:
+            continue
         desk = DESK_OF.get(job, "MANAGER")
         if state not in WORST:
             state = "broke"
