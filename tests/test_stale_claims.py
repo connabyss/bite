@@ -152,3 +152,14 @@ if __name__ == "__main__":
 def test_the_footer_names_the_robot_a_stranger_can_find():
     # 12-11: the stale-claims workflow became the Greeter, so the old name would point at nothing
     assert "stale-claims workflow" not in sc.FOOTER and "greeter" in sc.FOOTER
+
+
+def test_an_older_pull_request_a_maintainer_assigned_them_for_counts_while_it_moves():
+    # trawl PR 173: the desk posts no "Taken" note when a maintainer already assigned them, so an open pull request
+    # opened before that assignment counts while it's still being worked on (updated since the claim)
+    moving = pr_event("2026-11-25")
+    moving["source"]["issue"]["updated_at"] = "2026-12-15T00:00:00Z"
+    assert what([moving], 20) is None
+    idle = pr_event("2026-11-25")
+    idle["source"]["issue"]["updated_at"] = "2026-11-26T00:00:00Z"
+    assert what([idle], 20) == "nudge"  # nothing since the claim: the normal rules

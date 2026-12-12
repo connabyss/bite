@@ -62,7 +62,10 @@ def decide(events, who, now):
         pr = src.get("pull_request") or {}
         if (e.get("event") == "cross-referenced" and src.get("pull_request")
                 and (parse(src.get("created_at") or "1970-01-01T00:00:00Z") >= since
-                     or (src.get("number") in desk and src.get("state") == "open"))
+                     or (src.get("state") == "open" and (src.get("number") in desk
+                         # opened before a maintainer assigned them by hand (then the desk posts no note of its
+                         # own, trawl PR 173): it counts while it's still being worked on since this claim
+                         or parse(src.get("updated_at") or "1970-01-01T00:00:00Z") >= since)))
                 and (src.get("user") or {}).get("login") == who
                 and (src.get("state") == "open" or pr.get("merged_at"))):
             return None, 0, ""
