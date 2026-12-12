@@ -56,6 +56,8 @@ import explain_back  # noqa: E402  (lives next to this file)
 import ch_sim  # noqa: E402  (lives next to this file)
 import hiring  # noqa: E402  (lives next to this file)
 import scout  # noqa: E402  (lives next to this file)
+sys.path.append(str(Path(__file__).resolve().parent.parent / ".github"))  # in the repo; on the PC it sits next to this file
+import file_issue  # noqa: E402  every robot opens its issues through the same rules
 
 HERE = Path(__file__).resolve().parent
 API = "https://api.github.com"
@@ -1254,6 +1256,9 @@ class Clerk:
         if len(starter_shelf.unassigned_starters([i for i in issues if i.get("state") == "open"])) \
                 >= starter_shelf.KEEP_OPEN:
             return
+        # the rule every robot shares: at most file_issue.CAP robot starter issues open and untaken per repo
+        if len(file_issue.robot_starters([i for i in issues if i.get("state") == "open"])) >= file_issue.CAP:
+            return
         if not self.brain.local_up():
             return
         clone = (clone_for or self.fresh_copy)(repo)
@@ -1270,7 +1275,8 @@ class Clerk:
             return
         if (HERE / "SHELF_OFF").exists():
             return
-        self.write(self.gh.post, f"/repos/{repo}/issues", {"title": title, "body": body, "labels": labels})
+        self.write(self.gh.post, f"/repos/{repo}/issues",
+                   {"title": title, "body": file_issue.stamp(body, "contributor"), "labels": labels})
         rs["made"] += 1
         self.log(f"{repo}: opened starter issue: {title}")
 
