@@ -500,3 +500,47 @@ def test_a_newcomers_website_pull_request_is_chs():
 
     rows = Fake(None).pr_ci(NOW)
     assert rows and "website repo" in rows[0][2] and rows[0][2].endswith("Owner: CH (only he can OK it)")
+
+
+class Room(Board):
+    """The private robot room, reached with the bots app's token: its own board, no note yet tonight."""
+
+    def __init__(self, board=None, notes=()):
+        super().__init__()
+        self.board, self.notes = board, list(notes)
+
+    def room_board(self):
+        return self.board
+
+    def pages(self, path, cap=None, strict=False):
+        return self.notes if path.startswith(f"/repos/{fd.ROOM}/issues?state=all&since=") else []
+
+
+def test_the_board_and_tonights_note_move_to_the_private_room():
+    # CH 12-12: robots stop talking in public; the board and his note live in a room only he and Claude can see
+    public, room = Board(), Room()
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {"number": 1, "html_url": "r"})
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    made = [(p, b) for m, p, b in room.posted if m == "POST"]
+    assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
+    note = [b for p, b in made if b.get("assignees")]
+    assert len(note) == 1 and note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
+    assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
+    assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
+    assert not [p for p in public.posted if p[0] == "POST"]  # nothing new in public
+    assert public.posted == [("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
+    assert team.lint(BOT, fd.MOVED) == []
+
+
+def test_tonights_note_in_the_room_is_never_sent_twice():
+    day_note = {"body": fd.NOTE_MARK + " x", "user": {"login": fd.ROOM_BY}, "created_at": "2026-12-12T03:06:00Z"}
+    room = Room(board={"number": 1, "html_url": "r", "title": fd.ROOM_TITLE, "state": "open", "body": fd.MARK},
+                notes=[day_note])
+    fd.run(Board(), True, False, now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc), ping_on=True, room=room)
+    assert not [b for m, p, b in room.posted if m == "POST"]
+
+
+def test_without_the_room_the_board_stays_where_it_was():
+    desk = Board()
+    fd.run(desk, True, False, now=datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc), ping_on=True, room=None)
+    assert [p for m, p, b in desk.posted if m == "PATCH"] == ["/repos/connabyss/bite/issues/407"]
