@@ -479,6 +479,31 @@ def test_a_robot_cron_skipped_is_started_here_and_reported_elsewhere():
     assert Fake(None).overdue(repos, NOW, cache, None)[0] == []
 
 
+def test_a_daily_robot_counts_as_missed_one_day_plus_three_hours_after_its_last_run():
+    # 12-12: restarts moved here from the connabyss watchdog, which restarted a missed daily slot after 3 hours; the
+    # old "twice its schedule" rule waited two whole days
+    import base64
+    wf_file = base64.b64encode(b'on:\n  schedule:\n    - cron: "23 15 * * *"\n  workflow_dispatch:\n').decode()
+    last = {"m": 0}
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 8, "name": "daily", "state": "active", "path": ".github/workflows/d.yml",
+                                       "updated_at": "u1", "html_url": "https://github.com/x/d"}]}
+            if "/contents/" in path:
+                return {"content": wf_file}
+            if "/runs?" in path:
+                return {"workflow_runs": [{"created_at": at(last["m"]).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+            raise AssertionError(path)
+
+    repos = [{"name": "bite", "full_name": "connabyss/bite"}]
+    for minutes_ago, want in ((26 * 60, []), (28 * 60, ["connabyss/bite"])):
+        last["m"], started = minutes_ago, []
+        Fake(None).overdue(repos, NOW, {}, lambda r, w, b, inputs=None: started.append(r) or True)
+        assert started == want, minutes_ago
+
+
 def test_a_daily_job_inside_an_hourly_workflow_is_started_alone_when_its_slot_is_missed():
     # 12-12: the Greeter runs every hour, so the whole-workflow check never saw its daily stale-claims job miss a day
     import base64

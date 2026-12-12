@@ -765,11 +765,13 @@ class Desk(cd.GitHub):
                     continue
                 last = (runs.get("workflow_runs") or [None])[0]
                 since = minutes(now, parse(last["created_at"])) if last else None
-                if since is not None and since <= max(2 * gap, OVERDUE_MIN_MINUTES):
+                # missed = one whole turn plus GitHub's usual lateness gone by (the watchdog in connabyss used the same
+                # rule before restarts moved here); a frequent robot still gets at least 3 hours
+                wait = max(min(2 * gap, gap + OVERDUE_MIN_MINUTES), OVERDUE_MIN_MINUTES)
+                if since is not None and since <= wait:
                     continue
-                # a new weekly robot hasn't missed anything yet: "never run" counts only once it's had two turns
-                if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= max(
-                        2 * gap, OVERDUE_MIN_MINUTES):
+                # a new robot hasn't missed anything yet: "never run" counts only once it's had its turn
+                if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= wait:
                     continue
                 said = "has never run" if since is None else f"last ran {age(since)} ago"
                 what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
