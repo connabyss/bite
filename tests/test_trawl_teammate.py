@@ -316,3 +316,14 @@ def test_a_labeled_outside_pr_is_checked_once_per_commit(fake, monkeypatch):
     c.state["trawl_teammate"]["day"] = "2026-12-05"  # next day: the same commit must not be checked again
     t.run(c, REPO)
     assert checked == [4]
+
+
+def test_muted_teammate_checks_no_outside_pull_request_uninvited(fake, monkeypatch):
+    checked = []
+    monkeypatch.setattr(t, "check_pr", lambda clone, url, model, gh_get, pr: (checked.append(pr["number"]) or "b", "ok"))
+    pulls = [{"number": 1, "user": {"login": "contributor", "type": "User"}, "head": {"sha": "abc"},
+              "updated_at": "2026-12-06T00:00:00Z"}]
+    c = Clerk(GH(pulls=pulls, issues={1: {"title": "t", "number": 1, "pull_request": {}}}))
+    c.cfg["outside_comments"] = False
+    t.run(c, REPO)
+    assert checked == [] and c.posts == []

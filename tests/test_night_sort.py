@@ -517,7 +517,16 @@ def test_a_rename_out_of_a_protected_path_is_still_held():
     assert so.sort(f, CFG)["bucket"] == "hold"
 
 
-def test_a_coderabbit_review_of_an_older_commit_does_not_count_and_it_asks_once_for_the_new_one():
+def test_the_night_shift_never_asks_coderabbit_for_a_review_unless_switched_on():
+    gh = GH({1: pr(1)})
+    gh.reviewed = "c" * 40
+    st, _, _ = sort_pass(gh)
+    assert not [c for c in gh.calls if c[0] == "POST"]
+    assert "newest commit" in st["sorted"]["board"][0]["why"]
+
+
+def test_a_coderabbit_review_of_an_older_commit_does_not_count_and_it_asks_once_for_the_new_one(monkeypatch):
+    monkeypatch.setitem(CFG, "review_asks", True)
     gh = GH({1: pr(1)})
     gh.reviewed = "c" * 40
     st, _, _ = sort_pass(gh)

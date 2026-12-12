@@ -354,3 +354,18 @@ def test_a_hand_started_run_takes_the_old_quote_out_of_past_thank_yous():
     # the same words as a new thank-you, so old and new read alike
     for title, files in [("feat!: Add lcm (closes #52)", ""), ("[WIP] fix: wipe it.", ""), ("Update", "docs/A.md\n")]:
         assert bf["landed"](title, files) == landed(title, files)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the workflow step is bash")
+def test_sharing_only_the_projects_name_is_not_close_and_short_readme_offers_are_skipped(tmp_path):
+    # 12-12 (bite, after a pre-commit hook merged): "Translate Bite's short README ... is close to what you've done
+    # here" because both titles said "Bite". The project's name says nothing about the work, and CH wants only
+    # full translations, so a "short README" issue is never offered.
+    issues = ("253\tTranslate Bite's short README into your language\thttps://x/253\n"
+              "204\tTry a new trick on Bite and add it to TRICKS.md\thttps://x/204\n")
+    out = thank(tmp_path, "feat: add Bite live pre-commit hook", 2, issues)
+    assert "x/253" not in out and "close to what you've done" not in out
+    assert "[Try a new trick on Bite and add it to TRICKS.md](https://x/204) is open, and nobody" in out
+    hyphen = ("254\tTranslate the short-README into French\thttps://x/254\n"
+              "204\tTry a new trick on Bite and add it to TRICKS.md\thttps://x/204\n")
+    assert "x/254" not in thank(tmp_path, "feat: add Bite live pre-commit hook", 2, hyphen)

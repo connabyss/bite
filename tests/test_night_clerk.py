@@ -369,10 +369,20 @@ def issue(number=9, login="stranger", created=NEW, labels=(), pull=False):
 
 def test_label_only_from_the_allowed_list():
     gh = FakeGitHub(issues=[issue()])
-    c = clerk(gh, FakeBrain(local={"labels": ["bug", "wontfix", "made-up"]}))
+    c = clerk(gh, FakeBrain(local={"labels": ["bug", "wontfix", "made-up"]}), outside_comments=True)
     c.run()
     assert gh.writes == [("POST", "/repos/connabyss/bite/issues/9/labels", {"labels": ["bug"]})]
     assert c.state["labeled"] == ["connabyss/bite#9"]
+
+
+def test_a_code_only_deploy_stays_muted_toward_outside_contributors(tmp_path):
+    # CodeRabbit on bite PR 439: an old night_clerk.json without the key must not switch the robots back on
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"app_id": "1"}), encoding="utf-8")
+    assert nc.load_config(p)["outside_comments"] is False
+    gh = FakeGitHub(issues=[issue()])
+    clerk(gh, FakeBrain(local={"labels": ["bug"]})).run()
+    assert gh.writes == []  # a stranger's issue gets no robot label while muted
 
 
 def test_labeled_issues_old_issues_and_prs_are_left_alone():
@@ -1466,3 +1476,9 @@ def test_muted_night_clerk_puts_no_card_on_an_outside_contributors_pull_request(
         return gh.writes
     assert run("aaqib", False) == []
     assert run("connabyss", False)  # the maintainer's own pull request still gets it
+
+
+def test_muted_night_clerk_labels_no_outside_contributors_issue():
+    gh = FakeGitHub(issues=[issue(), issue(10, login="connabyss")])
+    clerk(gh, FakeBrain(local={"labels": ["bug"]}), outside_comments=False).run()
+    assert gh.writes == [("POST", "/repos/connabyss/bite/issues/10/labels", {"labels": ["bug"]})]

@@ -429,3 +429,12 @@ def test_a_handoff_never_merges_a_pr_whose_night_shift_fix_is_still_watched(tmp_
     state = {"night_shift": {"fix_watch": [{"repo": "connabyss/bite", "pr": 375}]}}
     logs, _ = go(gh, tmp_path, monkeypatch, state=state)
     assert merges(gh) == [] and any("still waiting on CI" in x for x in logs)
+
+
+def test_muted_night_shift_posts_no_holding_reply(tmp_path, monkeypatch):
+    handoff(tmp_path, items=[], holds=["connabyss/bite"])
+    gh = GH(doorbell=[{"number": 7}])
+    monkeypatch.setattr(ns, "HERE", tmp_path)
+    ns.run({"jobs": {"night_shift": True}, "dry_run": False, "outside_comments": False}, {}, NOW, [].append,
+           lambda repo: gh, clock=lambda: NOW)
+    assert [c for c in gh.calls if c[0] == "POST" and c[1].endswith("/comments")] == []

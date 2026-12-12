@@ -235,7 +235,8 @@ def run(clerk, repo):
             asks.append((f"l{it['number']}", stamp, it["number"], it.get("body") or "", it["user"]["login"]))
     # outside pull requests that change example programs get the check without an invite: it's the strongest skill,
     # and it is still one edited comment per pull request and counts toward the daily cap
-    for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open"):
+    # muted (CH 12-12): no uninvited comments on outside contributors' pull requests
+    for pr in clerk.gh.pages(f"/repos/{repo}/pulls?state=open") if clerk.cfg.get("outside_comments", True) else []:
         user = pr.get("user") or {}
         if (pr.get("draft") or user.get("type") == "Bot" or user.get("login") in (OWNER, me)
                 or pr["updated_at"] < st["since"] or done.get(f"p{pr['number']}") == pr["head"]["sha"]):

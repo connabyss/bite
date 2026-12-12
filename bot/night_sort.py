@@ -650,8 +650,10 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                 elif v["needs"] in ("ch", "claude") and cfg.get("outside_comments", True) and not f["ours"] \
                         and v["bucket"] == "hold":
                     outside_hello(gh, f, v, dry_run, log, stopped)
-                elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green" and (
-                        f["ours"] or cfg.get("outside_comments", True)):
+                elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green" and \
+                        cfg.get("review_asks", False) and (f["ours"] or cfg.get("outside_comments", True)):
+                    # 12-12: off by default. The check-in thread is the only one who asks CodeRabbit for a
+                    # review, once, on the final head; a second ask from here doubled it on bite 436.
                     ask_review(gh, f, dry_run, log, stopped)
                 tidy_review_asks(gh, f, dry_run, log, stopped)
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:

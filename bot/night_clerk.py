@@ -124,7 +124,7 @@ DEFAULTS = {
     "night_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever"],
     "sort_every_minutes": 30,
     "auto_merge_outside": False,
-    "outside_comments": True,
+    "outside_comments": False,  # muted (CH 12-12): no robot talks to outside contributors unless set true
     "ping_hour": 22,
     # bot-raised issues the night shift sorts (robot / claude / ch); any open over issue_alert_hours goes in the ping
     "issue_sort_repos": ["connabyss/bite", "connabyss/trawl", "connabyss/past-forever", "connabyss/connabyss",
@@ -986,6 +986,9 @@ class Clerk:
     def label(self, repo, it):
         if it.get("labels"):
             return True  # someone already labeled it
+        if not self.cfg.get("outside_comments", True) and (it.get("user") or {}).get("login", "").lower() != str(
+                self.cfg.get("owner") or "connabyss").lower():
+            return True  # muted (CH 12-12): a person sorts outside contributors' issues, not the robot
         if not self.brain.local_up():
             return False
         allowed = self.cfg["labels_allowed"] + self.cfg.get("labels_extra", {}).get(repo, [])
