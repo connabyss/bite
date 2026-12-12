@@ -28,8 +28,9 @@ hours. This keeps ONE closed issue in connabyss/bite (off the open list), edited
 
 Waking the check-in costs nothing while nobody waits: when a stranger (or a robot's new issue) has waited FUSE_MINUTES (and again once
 after REMIND_MINUTES), it posts one short comment on the open pull request titled "Front desk doorbell" in
-connabyss/bite, which the check-in Claude session watches, and deletes its older rings there. No doorbell pull
-request open, or the repository variable FRONT_DESK_RING not set to true = log only (probation): the issue still
+the private robot room (connabyss/bite while the board is public), which the check-in Claude session watches, and
+deletes its older rings there. No doorbell pull request open, or the repository variable FRONT_DESK_RING set to
+false = log only (probation): the issue still
 updates and the run log says "would have rung", nobody is woken. It never pings CH and never posts
 anywhere else.
 
@@ -104,7 +105,7 @@ SKIP_REPOS = {"coroner"}
 # people who answer for us: CH (Claude sessions post as him through the connector) and Claude's own app
 ANSWERERS = {"connabyss", "claude[bot]", "claude"}
 ROBOTS = {"github-actions[bot]", "night-clerk-bite[bot]", "connabyss-bots[bot]"}
-FUSE_MINUTES = 10      # a stranger waiting this long rings the doorbell
+FUSE_MINUTES = 5       # a stranger waiting this long rings the doorbell (12-12: 10 left people 11-29 min)
 REMIND_MINUTES = 120   # ... and rings once more if still waiting this long
 LOOKBACK_DAYS = 7      # only items touched this recently
 CLOSED_DAYS = 2        # on a closed item, a wait that started this long before the close is history
@@ -1205,24 +1206,25 @@ class Desk(cd.GitHub):
                  if (i.get("title") == TITLE or i.get("title") in OLD_TITLES) and not i.get("pull_request") and MARK in (i.get("body") or "")]
         return min(found, key=lambda i: i["number"]) if found else None
 
-    def doorbell(self):
-        for p in self.pages(f"/repos/{HOME}/pulls?state=open", cap=2):
+    def doorbell(self, home=HOME):
+        for p in self.pages(f"/repos/{home}/pulls?state=open", cap=2):
             # only CH's own doorbell counts (Claude's cloud pull requests are his too), never a stranger's look-alike
             if (p.get("title") or "").startswith(DOORBELL_TITLE) and (p.get("user") or {}).get("login") == OWNER:
                 return p["number"]
         return None
 
-    def ring(self, pr, lines, board_url):
-        old = [c for c in self.pages(f"/repos/{HOME}/issues/{pr}/comments")
-               if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") == "github-actions[bot]"]
+    def ring(self, pr, lines, board_url, home=HOME):
+        old = [c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
+               if RING_MARK in (c.get("body") or "") and is_bot((c.get("user") or {}).get("login"))]
         body = "\n".join([RING_MARK, "Someone is waiting on us:", ""] + lines + ["", f"Full board: {board_url}"])
-        self.call("POST", f"/repos/{HOME}/issues/{pr}/comments", {"body": body})
+        self.call("POST", f"/repos/{home}/issues/{pr}/comments", {"body": body})
         for c in old:
-            self.safely("delete old ring", lambda: self.call("DELETE", f"/repos/{HOME}/issues/comments/{c['id']}"),
+            self.safely("delete old ring", lambda: self.call("DELETE", f"/repos/{home}/issues/comments/{c['id']}"),
                         None)
 
 
-def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_on=False, preview=False, room=None):
+def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_on=False, preview=False, room=None,
+        bell=None):
     """room: a client with the bots app's token on the private robot room, or None (then the public board stays)."""
     now = now or datetime.now(timezone.utc)
     public = None
@@ -1285,12 +1287,16 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         print("couldn't read the board, so no ring this pass")
         ring_keys, rung = [], state.get("rung", {})
     if ring_keys and not dry:
-        pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
+        # 12-12 (CH: "when would those have been addressed"): the doorbell lives in the private room, next to the
+        # board, so a ring never adds a public pull request; without the room it stays the public one
+        bell = (bell or room) if room else desk  # bell: the room token that may comment on its pull request
+        pr = bell.safely("doorbell", lambda: bell.doorbell(ROOM) if room else bell.doorbell(), None) if ring_on else None
         if pr:
             # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
-            # the doorbell is a public comment: it links the public board (which points on), never the private room
-            out = ((public if room else issue) or {}).get("html_url") or BOARD_SEARCH
-            if desk.safely("ring", lambda: desk.ring(pr, lines, out) or True, False):
+            # a public ring links the public board (which points on); a room ring links the room's own board
+            out = (issue or {}).get("html_url") or BOARD_SEARCH
+            if bell.safely("ring", lambda: (bell.ring(pr, lines, out, ROOM) if room else bell.ring(pr, lines, out)) or True,
+                           False):
                 print("rang the doorbell for\n" + "\n".join(lines))
             else:
                 for item in ring_keys:
@@ -1448,9 +1454,9 @@ def main(argv=None):
         print(f"the bots app can't reach {ROOM} yet, so the board stays public this pass")
         room = None
     run(Desk(own), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,
-        ring_on=os.environ.get("FRONT_DESK_RING") == "true", nudge=nudge,
+        ring_on=os.environ.get("FRONT_DESK_RING") != "false", nudge=nudge,  # on unless switched off (12-12)
         ping_on=os.environ.get("MANAGER_PING", "").strip().lower() != "false", preview=a.note,  # live (CH 12-11)
-        room=room)
+        room=room, bell=Desk(os.environ["BELL_TOKEN"], ROOM) if room and os.environ.get("BELL_TOKEN") else None)
     return 0
 
 

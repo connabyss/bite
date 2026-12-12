@@ -682,24 +682,31 @@ def test_a_missed_job_inside_a_busy_robot_stays_on_the_board_beside_the_office()
     assert "stale-claims job hasn't run" in table and "last ran 3 days ago" not in table
 
 
-def test_the_public_doorbell_links_the_public_board_never_the_private_room():
-    # CodeRabbit on bite PR 437: a ring is a public comment; the room's address stays out of it
+def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
+    # 12-12 (CH: "when would those have been addressed"): the bell never rang (no doorbell, FRONT_DESK_RING unset).
+    # It lives in the private room now, so a ring adds nothing public and may link the room's own board.
     now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
 
     class Ringing(Board):
         def waiting(self, now_, cache):
             return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
 
-        def doorbell(self):
-            return 77
+        def doorbell(self, home=fd.HOME):
+            raise AssertionError("a public doorbell is never looked up once the room is there")
 
-        def ring(self, pr, lines, board_url):
-            self.rang = board_url
-    public, room = moved(Ringing()), Room(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
-                                                  "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    class RoomBell(Room):
+        def doorbell(self, home=fd.HOME):
+            self.bell_home = home
+            return 3
+
+        def ring(self, pr, lines, board_url, home=fd.HOME):
+            self.rang = (home, pr, board_url, lines)
+    public, room = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                     "title": fd.ROOM_TITLE, "state": "open", "body": ""})
     room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
     fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
-    assert public.rang == "https://github.com/connabyss/bite/issues/407"
+    assert room.bell_home == fd.ROOM and room.rang[:3] == (fd.ROOM, 3, f"https://github.com/{fd.ROOM}/issues/1")
+    assert "bite PR 5" in room.rang[3][0]
 
 
 def test_tonights_public_comments_count_even_after_the_board_moved():
@@ -857,3 +864,16 @@ def test_the_room_board_is_looked_up_oldest_first_on_one_page():
             return []
     Look(None, fd.ROOM).room_board()
     assert "sort=created&direction=asc" in seen[0][0] and seen[0][1] == 1
+
+
+def test_the_doorbell_rings_unless_switched_off(monkeypatch):
+    # 12-12: FRONT_DESK_RING was never set, so every ring was only logged; now it rings unless set to false
+    got = []
+    monkeypatch.setattr(fd, "run", lambda *a, **k: got.append(k["ring_on"]))
+    for name in ("GITHUB_TOKEN", "FIX_TOKEN", "ROOM_TOKEN", "BELL_TOKEN", "NUDGE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("FRONT_DESK_RING", raising=False)
+    fd.main([])
+    monkeypatch.setenv("FRONT_DESK_RING", "false")
+    fd.main([])
+    assert got == [True, False]

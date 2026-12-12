@@ -104,11 +104,12 @@ def test_pings_count_toward_ch_load_and_only_the_night_shift_one_is_expected():
 
 def test_the_doorbell_rings_at_the_fuse_once_more_later_and_never_for_old_waits():
     row = ("x", "u", "t")
-    since = at(5)
+    since = at(3)
     key = f"new@{since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
     ring, rung = fd.to_ring({"new": (row, since)}, {}, NOW)
     assert ring == [] and rung == {key: []}
-    ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=7))
+    # 12-12: a comment sat 11-29 min with the 10-minute fuse; it's 5 now
+    ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=2))
     assert ring == ["new"] and len(rung[key]) == 1
     ring, rung = fd.to_ring({"new": (row, since)}, rung, NOW + timedelta(minutes=60))
     assert ring == []
