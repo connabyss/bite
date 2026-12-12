@@ -119,3 +119,16 @@ def test_pytest_style_tests_keep_pytest_even_when_it_isnt_installed(tmp_path, mo
     write(tmp_path, "test_a.py", "import unittest\n")
     write(tmp_path, "conftest.py", "")
     assert bite.guess_test_command(tmp_path) == PYTEST, "a pytest config means pytest"
+
+
+def test_unittest_fallback_only_when_unittest_would_run_every_test(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: two layouts where `python -m unittest` quietly runs fewer tests than exist.
+    monkeypatch.setattr(bite, "pytest_installed", lambda py: False)
+    case = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+    write(tmp_path, "test_a.py", case + "\n\ndef test_bare():\n    assert False\n")
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest never collects a bare test function"
+    write(tmp_path, "test_a.py", case)
+    write(tmp_path, "tests/test_b.py", case)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest's discovery skips tests/ without __init__.py"
+    write(tmp_path, "tests/__init__.py", "")
+    assert bite.guess_test_command(tmp_path) == UNITTEST

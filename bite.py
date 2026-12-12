@@ -28,7 +28,7 @@ import subprocess
 
 
 import sys
-
+import tempfile
 
 import time
 
@@ -994,33 +994,42 @@ def guess_test_command(folder: Path) -> str:
     configured = any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f)
     tests = [*f.glob("test_*.py"), *f.glob("test*/test_*.py"), *f.glob("*/tests/test_*.py"), *f.glob("test*/**/test_*.py")]
     if configured or tests:
-        if not configured and unittest_only(tests) and not pytest_installed(py):
+        if not configured and unittest_only(tests, f) and not pytest_installed(py):
             return py + " -m unittest"  # plain unittest tests and no pytest here: Python's own runner runs them
         return py + " -m pytest -q"
     return ""
 
 
-def unittest_only(tests) -> bool:
-    """Every test file is plain unittest (imports unittest, never pytest), so `python -m unittest` runs them all."""
+def unittest_only(tests, root: Path) -> bool:
+    """`python -m unittest` would run every one of these tests: each file imports unittest, never pytest, has no
+    bare module-level test function (only pytest collects those), and sits where unittest's discovery looks
+    (the project root, or folders that are packages with an __init__.py all the way down)."""
     seen = False
     for t in tests:
+        t = Path(t)
         try:
-            text = Path(t).read_text(encoding="utf-8", errors="replace")
+            text = t.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         if re.search(r"^\s*(import|from)\s+pytest\b", text, re.M):
             return False
-        if re.search(r"^\s*(import|from)\s+unittest\b", text, re.M):
-            seen = True
-        else:
+        if re.search(r"^(?:async\s+)?def\s+test", text, re.M):
+            return False  # a bare test function: unittest skips it, so its result would go missing
+        if not re.search(r"^\s*(import|from)\s+unittest\b", text, re.M):
             return False  # a bare pytest-style test file: only pytest finds its tests
+        rel = t.parent.relative_to(root).parts
+        if any(not (root.joinpath(*rel[:i + 1]) / "__init__.py").is_file() for i in range(len(rel))):
+            return False  # unittest's discovery never enters a folder that isn't a package
+        seen = True
     return seen
 
 
 def pytest_installed(py: str) -> bool:
-    """Whether this Python can import pytest (the command Bite would run)."""
+    """Whether this Python can import pytest (the command Bite would run). Run from the temp folder, so a
+    pytest.py in the caller's folder can't answer or run."""
     try:
-        return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60).returncode == 0
+        return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60,
+                              cwd=tempfile.gettempdir()).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
