@@ -23,7 +23,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -55,8 +54,7 @@ def policy(root: Path) -> str:
     return f"{CHECK_VERSION}:{cfg.mutate}:{cfg.mutate_max}:{cfg.mutate_seconds}:{bite.tests_cmd(cfg)}"
 
 
-CHECK_VERSION = "3"
-PYTEST_CMD = re.compile(r"(?:^|[\s/\\])(?:-m\s+)?pytest(?:\.exe)?(?:\s|$)")  # pytest itself, not a wrapper named like it  # 2: small breaks in the changed lines (mutate.py); 3: no tests found with the change out is "cant"
+CHECK_VERSION = "3"  # 2: small breaks in the changed lines (mutate.py); 3: no tests found with the change out is "cant"
 
 
 def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
@@ -147,14 +145,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
         out = bite.run_tests(fcfg, folder)
         if not out["ok"] and out["out"].startswith("not run:"):  # nothing ran with the change out: no answer yet
             return {**r, "status": "cant", "why": f"the tests couldn't start ({out['why']})", "retry": True}
-        cmd = bite.tests_cmd(fcfg)
-        # a run that timed out says nothing about whether tests ran, so it never counts as empty
-        # only what says outright that no test ran: a missing summary (a timeout, a build that broke) isn't that
-        empty = not out.get("hung") and (
-            out["count"] == 0 or recent.RAN_NOTHING.search(out["out"]) or recent.all_skipped(out["out"])
-            or re.search(r"^=*\s*no tests ran in [\d.]+s", out["out"], re.M)  # pytest's own empty summary
-            or (PYTEST_CMD.search(cmd) and out.get("rc") == 5))  # pytest's "no tests collected" exit, even with a warning
-        if not out["ok"] and not out["fails"] and empty:
+        if recent.ran_none(bite.tests_cmd(fcfg), out):
             # with the change out the tests weren't found at all: that's no answer, not a test that failed
             # (a setUpClass that fails also says "Ran 0 tests", but with FAILED (errors=1): that one noticed;
             # a run that passes with every test skipped stays "no test noticed", as before)
