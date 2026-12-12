@@ -109,7 +109,8 @@ def is_allowed(expression, allowed=ALLOWED):
     one ("MIT OR ", "OR MIT", unmatched parentheses) is never allowed."""
     # a known name that carries its own parentheses ("ISC License (ISCL)") becomes its short id before parsing
     for alias in sorted((k for k in ALIASES if "(" in k), key=len, reverse=True):
-        expression = re.sub(re.escape(alias).replace(r"\ ", r"\s+"), ALIASES[alias], expression or "", flags=re.IGNORECASE)
+        expression = re.sub(re.escape(alias).replace(r"\ ", r"\s+"), f" {ALIASES[alias]} ", expression or "",
+                            flags=re.IGNORECASE)
     try:
         tree = parse(expression)
     except Malformed:
@@ -143,7 +144,7 @@ def license_from_metadata(meta):
         short = ALIASES.get(lic.strip().lower(), lic.strip())
         # a short License field never hides a classifier that says something else: both must be allowed
         others = [n for n in names if n.lower() != short.lower()]
-        return " AND ".join(f"({n})" if " " in n else n for n in [short] + others)
+        return " AND ".join(f"({n})" for n in [short] + others) if others else short
 
     # A whole GNU license text wins over the classifiers, or an MIT classifier would hide it.
     gnu = GNU_LICENSE.search(" ".join((lic or "").split())[:TEXT_START])

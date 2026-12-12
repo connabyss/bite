@@ -314,3 +314,14 @@ def test_a_switched_off_run_leaves_no_old_badge_behind(tmp_path, monkeypatch):
     badge.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("LICENSE_CHECK_OFF", "true")
     assert lc.main(["--badge", str(badge)]) == 0 and not badge.exists()
+
+
+def test_a_compound_license_field_still_needs_the_classifier_allowed():
+    # CodeRabbit on PR 456: unwrapped, "(MIT)OR(Apache-2.0) AND (Other/Proprietary License)" read as MIT OR (...)
+    meta = {"license": "(MIT)OR(Apache-2.0)", "classifiers": ["License :: Other/Proprietary License"]}
+    assert not lc.is_allowed(lc.license_from_metadata(meta))
+
+
+def test_a_name_with_parentheses_keeps_its_boundary_next_to_an_operator():
+    assert lc.is_allowed("ISC License (ISCL)OR(MIT)")
+    assert not lc.is_allowed("ISC License (ISCL)AND(GPL-3.0)")
