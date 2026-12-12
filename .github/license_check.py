@@ -2,6 +2,8 @@
 No AI involved. Set the repository variable LICENSE_CHECK_OFF to true to stop it.
 """
 
+import importlib.metadata
+
 ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0"}
 
 CLASSIFIER_MAP = {"MIT License": "MIT", "Apache Software License": "Apache-2.0", "ISC License (ISCL)": "ISC", "Python Software Foundation License": "PSF-2.0",
@@ -30,7 +32,8 @@ def license_from_metadata(meta):
         return expr.strip()
 
     lic = meta.get("license")
-    if lic and lic.strip() and len(lic.strip()) < 100:
+    
+    if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
         return lic.strip()
 
     prefix = "License :: OSI Approved :: "
@@ -54,3 +57,21 @@ def judge(found, allowed=ALLOWED):
             bad.append(pkg)
 
     return bad, unknown
+
+
+def installed_licenses(dists=None):
+    """Returns a dict mapping installed package names to their license (or None)."""
+    if dists is None:
+        dists = importlib.metadata.distributions()
+
+    result = {}
+    for dist in dists:
+        name = dist.metadata["Name"]
+        meta = {
+            "expression": dist.metadata.get("License-Expression"),
+            "license": dist.metadata.get("License"),
+            "classifiers": dist.metadata.get_all("Classifier") or [],
+        }
+        result[name] = license_from_metadata(meta)
+
+    return result

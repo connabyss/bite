@@ -1,5 +1,6 @@
 """Offline checks for .github/license_check.py: made-up data, no network."""
 import importlib.util
+from email.message import Message
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -7,6 +8,33 @@ spec = importlib.util.spec_from_file_location(
 assert spec is not None and spec.loader is not None
 lc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lc)
+
+
+def fake_dist(name, license=None, classifiers=()):
+    msg = Message()
+    msg["Name"] = name
+    if license:
+        msg["License"] = license
+    for c in classifiers:
+        msg["Classifier"] = c
+    return type("Dist", (), {"metadata": msg})()
+
+
+def test_installed_licenses_reads_each_package():
+    dists = [
+        fake_dist("alpha", "MIT"),
+        fake_dist("beta", classifiers=["License :: OSI Approved :: ISC License (ISCL)"]),
+    ]
+    assert lc.installed_licenses(dists) == {"alpha": "MIT", "beta": "ISC"}
+
+
+def test_a_package_without_license_info_maps_to_none():
+    assert lc.installed_licenses([fake_dist("gamma")]) == {"gamma": None}
+
+
+def test_the_word_unknown_is_not_a_license():
+    meta = {"expression": None, "license": "UNKNOWN", "classifiers": []}
+    assert lc.license_from_metadata(meta) is None
 
 
 def test_everything_allowed_means_nothing_to_report():
