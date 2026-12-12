@@ -2,8 +2,8 @@ name: Robot manager
 
 # The robot manager (it grew out of the front desk). Every 10 minutes, look at all of CH's public repos for a person waiting on a reply, red or stuck CI, robot
 # issues a stranger would trip on and bot slips (.github/front_desk.py), and keep ONE closed issue here
-# up to date, edited in place. A person waiting 10 minutes wakes the check-in by a comment on the open
-# "Front desk doorbell" pull request (none open = log only). While the Stranger sweep (folded under the board)
+# up to date, edited in place. A person seen waiting wakes the check-in by a comment on the open
+# "Front desk doorbell" pull request in the private robot room (none open = log only). While the Stranger sweep (folded under the board)
 # lists something, it re-checks that too, so a fixed post clears in minutes. Plain code, no AI, no key: $0 on a public repo.
 # It only runs main's own copy of the scripts and never checks out or runs anyone's code.
 # Once an hour it also reads every robot post for mistakes (.github/team.py) and adds them to the team log on the
@@ -84,6 +84,18 @@ jobs:
           repositories: robot-room
           permission-issues: write
           permission-contents: write
+      # the doorbell (12-12): a pull request in the private room that the check-in watches; a ring is a comment
+      # on it, which needs pull-requests write there. Its own token, so the board never depends on it.
+      - id: bell
+        if: vars.BOTS_APP_CLIENT_ID != '' && env.HAS_BOTS_APP_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.BOTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOTS_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: robot-room
+          permission-pull-requests: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
@@ -93,7 +105,8 @@ jobs:
           FIX_TOKEN: ${{ steps.app.outputs.token }}
           NUDGE_TOKEN: ${{ steps.nudge.outputs.token }}
           ROOM_TOKEN: ${{ steps.room.outputs.token }}
-          FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # probation until set to true: logs "would have rung" only
+          BELL_TOKEN: ${{ steps.bell.outputs.token }}
+          FRONT_DESK_RING: ${{ vars.FRONT_DESK_RING }}  # rings unless set to false (12-12; it was never switched on)
           MANAGER_PING: ${{ vars.MANAGER_PING }}  # live; false = practice: tonight's note only shows on the board
         # the hourly cron or a hand start asks for the full pass; the script also runs one when the last was an hour ago
         run: python3 .github/front_desk.py ${{ (github.event.schedule == '5 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.full)) && '--full' || '' }}

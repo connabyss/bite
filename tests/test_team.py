@@ -565,7 +565,8 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     made = [(p, b) for m, p, b in room.posted if m == "POST"]
     assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
     assert not [b for p, b in made if b.get("assignees")]  # tonight's note waits until the public board says moved
-    assert [p for p in public.posted if p[0] != "GET"] == [
+    # the office picture is the one public write by design (CH 12-12: it loads on his phone), on the team branch
+    assert [p for p in public.posted if p[0] != "GET" and "/contents/office/" not in p[1]] == [
         ("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
     public, room = moved(Board()), Room()
     room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
@@ -577,7 +578,7 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     assert note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
     assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
     assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
-    assert not [p for p in public.posted if p[0] != "GET"]  # nothing new in public
+    assert not [p for p in public.posted if p[0] != "GET" and "/contents/office/" not in p[1]]  # nothing new in public
     assert team.lint(BOT, fd.MOVED) == []
 
 
@@ -682,24 +683,54 @@ def test_a_missed_job_inside_a_busy_robot_stays_on_the_board_beside_the_office()
     assert "stale-claims job hasn't run" in table and "last ran 3 days ago" not in table
 
 
-def test_the_public_doorbell_links_the_public_board_never_the_private_room():
-    # CodeRabbit on bite PR 437: a ring is a public comment; the room's address stays out of it
+def test_the_doorbell_rings_in_the_room_and_links_the_rooms_board():
+    # 12-12 (CH: "when would those have been addressed"): the bell never rang (no doorbell, FRONT_DESK_RING unset).
+    # It lives in the private room now, so a ring adds nothing public and may link the room's own board.
     now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
 
     class Ringing(Board):
         def waiting(self, now_, cache):
             return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
 
-        def doorbell(self):
-            return 77
+        def doorbell(self, home=fd.HOME):
+            self.public_bell = True
+            return None  # no public doorbell: the ring stays due
 
-        def ring(self, pr, lines, board_url):
-            self.rang = board_url
-    public, room = moved(Ringing()), Room(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
-                                                  "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    class RoomBell(Room):
+        def doorbell(self, home=fd.HOME):
+            self.bell_home = home
+            return 3
+
+        def ring(self, pr, lines, board_url, home=fd.HOME):
+            self.rang = (home, pr, board_url, lines)
+    public, room = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                     "title": fd.ROOM_TITLE, "state": "open", "body": ""})
     room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
-    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
-    assert public.rang == "https://github.com/connabyss/bite/issues/407"
+    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room, bell=room)
+    assert room.bell_home == fd.ROOM and room.rang[:3] == (fd.ROOM, 3, f"https://github.com/{fd.ROOM}/issues/1")
+    assert "bite PR 5" in room.rang[3][0] and not getattr(public, "public_bell", False)
+    # CodeRabbit on PR 448: without the bell's own token the board's token can't read pull requests, so it tries the
+    # public doorbell instead, and a ring that went nowhere stays due for the next pass
+    public2, room2 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                       "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    room2.call = lambda method, path, body=None: room2.posted.append((method, path, body)) or {"number": 1}
+    fd.run(public2, True, False, now=now, ring_on=True, ping_on=False, room=room2)
+    assert public2.public_bell and not hasattr(room2, "rang")
+    board = [b for m, p, b in room2.posted if m == "PATCH" and p.endswith("/issues/1")]
+    state = fd.unpack_state(fd.STATE_RE.findall(board[-1]["body"])[0]) if board else {}
+    assert all(times == [] for times in state.get("rung", {}).values())  # not counted as rung
+    # and a bell whose own lookup fails says so on the board, not just in its own client
+    class BrokenBell(RoomBell):
+        def doorbell(self, home=fd.HOME):
+            raise OSError("pull list unreadable")
+    public3, room3 = moved(Ringing()), RoomBell(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                       "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    room3.call = lambda method, path, body=None: room3.posted.append((method, path, body)) or {"number": 1}
+    bell3 = BrokenBell(board=None)
+    bell3.errors = []
+    fd.run(public3, True, False, now=now, ring_on=True, ping_on=False, room=room3, bell=bell3)
+    board3 = [b for m, p, b in room3.posted if m == "PATCH" and p.endswith("/issues/1")]
+    assert "couldn't read everything" in board3[-1]["body"]
 
 
 def test_tonights_public_comments_count_even_after_the_board_moved():
@@ -857,3 +888,16 @@ def test_the_room_board_is_looked_up_oldest_first_on_one_page():
             return []
     Look(None, fd.ROOM).room_board()
     assert "sort=created&direction=asc" in seen[0][0] and seen[0][1] == 1
+
+
+def test_the_doorbell_rings_unless_switched_off(monkeypatch):
+    # 12-12: FRONT_DESK_RING was never set, so every ring was only logged; now it rings unless set to false
+    got = []
+    monkeypatch.setattr(fd, "run", lambda *a, **k: got.append(k["ring_on"]))
+    for name in ("GITHUB_TOKEN", "FIX_TOKEN", "ROOM_TOKEN", "BELL_TOKEN", "NUDGE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("FRONT_DESK_RING", raising=False)
+    fd.main([])
+    monkeypatch.setenv("FRONT_DESK_RING", "false")
+    fd.main([])
+    assert got == [True, False]
