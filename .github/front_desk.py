@@ -1224,8 +1224,12 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         slow["load"] = [list(a) for a in desk.ch_asks]
         rows["ci"] += slow["main"]
         rows["robots"], rows["slips"], rows["overdue"] = slow["robots"], slow["slips"], slow["overdue"]
+        slow_errors = [e for e in desk.errors if not e.startswith(WRITES)]  # what this full pass couldn't read
     else:  # keep the hourly checks' rows from the last full pass
         slow = state.get("slow", {})
+        # rows from a full pass that couldn't read everything stay unsure until the next full one
+        slow_errors = [e for e in state.get("slow_errors", []) if isinstance(e, str)]
+        desk.errors += [f"{e} (on the last full pass)" for e in slow_errors]
         rows["ci"] += [tuple(r) for r in slow.get("main", [])]
         rows["robots"] = [tuple(r) for r in slow.get("robots", [])]
         rows["slips"] = [tuple(r) for r in slow.get("slips", [])]
@@ -1238,7 +1242,9 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         pr = desk.safely("doorbell", desk.doorbell, None) if ring_on else None
         if pr:
             # a ring counts only once its comment is posted; a failed one stays due and is tried again next pass
-            if desk.safely("ring", lambda: desk.ring(pr, lines, (issue or {}).get("html_url") or BOARD_SEARCH) or True, False):
+            # the doorbell is a public comment: it links the public board (which points on), never the private room
+            out = ((public if room else issue) or {}).get("html_url") or BOARD_SEARCH
+            if desk.safely("ring", lambda: desk.ring(pr, lines, out) or True, False):
                 print("rang the doorbell for\n" + "\n".join(lines))
             else:
                 for item in ring_keys:
@@ -1275,11 +1281,16 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
             print("manager: nothing for CH tonight, so no note")
         elif ping_on and room and (sent := room.safely("sent today", lambda: room.note_sent_in_room(day) or (
                 None if public is False else  # the public board couldn't be read: its history is unknown, not empty
-                bool(public and MOVED_MARK not in (public.get("body") or "")
-                     and desk.sent_today(public["number"], day))), None)) is not False:
+                # moved or not, tonight's public comments count (a note sent there before its board update failed)
+                bool(public and desk.sent_today(public["number"], day))), None)) is not False:
             if sent is None:
                 note_state = {"note_retry": True}
             print("manager: tonight's note was already sent" if sent else "manager: couldn't check the room; next pass")
+        elif ping_on and room and public and MOVED_MARK not in (public.get("body") or ""):
+            # the public board says "moved" first, so a later pass that can't reach the room never sends a second
+            # note in public; this pass moves it, the next one sends the note
+            note_state = {"note_retry": True}
+            print("manager: tonight's note waits one pass, until the public board says it moved")
         elif ping_on and room:
             # its own issue, ASSIGNED to CH: an assignment reaches his phone and subscribes him to nothing else
             n = len(for_ch(rows))
@@ -1315,7 +1326,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                   + ("tonight's note" if room else "\n" + note))
     new_state = {**note_state, "cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
                  "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
-                 "slow": {k: [list(r) for r in v] for k, v in slow.items()}}
+                 "slow": {k: [list(r) for r in v] for k, v in slow.items()}, **(
+                     {"slow_errors": slow_errors} if slow_errors else {})}
     pic = office_block(desk, room, dry, repos, ordered, rows, slow, now if full else last_full, now, state)
     if pic:
         new_state["office"] = pic[1]
@@ -1346,7 +1358,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         if made.get("number") and keep == "closed":
             where.call("PATCH", f"/repos/{home}/issues/{made['number']}", {"state": "closed"})
         issue = made if made.get("number") else None
-    if room and issue and public:  # the room has the board now: the public one says it moved, in plain words
+    if room and issue and public and (public.get("body") != MOVED or public.get("state") != "closed"):
+        # the room has the board now: the public one says it moved, in plain words (once)
         desk.safely("retire public board", lambda: desk.call("PATCH", f"/repos/{HOME}/issues/{public['number']}",
                                                             {"body": MOVED, "state": "closed"}), None)
     print(body if not room else "wrote the board in the room (not printed: this log is public)")

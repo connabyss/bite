@@ -502,6 +502,13 @@ def test_a_newcomers_website_pull_request_is_chs():
     assert rows and "website repo" in rows[0][2] and rows[0][2].endswith("Owner: CH (only he can OK it)")
 
 
+def moved(public):
+    """The public board after the first room pass: it says it moved (tonight's note waits for that)."""
+    public.board_issue = lambda: {"number": 407, "html_url": "https://github.com/connabyss/bite/issues/407",
+                                  "title": fd.TITLE, "state": "closed", "body": fd.MOVED}
+    return public
+
+
 class Room(Board):
     """The private robot room, reached with the bots app's token: its own board, no note yet tonight."""
 
@@ -524,14 +531,20 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
     made = [(p, b) for m, p, b in room.posted if m == "POST"]
     assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
+    assert not [b for p, b in made if b.get("assignees")]  # tonight's note waits until the public board says moved
+    assert [p for p in public.posted if p[0] != "GET"] == [
+        ("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
+    public, room = moved(Board()), Room()
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": x} for x in (body or {}).get("assignees", [])]})
+    fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 15, tzinfo=timezone.utc), ping_on=True, room=room)
+    made = [(p, b) for m, p, b in room.posted if m == "POST"]
     note = [b for p, b in made if b.get("assignees")]
     assert len(note) == 1 and not [p for p, b in made if p.endswith("/assignees")]  # GitHub took the assignee
     assert note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
     assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
     assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
-    assert not [p for p in public.posted if p[0] == "POST"]  # nothing new in public
-    assert [p for p in public.posted if p[0] != "GET"] == [
-        ("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
+    assert not [p for p in public.posted if p[0] != "GET"]  # nothing new in public
     assert team.lint(BOT, fd.MOVED) == []
 
 
@@ -550,7 +563,7 @@ def test_without_the_room_the_board_stays_where_it_was():
 
 
 def test_a_note_github_left_unassigned_gets_ch_assigned_on_the_same_issue():
-    public, room = Board(), Room()
+    public, room = moved(Board()), Room()
     room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
         "number": 5, "html_url": "r", "assignees": []})
     fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
@@ -589,7 +602,7 @@ def test_team_loads_on_its_own_with_a_clean_import_path():
 def test_a_failed_assignment_on_tonights_note_is_retried_on_the_same_issue():
     # CodeRabbit on bite PR 437: the note went out unassigned, the assignment failed, and no later pass fixed it
     import urllib.error
-    public, room = Board(), Room()
+    public, room = moved(Board()), Room()
 
     def flaky(method, path, body=None):
         room.posted.append((method, path, body))
@@ -601,7 +614,7 @@ def test_a_failed_assignment_on_tonights_note_is_retried_on_the_same_issue():
     assert '"note_assign": 5' in body
     again = Room(board={"number": 1, "html_url": "r", "title": fd.ROOM_TITLE, "state": "open", "body": body})
     again.call = lambda method, path, body=None: again.posted.append((method, path, body)) or {"number": 1}
-    later, _ = fd.run(Board(), True, False, now=datetime(2026, 12, 12, 3, 20, tzinfo=timezone.utc), ping_on=True,
+    later, _ = fd.run(moved(Board()), True, False, now=datetime(2026, 12, 12, 3, 20, tzinfo=timezone.utc), ping_on=True,
                       room=again)
     assert ("POST", f"/repos/{fd.ROOM}/issues/5/assignees", {"assignees": ["connabyss"]}) in again.posted
     assert not [p for m, p, b in again.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]  # no second note
@@ -634,3 +647,73 @@ def test_a_missed_job_inside_a_busy_robot_stays_on_the_board_beside_the_office()
     body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
     table = body.split("<!-- front-desk-state")[0]
     assert "stale-claims job hasn't run" in table and "last ran 3 days ago" not in table
+
+
+def test_the_public_doorbell_links_the_public_board_never_the_private_room():
+    # CodeRabbit on bite PR 437: a ring is a public comment; the room's address stays out of it
+    now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
+
+    class Ringing(Board):
+        def waiting(self, now_, cache):
+            return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
+
+        def doorbell(self):
+            return 77
+
+        def ring(self, pr, lines, board_url):
+            self.rang = board_url
+    public, room = moved(Ringing()), Room(board={"number": 1, "html_url": f"https://github.com/{fd.ROOM}/issues/1",
+                                                  "title": fd.ROOM_TITLE, "state": "open", "body": ""})
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
+    assert public.rang == "https://github.com/connabyss/bite/issues/407"
+
+
+def test_tonights_public_comments_count_even_after_the_board_moved():
+    # CodeRabbit on bite PR 437: a note sent in public before the move, then a failed read, then the move: the
+    # retry must still see it and not send a second note in the room
+    public, room = moved(Board()), Room()
+    public.sent_today = lambda number, day: True
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": "connabyss"}]})
+    fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    assert not [b for m, p, b in room.posted if m == "POST" and (b or {}).get("assignees")]
+
+
+def test_a_quick_pass_keeps_the_last_full_pass_unsure_when_it_couldnt_read_everything():
+    # CodeRabbit on bite PR 437: a failed robot-issues read at noon, then a quick pass reusing its empty list,
+    # showed For CH: 0 and an all-clear picture
+    class Broken(Board):
+        def robot_issues(self, fixer=None):
+            raise OSError("HTTP 502")
+    room = Room()
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    noon = datetime(2026, 12, 11, 17, 0, tzinfo=timezone.utc)
+    body, _ = fd.run(moved(Broken()), True, False, now=noon, ping_on=False, room=room)
+    assert "**For CH: ?**" in body
+    again = Room(board={"number": 1, "html_url": "r", "title": fd.ROOM_TITLE, "state": "open", "body": body})
+    again.call = lambda method, path, body=None: again.posted.append((method, path, body)) or {"number": 1}
+    quick, _ = fd.run(moved(Board(rows_for_ch=False)), False, False, now=noon + timedelta(minutes=10), ping_on=False,
+                      room=again)
+    assert "**For CH: ?**" in quick
+
+
+def test_main_uses_the_room_token_for_the_room_and_falls_back_to_the_bots_token(monkeypatch):
+    # CodeRabbit on bite PR 437: only the room token may store the office picture; nothing tested main() picks it
+    made = []
+
+    class Fake:
+        def __init__(self, token, repo=None):
+            made.append((token, repo))
+
+        def safely(self, what, fn, default):
+            return default
+    monkeypatch.setattr(fd, "Desk", Fake)
+    monkeypatch.setattr(fd, "run", lambda *a, **k: None)
+    monkeypatch.setattr(fd.cd, "GitHub", lambda *a: None)
+    for room_token, want in (("room-t", "room-t"), ("", "fix-t")):
+        made.clear()
+        monkeypatch.setenv("FIX_TOKEN", "fix-t")
+        monkeypatch.setenv("ROOM_TOKEN", room_token)
+        fd.main([])
+        assert (want, fd.ROOM) in made
