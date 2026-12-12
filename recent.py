@@ -692,7 +692,7 @@ def preflight(cfg) -> str:
         if (MAVEN.search(cmd) or GRADLE.search(cmd)) and not (shutil.which("java") or os.environ.get("JAVA_HOME")):
             return ("Maven and Gradle need Java, and Bite can't find it (java isn't on PATH and JAVA_HOME isn't set), "
                     "so your tests can't run. Install a JDK (for example from https://adoptium.net), then run Bite again.")
-        if words[1:3] == ["-m", "pytest"] and subprocess.run([first, "-c", "import pytest"],
+        if words[1:3] == ["-m", "pytest"] and subprocess.run([bite.on_path(first), "-c", "import pytest"],
                                                            capture_output=True).returncode != 0:
             return (f"pytest isn't installed for this Python ({shutil.which(first)}), so your tests can't run. "
                     f"Install it, then run Bite again:\n    {first} -m pip install pytest")

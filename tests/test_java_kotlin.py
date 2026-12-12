@@ -145,3 +145,17 @@ def test_preflight_asks_for_java_when_maven_cant_find_it(tmp_path, monkeypatch):
     P.test_cmd = "sh gradlew test"  # the project's own wrapper still needs Java
     (tmp_path / "gradlew").write_text("")
     assert "Install a JDK" in recent.preflight(P)
+
+
+def test_preflight_asks_the_python_on_path_whether_pytest_is_there(tmp_path, monkeypatch):
+    # Issue 446: in a Windows venv the pytest check started a bare "python", which Windows finds next to the base
+    # Python first, so Bite said "pytest isn't installed" while the venv's own Python had it.
+    class P:
+        contain, free_cmd, test_cmd, project = "", "", "python -m pytest -q", tmp_path
+    venv_python = r"D:\proj\.venv\Scripts\python.EXE"
+    monkeypatch.setattr(recent.shutil, "which", lambda name: venv_python if name == "python" else None)
+    seen = []
+    monkeypatch.setattr(recent.subprocess, "run", lambda cmd, **kw: seen.append(cmd[0]) or
+                        recent.subprocess.CompletedProcess(cmd, 0 if cmd[0] == venv_python else 1))
+    assert recent.preflight(P) == ""
+    assert seen == [venv_python]

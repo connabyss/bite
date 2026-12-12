@@ -170,3 +170,15 @@ def test_the_pytest_probe_still_sees_a_pytest_in_the_users_own_site_folder(tmp_p
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in -I|-s) exit 1;; esac; done\nexit 0\n', encoding="utf-8")
     fake.chmod(0o755)
     assert bite.pytest_installed(str(fake))
+
+
+def test_the_pytest_probe_starts_the_python_on_path(monkeypatch):
+    # Issue 446: on Windows a bare "python" started from a list is looked for in the running Python's own folder
+    # first, and a venv's python.exe runs from the base install's folder, so the probe asked the base Python (no
+    # pytest) while the tests, run through the shell, use the venv's. The probe starts the PATH match by full path.
+    seen = []
+    monkeypatch.setattr(bite.shutil, "which", lambda name: r"D:\proj\.venv\Scripts\python.EXE" if name == "python" else None)
+    monkeypatch.setattr(bite.subprocess, "run", lambda cmd, **kw: seen.append(cmd[0]) or
+                        bite.subprocess.CompletedProcess(cmd, 0))
+    assert bite.pytest_installed("python")
+    assert seen == [r"D:\proj\.venv\Scripts\python.EXE"]
