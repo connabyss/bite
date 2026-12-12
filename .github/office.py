@@ -258,8 +258,9 @@ def your_desk(p, x, y, needs):
 def doorway(p, x0, guests, known=True):
     """Whoever is waiting on a reply from us. guests: [(number, hours waited)]; hours None = not known. The three
     who waited longest stand in the doorway, oldest first (not known counts as oldest), each with how long on a
-    tag ("5h", "2d", "?"; amber from a day). Past three, up to two more stand outside the door and a "+N" sign
-    counts the rest, so every person is either drawn or in N. Numbers and links are in the text under it."""
+    tag ("5h", "2d", "?"; amber from a day). Past three, one more stands just outside, against the door post,
+    and a "+N" sign hung inside the doorway counts the rest, so every person is either drawn or in N, and the
+    whole line reads as the doorway's, not the manager's. Numbers and links are in the text under it."""
     guests = [g if isinstance(g, (tuple, list)) else (g, None) for g in guests]
     guests.sort(key=lambda g: -(1e9 if g[1] is None else g[1]))
     p.rect(x0, 2, x0 + 47, 29, (14, 20, 16))
@@ -273,15 +274,15 @@ def doorway(p, x0, guests, known=True):
         late = hours is None or hours >= 24
         p.rect(gx - 1, 20, gx + text_width(tag), 26, AMBER if late else CASE3)
         p.text(gx, 21, tag, OUT if late else EYE)
-    outside = guests[3:5]
-    for k in range(len(outside)):  # the line spills out the door, toward the manager
-        p.sprite(x0 - 10 - k * 9, 18 + k, GUEST, GPAL)
+    outside = guests[3:4]
+    if outside:  # the line spills out of the door
+        p.sprite(x0 - 8, 18, GUEST, GPAL)
     rest = len(guests) - 3 - len(outside)
     if rest > 0:
         sign = f"+{rest}"
-        sx = x0 - 4 - text_width(sign)
-        p.rect(sx - 1, 4, sx + text_width(sign), 10, AMBER)
-        p.text(sx, 5, sign, OUT)
+        sx = x0 + 44 - text_width(sign)
+        p.rect(sx - 1, 3, sx + text_width(sign), 9, AMBER)
+        p.text(sx, 4, sign, OUT)
     label = f"WAITING: {len(guests)}" if known else "WAITING: ?"
     p.text(x0 + (48 - text_width(label)) // 2, 31, label, INK if guests else DIM)
 

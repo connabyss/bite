@@ -908,3 +908,63 @@ def test_a_game_issue_is_not_someone_waiting_and_the_room_is_never_searched():
     desk = Reader()
     desk.search("user:connabyss is:issue is:open")
     assert "-repo%3Aconnabyss/robot-room" in desk.asked[0]  # its board and nightly notes never count as waits
+
+
+def test_every_robot_gets_a_state_for_the_office_and_night_clerk_counts_too():
+    wf = lambda path: {"path": path, "html_url": f"w/{path}"}  # noqa: E731
+    run = lambda path, when, concl="success", event="schedule", branch="main", who="github-actions[bot]": {  # noqa: E731
+        "path": path, "created_at": when, "status": "completed", "conclusion": concl, "event": event,
+        "head_branch": branch, "html_url": f"r/{path}", "triggering_actor": {"login": who}}
+
+    class Reader(fd.Desk):
+        def __init__(self):
+            fd.Desk.__init__(self, "t")
+
+        def call(self, method, path, body=None):
+            if path.endswith("/workflows?per_page=100"):
+                return {"workflows": [wf(".github/workflows/tests.yml"), wf(".github/workflows/wall.yml"),
+                                      wf(".github/workflows/speed.yml"), wf(".github/workflows/fuzz.yml"),
+                                      wf("dynamic/pages/pages-build-deployment")]}
+            return {"workflow_runs": [
+                run(".github/workflows/tests.yml", "2026-12-12T02:00:00Z", "failure", "pull_request", "aaqib-fix"),
+                run(".github/workflows/tests.yml", "2026-12-12T01:00:00Z", event="push"),
+                run(".github/workflows/wall.yml", "2026-12-12T01:00:00Z", "failure"),
+                run(".github/workflows/speed.yml", "2026-12-01T01:00:00Z"),
+                run(".github/workflows/fuzz.yml", "2026-12-12T00:00:00Z", who="night-clerk-bite[bot]")]}
+    desk = Reader()
+    desk.late.add(("connabyss/bite", ".github/workflows/fuzz.yml"))
+    got = {job: (state, url) for _r, job, state, url in desk.robot_rows(
+        [{"full_name": "connabyss/bite", "name": "bite", "default_branch": "main"}], NOW)}
+    assert got["tests.yml"][0] == "busy"  # a contributor's red pull request check isn't a broken robot
+    assert got["wall.yml"] == ("broke", "r/.github/workflows/wall.yml")
+    assert got["speed.yml"][0] == "asleep" and got["fuzz.yml"][0] == "late"
+    assert got["github:pages-build-deployment"][0] == "asleep"
+    assert got["clerk:night_sort"][0] == "busy"  # Night Clerk started a run in the last few hours
+    assert set(got) <= set(fd.office.DESK_OF)
+
+
+def test_the_office_picture_is_stored_once_and_its_broken_robots_are_named_under_it():
+    class Room:
+        def __init__(self):
+            self.puts = []
+
+        def safely(self, what, fn, default):
+            return fn()
+
+        def file_or_none(self, path):
+            return {"sha": "old"} if self.puts else None
+
+        def call(self, method, path, body=None):
+            self.puts.append((method, path, body))
+            return {"commit": {"sha": f"c{len(self.puts)}"}}
+    room = Room()
+    slow = {"desks": [["connabyss/connabyss", "wall.yml", "broke", "r/9"], ["connabyss/bite", "tests.yml", "busy", "u"]]}
+    waits = [("k", (("bite PR 430", "u", "waited"), NOW - timedelta(hours=30)))]
+    md, saved = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {})
+    assert room.puts[0][1] == f"/repos/{fd.ROOM}/contents/office.png" and "sha" not in room.puts[0][2]
+    assert f"](https://github.com/{fd.ROOM}/blob/c1/office.png?raw=true)" in md and fd.KEY in md
+    assert "- Pages desk: [connabyss wall.yml](r/9) is broken" in md
+    again, _ = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
+    assert len(room.puts) == 1 and again == md  # nothing changed: nothing stored again
+    md3, _ = fd.office_block(None, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
+    assert len(room.puts) == 2 and room.puts[1][2]["sha"] == "old"  # repos unreadable: a new NO DATA picture

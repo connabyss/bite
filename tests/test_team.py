@@ -519,16 +519,18 @@ class Room(Board):
 def test_the_board_and_tonights_note_move_to_the_private_room():
     # CH 12-12: robots stop talking in public; the board and his note live in a room only he and Claude can see
     public, room = Board(), Room()
-    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {"number": 1, "html_url": "r"})
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": x} for x in (body or {}).get("assignees", [])]})
     body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
     made = [(p, b) for m, p, b in room.posted if m == "POST"]
     assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
     note = [b for p, b in made if b.get("assignees")]
-    assert len(note) == 1 and note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
+    assert len(note) == 1 and not [p for p, b in made if p.endswith("/assignees")]  # GitHub took the assignee and note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
     assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
     assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
     assert not [p for p in public.posted if p[0] == "POST"]  # nothing new in public
-    assert public.posted == [("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
+    assert [p for p in public.posted if p[0] != "GET"] == [
+        ("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
     assert team.lint(BOT, fd.MOVED) == []
 
 
@@ -544,3 +546,40 @@ def test_without_the_room_the_board_stays_where_it_was():
     desk = Board()
     fd.run(desk, True, False, now=datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc), ping_on=True, room=None)
     assert [p for m, p, b in desk.posted if m == "PATCH"] == ["/repos/connabyss/bite/issues/407"]
+
+
+def test_a_note_github_left_unassigned_gets_ch_assigned_on_the_same_issue():
+    public, room = Board(), Room()
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 5, "html_url": "r", "assignees": []})
+    fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    assert ("POST", f"/repos/{fd.ROOM}/issues/5/assignees", {"assignees": ["connabyss"]}) in room.posted
+    assert len([p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]) == 2  # board + note
+
+
+def test_once_the_board_moved_a_run_without_the_room_writes_nothing_in_public(capsys):
+    public = Board()
+    public.board_issue = lambda: {"number": 407, "body": fd.MOVED, "state": "closed", "title": fd.TITLE}
+    body, ring = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True)
+    assert (body, ring) == ("", []) and not [p for p in public.posted if p[0] != "GET"]
+    assert "moved" in capsys.readouterr().out
+
+
+def test_the_room_board_is_never_printed_in_the_public_log(capsys):
+    public, room = Board(), Room()
+    room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
+        "number": 1, "html_url": "r", "assignees": [{"login": "connabyss"}]})
+    body, _ = fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
+    out = capsys.readouterr().out
+    assert body and body not in out and "bite issue 9" not in out
+
+
+def test_team_loads_on_its_own_with_a_clean_import_path():
+    import subprocess
+    import sys
+    code = ("import importlib.util, sys; sys.path = [p for p in sys.path if not p.endswith('.github')]; "
+            "s = importlib.util.spec_from_file_location('team', sys.argv[1]); m = importlib.util.module_from_spec(s); "
+            "s.loader.exec_module(m); print('ok')")
+    got = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / ".github" / "team.py")], capture_output=True,
+                         text=True)
+    assert got.stdout.strip() == "ok", got.stderr

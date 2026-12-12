@@ -58,6 +58,9 @@ spec.loader.exec_module(cd)
 _spec = importlib.util.spec_from_file_location("team", HERE / "team.py")
 team = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(team)
+_spec = importlib.util.spec_from_file_location("office", HERE / "office.py")
+office = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(office)
 
 
 def _night_sort():
@@ -85,7 +88,9 @@ NOTE_BY = "github-actions[bot]"  # the job token posts the note; a marker from a
 ROOM = os.environ.get("ROBOT_ROOM") or "connabyss/robot-room"
 ROOM_BY = "connabyss-bots[bot]"  # the bots app writes the room; a board or note from anyone else proves nothing
 ROOM_TITLE = "The board: who's waiting on us"
-MOVED = ("This board moved to a private page the maintainer reads every day, so robots stop talking in public. "
+MOVED_MARK = "<!-- moved-to-the-robot-room -->"
+MOVED = ("<!-- front-desk -->\n" + MOVED_MARK + "\n"  # the marks keep it findable (Stranger sweep posts under it)
+         "This board moved to a private page the maintainer reads every day, so robots stop talking in public. "
          "Questions or a pull request waiting on us? Comment on it and a person answers.")
 NOTE_HOUR = 22  # 10 PM in New York: CH gets off work then (12-09)
 DOORBELL_TITLE = "Front desk doorbell"
@@ -428,7 +433,52 @@ def split_owner(text):
     return what, "Claude" if owner == "check-in" else owner
 
 
-def render(rows, state, now, errors=()):
+KEY = ("Each crab is a desk of robots and shows the worst one: typing = working, Z = asleep, amber ! = late, "
+       "red ! with its claws over its head = broken, ? = the manager couldn't read them. The doorway holds the three "
+       "people who've waited longest (tag = how long; amber after a day); the full list is in the table.")
+
+
+def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, state):
+    """The office picture at the top of the room's board, with its key and the robots in trouble under it, each
+    named with a link. Returns (markdown, [picture's blob sha, its url]) or None outside the room. The picture is
+    stored in the room only when it changed, at a commit-pinned URL so GitHub never shows an old copy."""
+    if not room:
+        return None
+    import base64
+    import hashlib
+    crews, boss, trouble = office.sort_robots([tuple(r) for r in slow.get("desks", [])])
+    read_at = parse(read_at) if isinstance(read_at, str) else read_at
+    hours = minutes(now, read_at) / 60 if read_at else None
+    age = None if not repos else (hours if hours is not None and hours > 2 else 0.0)
+    guests = [(re.sub(r"\D", "", row[0].split()[-1]) or "?", minutes(now, at) / 60) for _k, (row, at) in ordered]
+    png = office.draw(crews, guests, len(for_ch(rows)), boss, age).png(6)
+    blob = hashlib.sha1(b"blob %d\0" % len(png) + png).hexdigest()
+    old = state.get("office") or [None, None]
+    url = old[1]
+    if blob != old[0] and not dry:
+        got = room.safely("office file", lambda: room.file_or_none(f"/repos/{ROOM}/contents/office.png"), None)
+        made = room.safely("office picture", lambda: room.call("PUT", f"/repos/{ROOM}/contents/office.png", {
+            "message": "The office picture, redrawn", "content": base64.b64encode(png).decode(),
+            **({"sha": got["sha"]} if got and got.get("sha") else {})}), None)
+        commit = ((made or {}).get("commit") or {}).get("sha")
+        url = f"https://github.com/{ROOM}/blob/{commit}/office.png?raw=true" if commit else url
+        blob = blob if commit else old[0]
+    said = {"broke": "broken", "late": "late (it missed its schedule)", "busy": "working", "asleep": "asleep",
+            "nodata": "not readable"}
+    lines = [f"![The robot office: {', '.join(f'{d.lower()} {said[st]}' for d, st in crews)}]({url})", "", KEY, ""] \
+        if url else []
+    if trouble:
+        lines += ["**Robots in trouble:**"] + [
+            f"- {d.title()} desk: [{repo.split('/')[-1]} {job}]({link}) is "
+            + {"broke": "broken", "late": "late: it missed its schedule"}.get(st, "watched") + ("" if st in ("broke", "late") else f" ({said[st]})")
+            for d, repo, job, st, link in trouble[:8]]
+        if len(trouble) > 8:
+            lines.append(f"- and {len(trouble) - 8} more on [the Actions pages](https://github.com/{OWNER})")
+        lines.append("")
+    return "\n".join(lines), [blob, url]
+
+
+def render(rows, state, now, errors=(), office_md=""):
     """rows: {section: [(label, url, text)]}, plus "fixed" (what it fixed itself) and "load" ((robot, url) each
     time a robot asked for CH). The SHOWN most urgent rows go in a short table; the rest fold into one details
     block, so a stranger who lands here sees a few plain lines, not a wall."""
@@ -437,6 +487,8 @@ def render(rows, state, now, errors=()):
     stamp = now.strftime("%Y-%m-%d %H:%M UTC")
     lines = [MARK, "**Robot manager** checks CH's public repos every 10 minutes for anyone waiting on a reply from us "
              "and for red checks, and reads every robot post once an hour for mistakes. It's a plain script, no AI.", ""]
+    if office_md:
+        lines += [office_md]
     if not every:
         lines += ["**All quiet.** Nobody's waiting on us and every check is green.", ""]
     else:
@@ -500,6 +552,7 @@ class Desk(cd.GitHub):
         self.fixed = []      # (label, url, what) it fixed itself this pass
         self.ch_asks = []    # (robot, url) each time a robot pinged CH in the last day
         self.team_rows = []  # robot posts seen this pass, for the team log
+        self.late = set()    # (repo, workflow path) of robots that missed their schedule this pass
 
     def graphql(self, query, **variables):
         got = self.call("POST", "/graphql", {"query": query, "variables": variables}) or {}
@@ -746,6 +799,51 @@ class Desk(cd.GitHub):
             raise
 
     # ---- robots that stopped running ----
+    def robot_rows(self, repos, now):
+        """[(repo, job, state, url)] for EVERY robot, for the office picture: each workflow (GitHub's own included)
+        with the state of its newest run on the default branch, plus Night Clerk on CH's PC, read from the runs it
+        starts. broke = that run failed; late = it missed its schedule (overdue() ran first); busy = it ran in the
+        last day; asleep = not since. A repo that can't be read gives no rows, so its desks show "no data"."""
+        out, clerk = [], None
+        for r in repos:
+            repo, branch = r["full_name"], r.get("default_branch") or "main"
+            flows = self.safely(f"{r['name']} workflows", lambda: self.call(
+                "GET", f"/repos/{repo}/actions/workflows?per_page=100"), None)
+            runs = self.safely(f"{r['name']} runs", lambda: self.call(
+                "GET", f"/repos/{repo}/actions/runs?per_page=100"), None)
+            if flows is None or runs is None:
+                continue
+            newest = {}
+            for run in runs.get("workflow_runs") or []:
+                who = ((run.get("triggering_actor") or {}).get("login") or "")
+                if who.startswith("night-clerk") and (not clerk or run["created_at"] > clerk[0]):
+                    clerk = (run["created_at"], run.get("html_url"))
+                # a pull request's red check is the contributor's to fix, not a broken robot
+                if run.get("head_branch") == branch and not str(run.get("event", "")).startswith("pull_request"):
+                    newest.setdefault(run.get("path") or "", run)
+            for wf in flows.get("workflows") or []:
+                path = wf.get("path") or ""
+                run = newest.get(path)
+                if (repo, path) in self.late:
+                    state = "late"
+                elif run and run.get("status") == "completed" and run.get("conclusion") in (
+                        "failure", "timed_out", "startup_failure"):
+                    state = "broke"
+                elif run and (run.get("status") != "completed" or minutes(now, parse(run["created_at"])) <= 1440):
+                    state = "busy"
+                else:
+                    state = "asleep"
+                out.append((repo, office.job_name(path), state, (run or {}).get("html_url") or wf.get("html_url")
+                            or f"https://github.com/{repo}/actions"))
+        if repos:
+            since = minutes(now, parse(clerk[0])) if clerk else None
+            # the PC is off some of the day; a whole day without a sign of Night Clerk is worth a look
+            state = "busy" if since is not None and since <= 360 else "asleep" if since is not None and since <= 1440 \
+                else "late"
+            out.append((f"{OWNER}'s PC", "clerk:night_sort", state, (clerk or (None, None))[1]
+                        or f"https://github.com/{HOME}/blob/main/bot/NIGHT_CLERK.md"))
+        return out
+
     def overdue(self, repos, now, crons, nudge=None):
         """Robots (workflows with a schedule) whose last run is over twice their schedule ago. GitHub drops many
         scheduled runs (12-11: hourly ones ran 1 to 4 times a day), so where it can, it starts one itself
@@ -793,6 +891,7 @@ class Desk(cd.GitHub):
                 # a new robot hasn't missed anything yet: "never run" counts only once it's had its turn
                 if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= wait:
                     continue
+                self.late.add((repo, wf.get("path")))
                 said = "has never run" if since is None else f"last ran {age(since)} ago"
                 what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
                 # only robots due at least daily: a weekly one (CodeQL, scorecard) is reported, since a hand start
@@ -1044,6 +1143,10 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     else:
         issue = desk.safely("board issue", desk.board_issue, False)  # False: the lookup failed; None: no board yet
         where, home, title = desk, HOME, TITLE
+        if issue and MOVED_MARK in (issue.get("body") or ""):
+            # the board lives in the private room now; never rebuild it in public or start over from nothing
+            print(f"the board moved to {ROOM}, which this run can't reach, so nothing was written this pass")
+            return "", []
     found = STATE_RE.findall(((public if room and not issue else issue) or {}).get("body") or "")  # first move keeps the state
     try:
         state = json.loads(found[-1]) if found else {}  # the real state is always the last block
@@ -1068,6 +1171,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
             repos, now, state.get("crons", {}), None if dry else nudge),
             ([tuple(r) for r in state.get("slow", {}).get("overdue", [])], [], state.get("crons", {})))  # keep last
         slow["overdue"] = o_rows
+        if room:  # every robot's state for the office picture (after overdue(), which marks the late ones)
+            slow["desks"] = desk.safely("robot desks", lambda: desk.robot_rows(repos, now), [])
         desk.fixed += o_fixed
         slow["load"] = [list(a) for a in desk.ch_asks]
         rows["ci"] += slow["main"]
@@ -1106,7 +1211,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
         added = desk.safely("team log", lambda: team.append(desk, desk.team_rows, now), 0)
         print(f"team log: +{added}")
     due, day = note_due(now, state.get("noted"))
-    if preview:
+    if preview and not room:  # this log is public: the room's words stay in the room
         print(daily_note(rows, board_url) or "No note tonight: nothing on the board is CH's to do.")
     if full and due and not dry:
         note = daily_note(rows, board_url)
@@ -1116,8 +1221,9 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
             print("manager: some reads failed, so tonight's note waits for a full read")
         elif not note:
             print("manager: nothing for CH tonight, so no note")
-        elif ping_on and room and (sent := room.safely("sent today", lambda: room.note_sent_in_room(day),
-                                                         None)) is not False:
+        elif ping_on and room and (sent := room.safely("sent today", lambda: room.note_sent_in_room(day) or bool(
+                public and MOVED_MARK not in (public.get("body") or "")
+                and desk.sent_today(public["number"], day)), None)) is not False:
             if sent is None:
                 note_state = {"note_retry": True}
             print("manager: tonight's note was already sent" if sent else "manager: couldn't check the room; next pass")
@@ -1129,6 +1235,10 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 "body": re.sub(f"@{OWNER}, (.)", lambda m: m.group(1).upper(), note, count=1)
                 + "\n\nClose this when you've read it.",
                 "assignees": [OWNER]}) or {}, None)
+            if made and OWNER not in [a.get("login") for a in made.get("assignees") or []]:
+                # the assignment is what reaches CH's phone: make sure it's there, on the same issue
+                room.safely("assign note", lambda: room.call("POST", f"/repos/{ROOM}/issues/{made['number']}/assignees",
+                                                             {"assignees": [OWNER]}), None)
             if made is not None:
                 print("manager: sent tonight's note to the room")
             else:
@@ -1146,19 +1256,23 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 note_state = {"note_retry": True}  # try again next pass
         else:
             note_state["practice_note"] = note.replace(f"@{OWNER}", OWNER)  # never a live mention, even hidden
-            print("manager (practice, MANAGER_PING is not true): would have sent\n" + note)
+            print("manager (practice, MANAGER_PING is not true): would have sent "
+                  + ("tonight's note" if room else "\n" + note))
     new_state = {**note_state, "cache": cache, "rung": rung, "fixed": fixed, "crons": crons,
                  "last_full": now.strftime("%Y-%m-%dT%H:%M:%SZ") if full else last_full,
                  "slow": {k: [list(r) for r in v] for k, v in slow.items()}}
-    body = render(rows, new_state, now, desk.errors)
+    pic = office_block(desk, room, dry, repos, ordered, rows, slow, now if full else last_full, now, state)
+    if pic:
+        new_state["office"] = pic[1]
+    body = render(rows, new_state, now, desk.errors, pic[0] if pic else "")
     if desk.errors:
         print("couldn't read everything:\n" + "\n".join(desk.errors))
     if dry:
-        print(body)
+        print(body if not room else f"room board: {len(body)} characters, not printed in this public log")
         print("would ring:", ring_keys)
         return body, ring_keys
     if issue is False:  # never open a second board because one read failed
-        print("couldn't look up the board this pass, so it wasn't written:\n" + body)
+        print("couldn't look up the board this pass, so it wasn't written" + ("" if room else ":\n" + body))
         return body, ring_keys
     # public: closed, off the repo's open list; in the private room: open, so it's the one thing there to read
     keep = "open" if room else "closed"
@@ -1177,7 +1291,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     if room and issue and public:  # the room has the board now: the public one says it moved, in plain words
         desk.safely("retire public board", lambda: desk.call("PATCH", f"/repos/{HOME}/issues/{public['number']}",
                                                             {"body": MOVED, "state": "closed"}), None)
-    print(body)
+    print(body if not room else "wrote the board in the room (not printed: this log is public)")
     return body, ring_keys
 
 

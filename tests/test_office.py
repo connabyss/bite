@@ -92,12 +92,16 @@ def test_the_doorway_draws_or_counts_every_person():
 
     def picture(guests):
         return office.draw(crews, guests).px
-    sign = [(x, y) for y in range(4, 11) for x in range(80, 99)]
+    sign = [(x, y) for y in range(3, 10) for x in range(120, 146)]  # the sign hangs inside the doorway
     empty = picture([])
-    five = picture([(i, 1) for i in range(5)])  # 3 in the door + 2 outside: no sign needed
-    assert all(five[y][x] == empty[y][x] for x, y in sign)
-    eight = picture([(i, 1) for i in range(8)])  # 3 + 2 + a "+3" sign
+    four = picture([(i, 1) for i in range(4)])  # 3 in the door + 1 outside: no sign needed
+    assert all(four[y][x] == empty[y][x] for x, y in sign)
+    outside = [(x, y) for y in range(18, 26) for x in range(92, 99)]
+    assert any(four[y][x] != empty[y][x] for x, y in outside)
+    eight = picture([(i, 1) for i in range(8)])  # 3 + 1 + a "+4" sign
     assert any(eight[y][x] == office.AMBER for x, y in sign)
+    between = [(x, y) for y in range(0, 30) for x in range(74, 91)]  # nothing of the line next to the manager
+    assert all(eight[y][x] == empty[y][x] for x, y in between)
     tags = [(x, y) for y in range(20, 27) for x in range(100, 148)]
     assert any(picture([(1, 24)])[y][x] == office.AMBER for x, y in tags)  # a full day: amber
     assert any(picture([1])[y][x] == office.AMBER for x, y in tags)  # wait not known: amber "?", not "0h"
