@@ -433,9 +433,10 @@ def split_owner(text):
     return what, "Claude" if owner == "check-in" else owner
 
 
-KEY = ("Each crab is a desk of robots and shows the worst one: typing = working, Z = asleep, amber ! = late, "
-       "red ! with its claws over its head = broken, ? = the manager couldn't read them. The doorway holds the three "
-       "people who've waited longest (tag = how long; amber after a day); the full list is in the table.")
+KEY = ("Each crab is a desk of robots and shows the worst one there: claws up at a lit screen = working, Z = "
+       "asleep, amber ! and a clock = late, red ! with only its eyes peeking over the desk = broken, ? = the manager "
+       "couldn't read them. The doorway holds the three people who've waited longest (tag = how long; amber after a "
+       "day, a cobweb after a week); the full list is in the table. YOU = things only CH can do.")
 
 
 def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, state):
@@ -447,11 +448,17 @@ def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, stat
     import base64
     import hashlib
     crews, boss, trouble = office.sort_robots([tuple(r) for r in slow.get("desks", [])])
+    errors = list(getattr(desk, "errors", []) or [])
+    if errors and boss not in ("late", "broke"):
+        boss = "nodata"  # some reads failed: the manager says the picture may be missing something
     read_at = parse(read_at) if isinstance(read_at, str) else read_at
     hours = minutes(now, read_at) / 60 if read_at else None
     age = None if not repos else (hours if hours is not None and hours > 2 else 0.0)
-    guests = [(re.sub(r"\D", "", row[0].split()[-1]) or "?", minutes(now, at) / 60) for _k, (row, at) in ordered]
-    png = office.draw(crews, guests, len(for_ch(rows)), boss, age).png(6)
+    # people only: a robot's own unanswered issue is on the board's list, not standing in the doorway
+    guests = [(re.sub(r"\D", "", row[0].split()[-1]) or "?", minutes(now, at) / 60) for _k, (row, at) in ordered
+              if not row[2].startswith("A robot opened")]
+    needs = len(for_ch(rows))
+    png = office.draw(crews, guests, needs, boss, age).png(6)
     blob = hashlib.sha1(b"blob %d\0" % len(png) + png).hexdigest()
     old = state.get("office") or [None, None]
     url = old[1]
@@ -463,17 +470,32 @@ def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, stat
         commit = ((made or {}).get("commit") or {}).get("sha")
         url = f"https://github.com/{ROOM}/blob/{commit}/office.png?raw=true" if commit else url
         blob = blob if commit else old[0]
-    said = {"broke": "broken", "late": "late (it missed its schedule)", "busy": "working", "asleep": "asleep",
-            "nodata": "not readable"}
-    lines = [f"![The robot office: {', '.join(f'{d.lower()} {said[st]}' for d, st in crews)}]({url})", "", KEY, ""] \
-        if url else []
-    if trouble:
-        lines += ["**Robots in trouble:**"] + [
-            f"- {d.title()} desk: [{repo.split('/')[-1]} {job}]({link}) is "
-            + {"broke": "broken", "late": "late: it missed its schedule"}.get(st, "watched") + ("" if st in ("broke", "late") else f" ({said[st]})")
-            for d, repo, job, st, link in trouble[:8]]
-        if len(trouble) > 8:
-            lines.append(f"- and {len(trouble) - 8} more on [the Actions pages](https://github.com/{OWNER})")
+    said = {"broke": "broken", "late": "late", "busy": "working", "asleep": "asleep", "nodata": "not readable"}
+    alt = ", ".join([f"{d.lower()} {said[st]}" for d, st in crews] + [f"manager {said.get(boss, boss)}"])
+    bad = [t for t in trouble if t[3] in ("broke", "late") or "(not on a desk yet)" in t[2]]
+    head = (f"**For CH: {'?' if age is None or (age or 0) > 2 else needs}** · **People waiting: "
+            f"{len(guests) if age is not None else '?'}** · **Robots in trouble: {len(bad)}**")
+    lines = [head, ""]
+    if age is None or errors:
+        lines += [f"⚠️ This pass couldn't read everything ({len(errors) or 'all'} failed read"
+                  f"{'' if len(errors) == 1 else 's'}), so the picture and the list may be missing something.", ""]
+    elif age > 2:
+        lines += [f"⚠️ The robot list is {int(age)} hours old: the manager hasn't done a full read since.", ""]
+    if url:
+        lines += [f"![The robot office: {alt}]({url})", "",
+                  "<details><summary>What the picture means</summary>", "", KEY, "", "</details>", ""]
+    groups = {}
+    for d, repo, job, st, link in bad:
+        what = "not on a desk yet" if "(not on a desk yet)" in job else said[st]
+        groups.setdefault((d, what), []).append(f"[{repo.split('/')[-1]} {job.replace(' (not on a desk yet)', '')}]"
+                                                f"({link})")
+    if groups:
+        lines += ["**Robots in trouble:**", ""] + [
+            f"- {'New robots' if what == 'not on a desk yet' else d.title() + ' desk'}: " + ", ".join(links[:6])
+            + (f" and {len(links) - 6} more" if len(links) > 6 else "") + {
+                "broken": " (broken: its newest run failed)", "late": " (late: missed its schedule)",
+                "not on a desk yet": " (not on a desk yet: add it to office.JOBS)"}.get(what, f" ({what})")
+            for (d, what), links in sorted(groups.items(), key=lambda kv: kv[0][1] != "broken")]
         lines.append("")
     return "\n".join(lines), [blob, url]
 
@@ -485,11 +507,13 @@ def render(rows, state, now, errors=(), office_md=""):
     fixed, load = rows.get("fixed", []), rows.get("load", [])
     every = [r for key in ORDER for r in rows.get(key, [])]
     stamp = now.strftime("%Y-%m-%d %H:%M UTC")
-    lines = [MARK, "**Robot manager** checks CH's public repos every 10 minutes for anyone waiting on a reply from us "
-             "and for red checks, and reads every robot post once an hour for mistakes. It's a plain script, no AI.", ""]
-    if office_md:
-        lines += [office_md]
-    if not every:
+    intro = ("**Robot manager** checks CH's public repos every 10 minutes for anyone waiting on a reply from us "
+             "and for red checks, and reads every robot post once an hour for mistakes. It's a plain script, no AI.")
+    # in the room the picture and what needs CH come first, so the first phone screen says it all
+    lines = [MARK, office_md] if office_md else [MARK, intro, ""]
+    if not every and errors:
+        lines += ["**Nothing on the list**, but this run couldn't read everything, so it may be short.", ""]
+    elif not every:
         lines += ["**All quiet.** Nobody's waiting on us and every check is green.", ""]
     else:
         top = every[:SHOWN]
@@ -525,6 +549,8 @@ def render(rows, state, now, errors=(), office_md=""):
         lines += ["<details><summary>Tonight's note to CH (practice: not sent yet)</summary>", "", shown, "",
                   "</details>", ""]
     # plain lines, not <sub>: GitHub sets sub's line height to 0, so a wrapped one overprints itself on a phone
+    if office_md:
+        lines += [intro, ""]
     lines += [f"Board as of {stamp}. It changes only when the list does. "
               "[Source](https://github.com/connabyss/bite/blob/main/.github/front_desk.py)"]
     if errors:
@@ -813,18 +839,23 @@ class Desk(cd.GitHub):
                 "GET", f"/repos/{repo}/actions/runs?per_page=100"), None)
             if flows is None or runs is None:
                 continue
-            newest = {}
             for run in runs.get("workflow_runs") or []:
                 who = ((run.get("triggering_actor") or {}).get("login") or "")
                 if who.startswith("night-clerk") and (not clerk or run["created_at"] > clerk[0]):
                     clerk = (run["created_at"], run.get("html_url"))
-                # a pull request's red check is the contributor's to fix, not a broken robot
-                if run.get("head_branch") == branch and not str(run.get("event", "")).startswith("pull_request"):
-                    newest.setdefault(run.get("path") or "", run)
             for wf in flows.get("workflows") or []:
                 path = wf.get("path") or ""
-                run = newest.get(path)
-                if (repo, path) in self.late:
+                # its own newest runs (a busy repo's newest 100 can all be the last half hour of other robots)
+                own = self.safely(f"{r['name']} {path} runs", lambda wf=wf: self.call(
+                    "GET", f"/repos/{repo}/actions/workflows/{wf['id']}/runs?branch={branch}&per_page=10"), None)
+                if own is None:
+                    continue
+                # a pull request's red check is the contributor's to fix, not a broken robot
+                run = next((x for x in own.get("workflow_runs") or []
+                            if not str(x.get("event", "")).startswith("pull_request")), None)
+                if wf.get("state", "active") != "active":
+                    state = "asleep"  # turned off on purpose
+                elif (repo, path) in self.late:
                     state = "late"
                 elif run and run.get("status") == "completed" and run.get("conclusion") in (
                         "failure", "timed_out", "startup_failure"):
@@ -833,8 +864,11 @@ class Desk(cd.GitHub):
                     state = "busy"
                 else:
                     state = "asleep"
-                out.append((repo, office.job_name(path), state, (run or {}).get("html_url") or wf.get("html_url")
-                            or f"https://github.com/{repo}/actions"))
+                runs_page = (f"https://github.com/{repo}/actions/workflows/{path.rsplit('/', 1)[-1]}"
+                             if path.startswith(".github/workflows/") else f"https://github.com/{repo}/actions")
+                # late: its list of runs shows the gap; broken: the failed run itself
+                out.append((repo, office.job_name(path), state, runs_page if state == "late" or not run
+                            else run.get("html_url") or runs_page))
         if repos:
             since = minutes(now, parse(clerk[0])) if clerk else None
             # the PC is off some of the day; a whole day without a sign of Night Clerk is worth a look
@@ -1264,6 +1298,8 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
     pic = office_block(desk, room, dry, repos, ordered, rows, slow, now if full else last_full, now, state)
     if pic:
         new_state["office"] = pic[1]
+    if pic and pic[0]:  # the office lists every late or broken robot by name: no second copy in the table
+        rows["overdue"] = []
     body = render(rows, new_state, now, desk.errors, pic[0] if pic else "")
     if desk.errors:
         print("couldn't read everything:\n" + "\n".join(desk.errors))

@@ -19,6 +19,7 @@ art.yml desk.yml fan-radar.yml heartbeat.yml insights.yml lessons.yml refresh.ym
 company.yml repairs.yml room-phone.yml sitemap.yml
 clerk:label clerk:siege clerk:shelf clerk:teammate clerk:trawl_teammate clerk:hunt clerk:scout clerk:explain_back
 clerk:night_shift clerk:night_sort clerk:wake
+github:dependabot-updates github:update-graph github:codeql github:pages-build-deployment
 """.split()
 
 
@@ -66,7 +67,7 @@ def test_no_data_never_looks_like_a_calm_night():
 
 
 def test_githubs_own_robots_have_a_desk():
-    for path in ("dynamic/dependabot/dependabot-updates", "dynamic/dependabot/dependency-graph",
+    for path in ("dynamic/dependabot/dependabot-updates", "dynamic/dependabot/update-graph",
                  "dynamic/github-code-scanning/codeql", "dynamic/pages/pages-build-deployment"):
         assert office.job_name(path) in office.DESK_OF, path
     assert office.job_name(".github/workflows/tests.yml") == "tests.yml"

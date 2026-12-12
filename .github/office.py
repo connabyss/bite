@@ -14,6 +14,8 @@ FLOOR, FLOOR2 = (18, 30, 24), (24, 40, 32)
 OUT = (6, 10, 8)
 CASE, CASE2, CASE3 = (216, 206, 178), (170, 158, 128), (236, 230, 210)
 DESK, DESK2 = (92, 70, 52), (64, 48, 36)
+SWEAT = (120, 190, 240)
+WEB = (200, 205, 200)
 SCR, MINT, AMBER, RED = (10, 30, 22), (126, 230, 182), (236, 178, 74), (240, 72, 92)
 CRAB, CRAB2, CRAB3, LEG = (132, 64, 146), (88, 40, 100), (180, 112, 192), (104, 46, 116)
 EYE, WHITE, DIM, SWEAT = (22, 14, 26), (255, 255, 255), (127, 174, 152), (150, 210, 255)
@@ -208,6 +210,8 @@ def manager(p, x, y, state="busy", age=0.0):
         bubble(p, x + 18, y - 6, "?", RED)
     elif age > 0.5:
         bubble(p, x + 18, y - 6, "Z", DIM)
+    elif state == "nodata":  # some reads failed this pass: the picture may be missing something
+        bubble(p, x + 18, y - 6, "?", AMBER)
     elif state in ("late", "broke") or state not in STATES:  # one of the manager's own robots is in trouble
         bubble(p, x + 18, y - 6, "!", AMBER if state == "late" else RED)
     p.rect(x + 11, y + 2, x + 16, y + 9, CASE)  # clipboard
@@ -219,6 +223,8 @@ def manager(p, x, y, state="busy", age=0.0):
     elif age > 0.5:
         old = f"{int(age)}H OLD" if age < 48 else f"{min(int(age // 24), 99)}D OLD"
         p.text(x + 8 - text_width(old) // 2, y + 12, old, AMBER)
+    elif state == "nodata":
+        p.text(x - 7, y + 12, "PARTIAL", AMBER)
     else:
         p.text(x - 7, y + 12, "MANAGER", INK)
 
@@ -271,6 +277,9 @@ def doorway(p, x0, guests, known=True):
         tag = wait_tag(hours)
         gx = x0 + 3 + i * 15 + (13 - text_width(tag)) // 2
         p.sprite(x0 + 6 + i * 15, 10, GUEST, GPAL)
+        if hours is not None and hours >= 168:  # a week or more: they've grown a cobweb
+            for wx, wy in ((0, 0), (1, 1), (2, 0), (1, 2), (0, 2), (2, 2)):
+                p.set(x0 + 4 + i * 15 + wx, 8 + wy, WEB)
         late = hours is None or hours >= 24
         p.rect(gx - 1, 20, gx + text_width(tag), 26, AMBER if late else CASE3)
         p.text(gx, 21, tag, OUT if late else EYE)
@@ -314,7 +323,7 @@ JOBS = {
     "GREETER": "welcome.yml welcome-keeper.yml doorbell.yml bot.yml clerk:label clerk:teammate clerk:trawl_teammate",
     "CHECKS": "tests.yml test.yml codeql.yml scorecard.yml ship-gate.yml dependabot-auto-merge.yml links.yml "
               "fuzz.yml self-check.yml bite.yml readme-smoke.yml flaky-hunter.yml room-phone.yml lessons.yml "
-              "tech-debt-scout.yml github:dependabot-updates github:dependency-graph github:codeql",
+              "tech-debt-scout.yml github:dependabot-updates github:update-graph github:codeql",
     "DOCS": "docs-keeper.yml copy-desk.yml findability.yml stranger-sweep.yml desk.yml clerk:explain_back",
     "PAGES": "pages.yml playground.yml speed.yml fresh-catch.yml demos.yml rosetta.yml census.yml siege.yml art.yml "
              "fan-radar.yml insights.yml refresh.yml room.yml wall.yml company.yml repairs.yml sitemap.yml "
@@ -364,9 +373,13 @@ def draw(crews, guests=(), needs=0, boss="busy", age=0.0):
     for y in range(H):
         for x in range(W):
             p.px[y][x] = FLOOR2 if ((x // 8) + (y // 8)) % 2 else FLOOR
-    your_desk(p, 4, 8, None if age is None else needs)
+    old = age is None or age > 2  # an old picture never claims "all clear"
+    your_desk(p, 4, 8, None if old else needs)
     manager(p, 56, 16, boss, age)
     doorway(p, 100, list(guests), known=age is not None)
     for i, (name, state) in enumerate(crews):
         desk(p, 4 + (i % 3) * 49, 50 + (i // 3) * 31, name, state, i)
+    if sum(state == "broke" for _n, state in crews) >= 3:  # a bad night: the manager sweats
+        p.rect(54, 17, 54, 18, SWEAT)
+        p.set(54, 16, SWEAT)
     return p

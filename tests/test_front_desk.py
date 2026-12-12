@@ -911,10 +911,17 @@ def test_a_game_issue_is_not_someone_waiting_and_the_room_is_never_searched():
 
 
 def test_every_robot_gets_a_state_for_the_office_and_night_clerk_counts_too():
-    wf = lambda path: {"path": path, "html_url": f"w/{path}"}  # noqa: E731
-    run = lambda path, when, concl="success", event="schedule", branch="main", who="github-actions[bot]": {  # noqa: E731
+    paths = [".github/workflows/tests.yml", ".github/workflows/wall.yml", ".github/workflows/speed.yml",
+             ".github/workflows/fuzz.yml", "dynamic/pages/pages-build-deployment", ".github/workflows/welcome.yml"]
+    run = lambda path, when, concl="success", event="schedule", who="github-actions[bot]": {  # noqa: E731
         "path": path, "created_at": when, "status": "completed", "conclusion": concl, "event": event,
-        "head_branch": branch, "html_url": f"r/{path}", "triggering_actor": {"login": who}}
+        "html_url": f"r/{path}", "triggering_actor": {"login": who}}
+    runs = [run(paths[0], "2026-12-12T02:00:00Z", "failure", "pull_request"),  # a contributor's red check
+            run(paths[0], "2026-12-12T01:00:00Z", event="push"),
+            run(paths[1], "2026-12-12T01:00:00Z", "failure"),
+            run(paths[2], "2026-12-01T01:00:00Z"),  # older than the repo's newest 100 runs would reach
+            run(paths[3], "2026-12-12T00:00:00Z", who="night-clerk-bite[bot]"),
+            run(paths[5], "2026-12-12T00:00:00Z")]
 
     class Reader(fd.Desk):
         def __init__(self):
@@ -922,22 +929,21 @@ def test_every_robot_gets_a_state_for_the_office_and_night_clerk_counts_too():
 
         def call(self, method, path, body=None):
             if path.endswith("/workflows?per_page=100"):
-                return {"workflows": [wf(".github/workflows/tests.yml"), wf(".github/workflows/wall.yml"),
-                                      wf(".github/workflows/speed.yml"), wf(".github/workflows/fuzz.yml"),
-                                      wf("dynamic/pages/pages-build-deployment")]}
-            return {"workflow_runs": [
-                run(".github/workflows/tests.yml", "2026-12-12T02:00:00Z", "failure", "pull_request", "aaqib-fix"),
-                run(".github/workflows/tests.yml", "2026-12-12T01:00:00Z", event="push"),
-                run(".github/workflows/wall.yml", "2026-12-12T01:00:00Z", "failure"),
-                run(".github/workflows/speed.yml", "2026-12-01T01:00:00Z"),
-                run(".github/workflows/fuzz.yml", "2026-12-12T00:00:00Z", who="night-clerk-bite[bot]")]}
+                return {"workflows": [{"id": i, "path": p, "state": "disabled_manually" if p.endswith("welcome.yml")
+                                       else "active"} for i, p in enumerate(paths)]}
+            if "/actions/workflows/" in path:
+                mine = paths[int(path.split("/actions/workflows/")[1].split("/")[0])]
+                return {"workflow_runs": [x for x in runs if x["path"] == mine]}
+            return {"workflow_runs": [x for x in runs if x["created_at"] >= "2026-12-11"]}  # the repo's newest
     desk = Reader()
     desk.late.add(("connabyss/bite", ".github/workflows/fuzz.yml"))
     got = {job: (state, url) for _r, job, state, url in desk.robot_rows(
         [{"full_name": "connabyss/bite", "name": "bite", "default_branch": "main"}], NOW)}
     assert got["tests.yml"][0] == "busy"  # a contributor's red pull request check isn't a broken robot
-    assert got["wall.yml"] == ("broke", "r/.github/workflows/wall.yml")
-    assert got["speed.yml"][0] == "asleep" and got["fuzz.yml"][0] == "late"
+    assert got["wall.yml"] == ("broke", "r/.github/workflows/wall.yml")  # broken: its failed run
+    assert got["speed.yml"][0] == "asleep"
+    assert got["fuzz.yml"] == ("late", "https://github.com/connabyss/bite/actions/workflows/fuzz.yml")  # the gap
+    assert got["welcome.yml"][0] == "asleep"  # turned off by hand
     assert got["github:pages-build-deployment"][0] == "asleep"
     assert got["clerk:night_sort"][0] == "busy"  # Night Clerk started a run in the last few hours
     assert set(got) <= set(fd.office.DESK_OF)
@@ -958,13 +964,43 @@ def test_the_office_picture_is_stored_once_and_its_broken_robots_are_named_under
             self.puts.append((method, path, body))
             return {"commit": {"sha": f"c{len(self.puts)}"}}
     room = Room()
-    slow = {"desks": [["connabyss/connabyss", "wall.yml", "broke", "r/9"], ["connabyss/bite", "tests.yml", "busy", "u"]]}
+    slow = {"desks": [["connabyss/connabyss", "wall.yml", "broke", "r/9"], ["connabyss/bite", "tests.yml", "busy", "u"],
+                      ["connabyss/bite", "new.yml", "busy", "n"]]}
     waits = [("k", (("bite PR 430", "u", "waited"), NOW - timedelta(hours=30)))]
     md, saved = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {})
     assert room.puts[0][1] == f"/repos/{fd.ROOM}/contents/office.png" and "sha" not in room.puts[0][2]
+    assert md.startswith("**For CH: 0** · **People waiting: 1** · **Robots in trouble: 2**")
     assert f"](https://github.com/{fd.ROOM}/blob/c1/office.png?raw=true)" in md and fd.KEY in md
-    assert "- Pages desk: [connabyss wall.yml](r/9) is broken" in md
+    assert "- Pages desk: [connabyss wall.yml](r/9) (broken: its newest run failed)" in md
+    assert "- New robots: [bite new.yml](n) (not on a desk yet" in md
     again, _ = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
     assert len(room.puts) == 1 and again == md  # nothing changed: nothing stored again
     md3, _ = fd.office_block(None, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
     assert len(room.puts) == 2 and room.puts[1][2]["sha"] == "old"  # repos unreadable: a new NO DATA picture
+    assert "couldn't read everything" in md3 and "**For CH: ?**" in md3
+
+
+def test_an_old_or_partial_read_says_so_at_the_top():
+    class Errs:
+        errors = ["repo list: HTTP 502"]
+    slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
+    md, _ = fd.office_block(Errs(), object(), True, [{}], [], {}, slow, NOW, NOW, {})
+    assert "1 failed read" in md.split("![")[0]
+    old, _ = fd.office_block(None, object(), True, [{}], [], {}, slow, NOW - timedelta(hours=5), NOW, {})
+    assert "5 hours old" in old and "**For CH: ?**" in old
+    body = fd.render({"waiting": []}, {}, NOW, ["x"], md)
+    assert "All quiet" not in body and "Nothing on the list" in body
+
+
+def test_a_robots_own_issue_never_stands_in_the_doorway():
+    # 12-12 live run: bite issue 418, a robot's starter issue, showed as a person waiting 10 hours
+    drawn = []
+    real = fd.office.draw
+    fd.office.draw = lambda crews, guests, *a: drawn.append(list(guests)) or real(crews, guests, *a)
+    try:
+        robot = ("k", (("bite issue 418", "u", "A robot opened \"Add the README\" 10 h ago"), NOW - timedelta(hours=10)))
+        person = ("p", (("bite PR 430", "u", "aaqib has waited 2 h"), NOW - timedelta(hours=2)))
+        fd.office_block(None, object(), True, [{}], [robot, person], {}, {}, NOW, NOW, {})
+    finally:
+        fd.office.draw = real
+    assert [n for n, _h in drawn[0]] == ["430"]
