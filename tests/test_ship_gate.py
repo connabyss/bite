@@ -138,6 +138,8 @@ def test_contributors_profile_photos_are_not_read_for_text():
     assert not gate.picture_counts(pic)
     assert not gate.picture_counts({**pic, "broken": True}), "a photo GitHub was slow to serve isn't our page's fault"
     assert gate.picture_counts({**pic, "src": "https://raw.githubusercontent.com/o/r/main/avatar.png"})
+    assert gate.picture_counts({**pic, "src": "https://raw.githubusercontent.com/o/r/main/avatars.githubusercontent.com/a.png"}), \
+        "only the photo host itself is skipped, not a repo picture whose path merely names it"
 
 
 def test_hidden_pictures_dont_push_real_ones_off_the_page_text():
