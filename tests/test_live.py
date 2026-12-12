@@ -245,13 +245,13 @@ def test_pytest_empty_run_with_a_warning_with_the_change_out_is_not_a_catch(tmp_
     # CodeRabbit on PR 436: an empty pytest run that also warns sums up as "1 warning in 0.01s", not
     # "no tests ran", and still exits 5 (no tests collected). That exit alone means no test ran.
     root = make(tmp_path)
-    (root / "pytest_stub.py").write_text(
+    (root / "pytest.py").write_text(  # stands in for pytest: `python -m pytest` finds it first in the project
         "import sys\nfrom pathlib import Path\n"
         "if 'discount / 100' in Path('cart.py').read_text():\n"
         "    print('1 passed in 0.01s')\n"
         "else:\n"
         "    print('1 warning in 0.01s'); sys.exit(5)\n")
-    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} pytest_stub.py\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} -m pytest\n")
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
     (root / "cart.py").write_text(FIXED)
@@ -259,9 +259,25 @@ def test_pytest_empty_run_with_a_warning_with_the_change_out_is_not_a_catch(tmp_
     assert r["status"] == "cant" and "no tests ran" in r["why"], r
 
 
-def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
-    # CodeRabbit on PR 436: Maven cut off by the time limit never prints "Tests run:", which on its own reads
-    # as "no tests ran". A run that timed out says nothing either way, so it keeps the hang verdict: noticed.
+def test_a_wrapper_named_like_pytest_that_exits_5_still_counts_as_noticed(tmp_path):
+    # CodeRabbit on PR 436: only pytest itself promises that exit 5 means "no tests collected". A wrapper
+    # script that merely has pytest in its name and exits 5 on a failed test still noticed the change.
+    root = make(tmp_path)
+    (root / "run_pytest_suite.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "if 'discount / 100' in Path('cart.py').read_text():\n"
+        "    print('1 passed in 0.01s')\n"
+        "else:\n"
+        "    print('the totals are wrong'); sys.exit(5)\n")
+    (root / ".bite.ini").write_text(f"[kit]\ntest_command = {PY} run_pytest_suite.py\n")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "runner")
+    (root / "cart.py").write_text(FIXED)
+    r = live.check(root, breaks=False)
+    assert r["status"] == "guarded", r
+
+
+def maven_project(tmp_path):
     root = make(tmp_path)
     (root / ".bite.ini").write_text("[kit]\ntest_command = mvn -q test\n")
     java = root / "src" / "main" / "java" / "Cart.java"
@@ -270,6 +286,10 @@ def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "maven")
     java.write_text("class Cart { int total(int p) { return Math.max(0, p); } }\n")
+    return root
+
+
+def check_with_runs(root, second):
     calls = []
 
     def run(cfg, folder):
@@ -277,10 +297,25 @@ def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
         if len(calls) == 1:
             return {"ok": True, "why": "", "fails": [], "count": None, "secs": 1, "rc": 0,
                     "out": "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"}
-        return {"ok": False, "why": "timed out after 60s", "fails": [], "count": None,
-                "out": "[INFO] Building cart\n", "hung": True, "secs": 60}
+        return second
     with patch.object(live.bite, "run_tests", run), patch.object(live.recent, "preflight", lambda cfg: ""):
-        r = live.check(root, breaks=False)
+        return live.check(root, breaks=False)
+
+
+def test_a_build_that_breaks_with_the_change_out_still_counts_as_noticed(tmp_path):
+    # CodeRabbit on PR 436: Maven printing no "Tests run:" is no proof that no test ran. With the change taken
+    # out the build broke, which is the tests noticing, as before the no-tests-ran fix.
+    r = check_with_runs(maven_project(tmp_path), {"ok": False, "why": "exit 1", "fails": [], "count": None,
+                                                   "out": "[INFO] BUILD FAILURE\n", "secs": 2, "rc": 1})
+    assert r["status"] == "guarded", r
+
+
+def test_a_run_that_times_out_with_the_change_out_is_not_called_empty(tmp_path):
+    # CodeRabbit on PR 436: a run cut off by the time limit may never print its summary, so an output that looks
+    # empty says nothing about whether tests ran. It keeps the old hang verdict: noticed.
+    r = check_with_runs(maven_project(tmp_path), {"ok": False, "why": "timed out after 60s", "fails": [],
+                                                   "count": None, "out": "No tests found for given includes\n",
+                                                   "hung": True, "secs": 60})
     assert r["status"] == "guarded", r
 
 

@@ -994,7 +994,9 @@ def guess_test_command(folder: Path) -> str:
     configured = any((f / n).exists() for n in ("pytest.ini", "conftest.py", "tox.ini")) or pytest_configured(f)
     tests = [*f.glob("test_*.py"), *f.glob("test*/test_*.py"), *f.glob("*/tests/test_*.py"), *f.glob("test*/**/test_*.py")]
     if configured or tests:
-        if not configured and unittest_only(tests, f) and not pytest_installed(py):
+        # pytest also runs *_test.py files, which unittest's discovery (test*.py) never finds
+        pytest_named = [*f.glob("*_test.py"), *f.glob("test*/**/*_test.py"), *f.glob("*/tests/*_test.py")]
+        if not configured and not pytest_named and unittest_only(tests, f) and not pytest_installed(py):
             return py + " -m unittest"  # plain unittest tests and no pytest here: Python's own runner runs them
         return py + " -m pytest -q"
     return ""
@@ -1027,11 +1029,12 @@ def unittest_only(tests, root: Path) -> bool:
 
 
 def pytest_installed(py: str) -> bool:
-    """Whether this Python can import pytest (the command Bite would run). Run from the temp folder, so a
-    pytest.py in the caller's folder can't answer or run."""
+    """Whether this Python can import pytest (the command Bite would run). Run isolated from a temp folder, so a
+    pytest.py in the caller's folder or on PYTHONPATH can't answer or run."""
     try:
         with tempfile.TemporaryDirectory() as empty:  # a fresh private folder: nobody else's pytest.py can be in it
-            return subprocess.run([py, "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
+            # -I: isolated, so no PYTHONPATH or user site folder (which a project could point at) runs on import
+            return subprocess.run([py, "-I", "-c", "import pytest"], capture_output=True, timeout=60, cwd=empty).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 

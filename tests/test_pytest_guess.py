@@ -1,6 +1,7 @@
 """Python projects that keep pytest's settings in pyproject.toml or setup.cfg, with tests a folder or two deeper
 (tests/unit/test_api.py), get the pytest command as Bite's guess instead of "no test command found" (issue #251)."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -134,6 +135,8 @@ def test_unittest_fallback_only_when_unittest_would_run_every_test(tmp_path, mon
     assert bite.guess_test_command(tmp_path) == PYTEST, "unittest's discovery skips tests/ without __init__.py"
     write(tmp_path, "tests/__init__.py", "")
     assert bite.guess_test_command(tmp_path) == UNITTEST
+    write(tmp_path, "feature_test.py", case)
+    assert bite.guess_test_command(tmp_path) == PYTEST, "unittest only finds test*.py, never feature_test.py"
 
 
 def test_the_pytest_probe_runs_in_an_empty_folder_of_its_own(monkeypatch):
@@ -144,3 +147,15 @@ def test_the_pytest_probe_runs_in_an_empty_folder_of_its_own(monkeypatch):
                         bite.subprocess.CompletedProcess(cmd, 0))
     assert bite.pytest_installed("python3")
     assert seen and seen[0] != bite.tempfile.gettempdir() and not Path(seen[0]).exists()
+
+
+def test_the_pytest_probe_ignores_pythonpath(tmp_path, monkeypatch):
+    # CodeRabbit on PR 436: the probe runs while Bite reads its settings, outside the test box. A pytest.py
+    # reachable through PYTHONPATH must not answer it (or run): the probe runs Python isolated.
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "pytest.py").write_text("print('ran')\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))
+    venv = tmp_path / "v"  # a Python with no pytest of its own
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    py = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+    assert not bite.pytest_installed(py)
