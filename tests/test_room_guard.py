@@ -1,6 +1,5 @@
 """The undo guard for the robot room move (.github/room_guard.py), on a copy of the repo's files: no network."""
 import importlib.util
-import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,17 +9,16 @@ _spec.loader.exec_module(guard)
 
 
 def copy(tmp_path):
-    for name in guard.KEPT:
+    # made-up files with the marks, never the live checkout: an undo with FRONT_DESK_OFF on deletes them (PR 442)
+    for name, mark in guard.KEPT.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / name, tmp_path / name)
+        (tmp_path / name).write_text(f"before\n{mark}\nafter\n", encoding="utf-8")
     return tmp_path
 
 
 def test_the_room_move_passes_when_its_marks_are_there(tmp_path):
     # a copy, not the live checkout: an undo with FRONT_DESK_OFF on must pass the test jobs too (CodeRabbit, PR 440)
-    for name, mark in guard.KEPT.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(f"before\n{mark}\nafter\n", encoding="utf-8")
+    copy(tmp_path)
     assert guard.gone(tmp_path) == [] and guard.main(tmp_path, off="") == 0
 
 
