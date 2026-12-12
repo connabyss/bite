@@ -6,6 +6,9 @@ Bite live: checks a coding AI's "fixed" the moment it says it, before the person
     bite live --hook      Claude Code's Stop hook: reads the hook's JSON on stdin, answers in JSON on stdout
     bite live --no-mutate skip the small breaks in the changed lines (mutate = off in .bite.ini does it always)
 
+Exit codes: 0 a test noticed (or nothing to check), 1 no test noticed, 2 a usage error, 3 Bite couldn't check
+(no test command, the tests already fail, pytest missing...), so a hook or script never reads "couldn't" as a pass.
+
 The check is Bite's free one: the change is taken back out of a copy of the project and the tests are run. If
 they still pass, no test shows the change does anything. It runs in a copy, so nothing of yours is touched, and
 it needs no API key: when no test noticed, the coding AI already at work writes the missing test.
@@ -32,6 +35,9 @@ import bite  # noqa: E402
 import mutate  # noqa: E402
 import recent  # noqa: E402
 import repo  # noqa: E402
+
+
+CANT = 3  # the exit code for "Bite couldn't check this change" (from CodeRabbit on bite PR 430)
 
 
 def changed(root: Path, base: str) -> list:
@@ -349,6 +355,8 @@ def main(argv: list) -> int:
           + " out of a copy and running the tests...", flush=True)
     r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
     print(say(r))
+    if r["status"] == "cant":  # not a pass: a hook or script must never let it through as checked
+        return CANT
     if r["status"] in ("unguarded", "tests_blind"):
         print("To fix it: add a test that fails without the change and passes with it, then run bite live again.")
         return 1
