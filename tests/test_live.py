@@ -100,6 +100,32 @@ def test_tests_already_failing_are_named_not_called_a_pass(tmp_path):
     assert r["status"] == "cant" and "fail with the change in" in r["why"]
 
 
+def test_couldnt_check_exits_3_so_a_hook_never_reads_it_as_a_pass(tmp_path, monkeypatch, capsys):
+    # robot-room issue 1 (CodeRabbit on bite PR 430): a pre-commit hook showed Passed when Bite couldn't check
+    root = make(tmp_path)
+    (root / "cart.py").write_text("def total(prices, discount=0):\n    return 0\n")
+    monkeypatch.chdir(root)
+    assert live.main([]) == live.CANT == 3
+    assert "couldn't check" in capsys.readouterr().out
+
+
+def test_staged_counts_only_what_the_commit_holds(tmp_path, monkeypatch):
+    # robot-room issue 2 (CodeRabbit on bite PR 430): an untracked test noticed a staged change, so the hook passed
+    # a commit whose own tests don't guard it
+    root = make(tmp_path)
+    (root / "cart.py").write_text(FIXED)
+    git(root, "add", "cart.py")
+    (root / "test_new.py").write_text("from cart import total\n\n\ndef test_d():\n    assert total([200], 10) == 180\n")
+    assert live.check(root, breaks=False)["status"] == "guarded"  # the working folder: the new test counts
+    assert live.check(root, breaks=False, staged=True)["status"] == "unguarded"  # the commit: it doesn't
+    git(root, "add", "test_new.py")
+    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
+    (root / "cart.py").write_text(CODE)  # an unstaged edit that undoes the fix: the commit still holds the fix
+    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
+    monkeypatch.chdir(root)
+    assert live.main(["--staged", "--no-mutate"]) == 0
+
+
 def test_the_hook_never_breaks_the_session(tmp_path, capsys):
     with patch("sys.stdin", io.StringIO("not json")):
         assert live.main(["--hook"]) == 0

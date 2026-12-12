@@ -5,6 +5,10 @@ Bite live: checks a coding AI's "fixed" the moment it says it, before the person
     bite live --since REF check the changes since REF (a commit or branch) instead
     bite live --hook      Claude Code's Stop hook: reads the hook's JSON on stdin, answers in JSON on stdout
     bite live --no-mutate skip the small breaks in the changed lines (mutate = off in .bite.ini does it always)
+    bite live --staged    check only what's staged for the next commit (the pre-commit hook runs this)
+
+Exit codes: 0 a test noticed (or nothing to check), 1 no test noticed, 2 a usage error, 3 Bite couldn't check
+(no test command, the tests already fail, pytest missing...), so a hook or script never reads "couldn't" as a pass.
 
 The check is Bite's free one: the change is taken back out of a copy of the project and the tests are run. If
 they still pass, no test shows the change does anything. It runs in a copy, so nothing of yours is touched, and
@@ -34,10 +38,17 @@ import recent  # noqa: E402
 import repo  # noqa: E402
 
 
-def changed(root: Path, base: str) -> list:
-    """Files that differ from base in the working tree: committed since, staged, unstaged or new (not ignored)."""
-    names = (repo.git(root, "diff", "--name-only", "--no-renames", base) or "").split("\n")
-    names += (repo.git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
+CANT = 3  # the exit code for "Bite couldn't check this change" (robot-room issue 1, from CodeRabbit on bite PR 430)
+
+
+def changed(root: Path, base: str, staged: bool = False) -> list:
+    """Files that differ from base in the working tree: committed since, staged, unstaged or new (not ignored).
+    staged: only what's staged for the next commit; a new file nobody added isn't part of it, so it isn't evidence."""
+    if staged:
+        names = (repo.git(root, "diff", "--cached", "--name-only", "--no-renames", base) or "").split("\n")
+    else:
+        names = (repo.git(root, "diff", "--name-only", "--no-renames", base) or "").split("\n")
+        names += (repo.git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
     # A symbolic link holds a path, not code: copying it would write through the link in the copy. A submodule
     # (another repository inside this one) shows up as a folder.
     return list(dict.fromkeys(n for n in names if n and not (root / n).is_symlink() and not (root / n).is_dir()))
@@ -69,12 +80,19 @@ def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
     return h.hexdigest()[:16]
 
 
-def snapshot(root: Path, cfg) -> Path:
-    """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top."""
+def snapshot(root: Path, cfg, staged: bool = False) -> Path:
+    """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top (staged:
+    HEAD plus only what's staged, as the commit will hold it)."""
     folder = recent.export(root, "HEAD", cfg)
-    for n in changed(root, "HEAD"):
+    for n in changed(root, "HEAD", staged):
         src, dst = root / n, folder / n
-        if src.is_file():
+        if staged:
+            held = repo.git(root, "show", f":{n}", raw=True)  # the staged copy; None when the commit deletes it
+            if held is not None:
+                bite.safe_write(folder, dst, held)
+            elif dst.is_file():
+                dst.unlink()
+        elif src.is_file():
             bite.safe_write(folder, dst, src.read_bytes())
         elif dst.is_file():
             dst.unlink()
@@ -96,7 +114,7 @@ def turn_base(root: Path, started: float) -> str:
     return base
 
 
-def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict:
+def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged: bool = False) -> dict:
     """Take the change since base out of a copy and run the tests. status is one of: nothing (no code the tests
     run changed), cant (the tests can't say: see why), guarded, unguarded, tests_blind (the tests that came with
     the change still pass without it), or survivors (a test noticed the change, but some small breaks in its lines
@@ -110,8 +128,8 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     covers = recent.extras(root, cfg)
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
-    names = changed(root, base)
-    key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-")
+    names = changed(root, base, staged)
+    key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-") + ("s" if staged else "")
     # The commit base names right now: the take-out and the small breaks both use it, even if a branch moves.
     base = (repo.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or base).strip() or base
     tests = [n for n in names if bite.is_test_file(n, cfg)]
@@ -127,7 +145,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict
     missing = recent.preflight(cfg)
     if missing:
         return {**r, "status": "cant", "why": missing}
-    folder = snapshot(root, cfg)
+    folder = snapshot(root, cfg, staged)
     fcfg = recent.at(cfg, folder)
     if cfg.free_cmd:  # the faster subset, as in the free pass
         fcfg.test_cmd, fcfg.box_test_cmd = cfg.free_cmd, ""
@@ -308,7 +326,7 @@ def main(argv: list) -> int:
     # ignored typo (e.g. --sinse) would otherwise run the check on the
     # wrong base while looking like it succeeded. Usage errors exit 2,
     # like the rest of the CLI (see recent.py).
-    known = {"--hook", "--since", "--no-mutate"}
+    known = {"--hook", "--since", "--no-mutate", "--staged"}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -347,8 +365,11 @@ def main(argv: list) -> int:
         return 1
     print("Bite: taking the changes since " + ("the last commit" if base == "HEAD" else base)
           + " out of a copy and running the tests...", flush=True)
-    r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
+    r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True),
+              staged="--staged" in argv)
     print(say(r))
+    if r["status"] == "cant":  # not a pass: a hook or script must never let it through as checked
+        return CANT
     if r["status"] in ("unguarded", "tests_blind"):
         print("To fix it: add a test that fails without the change and passes with it, then run bite live again.")
         return 1
