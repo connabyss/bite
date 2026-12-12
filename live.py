@@ -38,6 +38,10 @@ import recent  # noqa: E402
 import repo  # noqa: E402
 
 
+class StagedUnreadable(Exception):
+    """Git couldn't say what's staged, or couldn't hand over a staged file: that's "couldn't check", never a pass."""
+
+
 CANT = 3  # the exit code for "Bite couldn't check this change" (robot-room issue 1, from CodeRabbit on bite PR 430)
 
 
@@ -45,7 +49,10 @@ def changed(root: Path, base: str, staged: bool = False) -> list:
     """Files that differ from base in the working tree: committed since, staged, unstaged or new (not ignored).
     staged: only what's staged for the next commit; a new file nobody added isn't part of it, so it isn't evidence."""
     if staged:
-        names = (repo.git(root, "diff", "--cached", "--name-only", "--no-renames", base) or "").split("\n")
+        got = repo.git(root, "diff", "--cached", "--name-only", "--no-renames", base)
+        if got is None:  # a failed listing is not an empty commit (CodeRabbit on PR 451)
+            raise StagedUnreadable("git couldn't list what's staged")
+        names = got.split("\n")
     else:
         names = (repo.git(root, "diff", "--name-only", "--no-renames", base) or "").split("\n")
         names += (repo.git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
@@ -80,22 +87,60 @@ def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
     return h.hexdigest()[:16]
 
 
+def staged_cfg(root: Path):
+    """The settings the commit will hold: the staged .bite.ini, not an unstaged edit of it (CodeRabbit on PR 451).
+    A BITE_CONFIG set from outside still wins."""
+    if os.environ.get("BITE_CONFIG"):
+        cfg = repo.load_cfg(root)
+        cfg.covers = recent.extras(root, cfg)
+        return cfg
+    held = repo.git(root, "show", ":.bite.ini", raw=True)
+    ini = repo.state_dir(root) / "staged.ini"  # no staged .bite.ini: a path with no file, so Bite guesses as usual
+    if held is not None:
+        ini.write_bytes(held)
+    elif ini.exists():
+        ini.unlink()
+    os.environ["BITE_CONFIG"] = str(ini)
+    try:
+        cfg = repo.load_cfg(root)
+        cfg.covers = recent.extras(root, cfg)  # test_covers and the other recent-only settings, from the same file
+        return cfg
+    finally:
+        os.environ.pop("BITE_CONFIG", None)
+
+
 def snapshot(root: Path, cfg, staged: bool = False) -> Path:
     """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top (staged:
     HEAD plus only what's staged, as the commit will hold it)."""
     folder = recent.export(root, "HEAD", cfg)
+    pointers = []  # staged Git LFS files come out of the index as pointers: put the real content back (PR 451)
     for n in changed(root, "HEAD", staged):
         src, dst = root / n, folder / n
         if staged:
-            held = repo.git(root, "show", f":{n}", raw=True)  # the staged copy; None when the commit deletes it
+            held = repo.git(root, "show", f":{n}", raw=True)  # the staged copy
+            if held is None and repo.git(root, "ls-files", "--cached", "--", n):
+                shutil.rmtree(folder.parent, ignore_errors=True)
+                raise StagedUnreadable(f"git couldn't read the staged copy of {n}")
             if held is not None:
                 bite.safe_write(folder, dst, held)
-            elif dst.is_file():
+                if held.startswith(recent.LFS_HEAD):
+                    pointers.append((n, held))
+            elif dst.is_file():  # the commit deletes it
                 dst.unlink()
         elif src.is_file():
             bite.safe_write(folder, dst, src.read_bytes())
         elif dst.is_file():
             dst.unlink()
+    if pointers:
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            for n, held in pointers:
+                info = tarfile.TarInfo(n)
+                info.size = len(held)
+                t.addfile(info, io.BytesIO(held))
+        recent.lfs_fill(root, folder, buf.getvalue())
     return folder
 
 
@@ -122,13 +167,16 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged:
     if repo.git(root, "rev-parse", "--verify", "-q", "HEAD") is None:
         return {"status": "cant", "why": "this repository has no commit yet, so there's nothing to compare with"}
     try:
-        cfg = repo.load_cfg(root)
+        cfg = staged_cfg(root) if staged else repo.load_cfg(root)
     except repo.ConfigError as e:
         return {"status": "cant", "why": str(e)}
-    covers = recent.extras(root, cfg)
+    covers = cfg.covers if staged else recent.extras(root, cfg)
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
-    names = changed(root, base, staged)
+    try:
+        names = changed(root, base, staged)
+    except StagedUnreadable as e:
+        return {"status": "cant", "why": str(e)}
     key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-") + ("s" if staged else "")
     # The commit base names right now: the take-out and the small breaks both use it, even if a branch moves.
     base = (repo.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or base).strip() or base
@@ -145,7 +193,10 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged:
     missing = recent.preflight(cfg)
     if missing:
         return {**r, "status": "cant", "why": missing}
-    folder = snapshot(root, cfg, staged)
+    try:
+        folder = snapshot(root, cfg, staged)
+    except StagedUnreadable as e:
+        return {**r, "status": "cant", "why": str(e)}
     fcfg = recent.at(cfg, folder)
     if cfg.free_cmd:  # the faster subset, as in the free pass
         fcfg.test_cmd, fcfg.box_test_cmd = cfg.free_cmd, ""

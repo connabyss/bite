@@ -126,6 +126,38 @@ def test_staged_counts_only_what_the_commit_holds(tmp_path, monkeypatch):
     assert live.main(["--staged", "--no-mutate"]) == 0
 
 
+def test_staged_uses_the_staged_settings_and_puts_lfs_files_back(tmp_path, monkeypatch):
+    # CodeRabbit on PR 451: an unstaged .bite.ini edit could hide the staged code, and a staged Git LFS fixture came
+    # out of the index as a pointer, so the tests failed on the copy and a good commit got "couldn't check"
+    import hashlib
+    root = make(tmp_path)
+    data = b"200\n"
+    oid = hashlib.sha256(data).hexdigest()
+    store = root / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    store.mkdir(parents=True)
+    (store / oid).write_bytes(data)
+    (root / "price.txt").write_bytes(f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4\n".encode())
+    (root / "cart.py").write_text(FIXED)
+    (root / "test_cart.py").write_text(TEST + "\n\ndef test_discount():\n    p = int(open('price.txt').read())\n"
+                                        "    assert total([p], 10) == 180\n")
+    git(root, "add", "-A")
+    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
+    ini = (root / ".bite.ini").read_text()
+    (root / ".bite.ini").write_text(ini.replace("[kit]", "[kit]\ntest_covers = nothing/*"))  # unstaged edit
+    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"  # the commit's settings count
+    assert live.check(root, breaks=False)["status"] == "nothing"  # the folder's settings, for plain bite live
+
+
+def test_staged_says_it_couldnt_check_when_git_cant_list_the_index(tmp_path, monkeypatch):
+    root = make(tmp_path)
+    (root / "cart.py").write_text(FIXED)
+    git(root, "add", "cart.py")
+    real = live.repo.git
+    monkeypatch.setattr(live.repo, "git", lambda r, *a, **k: None if a[:2] == ("diff", "--cached") else real(r, *a, **k))
+    r = live.check(root, breaks=False, staged=True)
+    assert r["status"] == "cant" and "list what's staged" in r["why"]
+
+
 def test_the_hook_never_breaks_the_session(tmp_path, capsys):
     with patch("sys.stdin", io.StringIO("not json")):
         assert live.main(["--hook"]) == 0
