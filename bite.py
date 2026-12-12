@@ -1034,7 +1034,8 @@ def on_path(program: str) -> str:
     no match. On Windows, starting a bare "python" from a list looks in the folder of the running Python first,
     and a venv's python.exe runs from the base install's folder, so a bare name reaches the base Python (without
     the venv's packages) while the test command, which runs through the shell, gets the venv's (issue 446)."""
-    return shutil.which(program) or program
+    found = shutil.which(program)
+    return os.path.abspath(found) if found else program  # absolute: the pytest probe runs from a temp folder
 
 
 def pytest_installed(py: str) -> bool:

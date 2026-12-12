@@ -152,7 +152,7 @@ def test_preflight_asks_the_python_on_path_whether_pytest_is_there(tmp_path, mon
     # Python first, so Bite said "pytest isn't installed" while the venv's own Python had it.
     class P:
         contain, free_cmd, test_cmd, project = "", "", "python -m pytest -q", tmp_path
-    venv_python = r"D:\proj\.venv\Scripts\python.EXE"
+    venv_python = str(tmp_path / ".venv" / "Scripts" / "python.EXE")
     monkeypatch.setattr(recent.shutil, "which", lambda name: venv_python if name == "python" else None)
     seen = []
     monkeypatch.setattr(recent.subprocess, "run", lambda cmd, **kw: seen.append(cmd[0]) or
