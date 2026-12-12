@@ -160,6 +160,8 @@ def explained(points, text):
 def whole(clean, text, limit):
     """The text whole, or cut after its last full sentence that fits, or nothing: never a sentence cut short."""
     t = clean(text, 100000)
+    if t.endswith(("…", "...")):  # the model cut its own quote short (12-12, trawl PR 176): keep only whole sentences
+        limit = min(limit, len(t) - 1)
     if len(t) <= limit:
         return t
     cut = max(t.rfind(". ", 0, limit), t.rfind("? ", 0, limit), t.rfind("! ", 0, limit))

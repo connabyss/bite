@@ -286,6 +286,10 @@ def test_a_new_robot_issue_waits_for_a_look_and_rings_like_a_person():
     Fake.replies = [("connabyss", at(5), "on it")]
     assert Fake(None).waiting(NOW, {})[0] == {}  # picked up
     Fake.replies = []
+    # 12-12 (CH: "what about these"): a robot's open starter issue is an offer to newcomers, not a to-do
+    Fake.search = lambda self, q: [dict(issue, labels=[{"name": "good first issue"}])] if "is:issue" in q else []
+    assert Fake(None).waiting(NOW, {})[0] == {}
+    Fake.search = lambda self, q: [issue] if "is:issue" in q else []
     board = dict(issue, title=fd.TITLE)
     Fake.search = lambda self, q: [board] if "is:issue" in q else []
     assert Fake(None).waiting(NOW, {})[0] == {}  # the board itself never rings
@@ -1080,3 +1084,68 @@ def test_a_new_ring_deletes_only_the_desks_own_old_rings():
     desk.ring(6, ["- bite PR 5: waited 3 min"], "board", fd.ROOM)
     assert calls[0] == ("POST", f"/repos/{fd.ROOM}/issues/6/comments")
     assert sorted(p for m, p in calls if m == "DELETE") == [f"/repos/{fd.ROOM}/issues/comments/{i}" for i in (1, 2)]
+
+
+def test_a_slip_marked_tidied_in_the_room_leaves_the_board_and_a_newer_one_comes_back():
+    # 12-12 (CH: "what about these"): slips from robots fixed the night before sat on the board for a day
+    def comment(n, minutes_ago):
+        return {"created_at": at(minutes_ago).strftime("%Y-%m-%dT%H:%M:%SZ"), "user": {"login": "night-clerk-bite[bot]"},
+                "body": "A newcomer reads the ledger.", "html_url": f"https://github.com/connabyss/bite/pull/{n}",
+                "issue_url": f"https://api.github.com/repos/connabyss/bite/issues/{n}"}
+
+    class Fake(fd.Desk):
+        posts = [comment(1, 120)]
+
+        def pages(self, path, cap=None, strict=False):
+            return self.posts
+
+    desk = Fake(None)
+    assert any("ledger" in r[2] for r in desk.slips([{"name": "bite", "full_name": "connabyss/bite"}], NOW))
+    desk.tidy_done = [{"robot": "night-clerk-bite[bot]", "what": "uses words a stranger",
+                       "until": at(60).strftime("%Y-%m-%dT%H:%M:%SZ"), "why": "fixed in PR 422"}]
+    assert desk.slips([{"name": "bite", "full_name": "connabyss/bite"}], NOW) == []
+    Fake.posts = [comment(1, 120), comment(2, 30)]  # posted after the fix: the robot is still at it
+    assert any(r[1].endswith("/pull/2") for r in desk.slips([{"name": "bite", "full_name": "connabyss/bite"}], NOW))
+
+
+def test_rows_for_claude_ring_the_doorbell_once_a_day_while_listed():
+    import json
+
+    class Tidy(FakeDesk):
+        def waiting(self, now, cache):
+            return {}, {}
+
+        def slips(self, repos, now):
+            return [("trawl 160, a robot's comment", "s", "a footer. Owner: check-in (fix it)")]
+
+        def ring(self, pr, lines, url):
+            self.lines = lines
+            super().ring(pr, lines, url)
+    desk = Tidy(ring_works=True)
+    body, _ = fd.run(desk, True, False, now=NOW, ring_on=True)
+    assert desk.rang == [999] and any("Claude's to tidy" in ln for ln in desk.lines)
+    assert any("trawl 160" in ln for ln in desk.lines)
+    state = json.loads(fd.STATE_RE.search(body).group(1))
+    again = Tidy(ring_works=True)
+    again.board_issue = lambda: {"number": 1, "html_url": "board", "body": body, "state": "open", "title": fd.TITLE}
+    fd.run(again, True, False, now=NOW + timedelta(hours=1), ring_on=True)
+    assert again.rang == [] and "s" in "".join(state["tidy_rung"])  # rung an hour ago: not again yet
+    later = Tidy(ring_works=True)
+    later.board_issue = again.board_issue
+    fd.run(later, True, False, now=NOW + timedelta(hours=25), ring_on=True)
+    assert later.rang == [999]  # still listed a day later: rings once more
+
+
+def test_the_tidied_list_is_read_from_the_room_and_a_bad_file_counts_as_empty():
+    import base64
+    import json
+
+    class Room(fd.Desk):
+        content = [{"robot": "x", "what": "y", "until": "z"}, "junk"]
+
+        def file_or_none(self, path):
+            assert path == f"/repos/{fd.ROOM}/contents/{fd.TIDIED}"
+            return {"content": base64.b64encode(json.dumps(self.content).encode()).decode()}
+    assert Room(None).tidied_list() == [{"robot": "x", "what": "y", "until": "z"}]
+    Room.content = {"not": "a list"}
+    assert Room(None).tidied_list() == []
