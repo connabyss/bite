@@ -196,6 +196,16 @@ def test_an_older_pull_request_counts_only_if_it_says_it_fixes_the_issue():
     assert sc.decide([ASSIGNED, fixing], "alice", at(20), number=31)[0] is None
 
 
+
+def test_the_release_pass_checks_the_fixing_reference_against_its_own_issue(monkeypatch):
+    # check() must pass the issue's number on, or an old pull request that only mentions issue 1 keeps the claim
+    mention = pr_event("2026-11-25")
+    mention["source"]["issue"].update(updated_at="2026-12-10T00:00:00Z", body="see #1 for context")
+    stale = [ASSIGNED, mention, comment(sc.BOT, 8)]
+    calls = fake_github(monkeypatch, [stale, stale])
+    assert sc.check("x/y", at(11), dry=False) == [(1, "free", "alice")]
+    assert any("DELETE" in a for a, _ in calls)
+
 if __name__ == "__main__":  # at the very end, so every test is collected
     import inspect
     for name, fn in list(globals().items()):
