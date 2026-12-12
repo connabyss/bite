@@ -179,3 +179,8 @@ def test_the_badge_argument_writes_the_file(monkeypatch, tmp_path):
     out = tmp_path / "badge.json"
     assert lc.main(["--badge", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["message"] == "MIT"
+
+
+def test_a_license_field_spelling_is_turned_into_the_standard_name():
+    meta = {"expression": None, "license": "Apache 2.0", "classifiers": []}
+    assert lc.license_from_metadata(meta) == "Apache-2.0"

@@ -46,7 +46,7 @@ def license_from_metadata(meta):
 
     lic = meta.get("license")
     if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
-        return lic.strip()
+        return ALIASES.get(lic.strip().lower(), lic.strip())
 
     prefix = "License :: OSI Approved :: "
     for classifier in meta.get("classifiers") or []:
