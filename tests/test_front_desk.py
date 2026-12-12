@@ -1084,6 +1084,10 @@ def test_a_new_ring_deletes_only_the_desks_own_old_rings():
     desk.ring(6, ["- bite PR 5: waited 3 min"], "board", fd.ROOM)
     assert calls[0] == ("POST", f"/repos/{fd.ROOM}/issues/6/comments")
     assert sorted(p for m, p in calls if m == "DELETE") == [f"/repos/{fd.ROOM}/issues/comments/{i}" for i in (1, 2)]
+    # CodeRabbit on PR 450: a ring with only rows to tidy keeps the older rings, which may hold a wait still open
+    calls.clear()
+    desk.ring(6, [fd.NOBODY, "", "Low priority, Claude's to tidy:", "- a row"], "board", fd.ROOM)
+    assert [m for m, _p in calls] == ["POST"]
 
 
 def test_a_slip_marked_tidied_in_the_room_leaves_the_board_and_a_newer_one_comes_back():
