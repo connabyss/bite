@@ -12,5 +12,8 @@ def test_bite_live_pre_commit_hook_is_registered():
     assert re.search(r"(?m)^- id: bite-live$", manifest)
     assert re.search(r"(?m)^  entry: bite live$", manifest)
     assert re.search(r"(?m)^  pass_filenames: false$", manifest)
-    assert re.search(r"(?m)^  language: python$", manifest)
+    # language: python runs the hook in pre-commit's own venv, where the project's test
+    # runner isn't installed: Bite can't check, exits 0 and the hook shows Passed.
+    assert re.search(r"(?m)^  language: system$", manifest)
+    assert not re.search(r"(?m)^  language: python$", manifest)
     assert re.search(r"(?m)^  always_run: true$", manifest)

@@ -1,6 +1,7 @@
 # Run Bite before each commit
 
-Install [pre-commit](https://pre-commit.com), add this to your project's `.pre-commit-config.yaml`, then run `pre-commit install`:
+The hook runs the `bite` command from your own environment, so install Bite first (`pipx install bite-check`) in a
+place where your project's tests run. Then install [pre-commit](https://pre-commit.com), add this to your project's `.pre-commit-config.yaml`, then run `pre-commit install`:
 
 ```yaml
 repos:
