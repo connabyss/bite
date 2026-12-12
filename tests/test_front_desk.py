@@ -969,15 +969,17 @@ def test_the_office_picture_is_stored_once_and_its_broken_robots_are_named_under
     slow = {"desks": [["connabyss/connabyss", "wall.yml", "broke", "r/9"], ["connabyss/bite", "tests.yml", "busy", "u"],
                       ["connabyss/bite", "new.yml", "busy", "n"]]}
     waits = [("k", (("bite PR 430", "u", "waited"), NOW - timedelta(hours=30)))]
-    md, saved = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {})
-    assert room.puts[0][1] == f"/repos/{fd.ROOM}/contents/office.png" and "sha" not in room.puts[0][2]
+    md, saved = fd.office_block(room, room, False, [{}], waits, {}, slow, NOW, NOW, {})
+    # CH 12-12: on bite's public team branch, so the GitHub phone app can load it (a private repo's can't)
+    assert room.puts[0][1] == f"/repos/{fd.HOME}/contents/office/office.png" and "sha" not in room.puts[0][2]
+    assert room.puts[0][2]["branch"] == "team"
     assert md.startswith("**For CH: 0** · **People waiting: 1** · **Robots in trouble: 2**")
-    assert f"](https://github.com/{fd.ROOM}/blob/c1/office.png?raw=true)" in md and fd.KEY in md
+    assert f"](https://raw.githubusercontent.com/{fd.HOME}/c1/office/office.png)" in md and fd.KEY in md
     assert "- Pages desk: [connabyss wall.yml](r/9) (broken: its newest run failed)" in md
     assert "- New robots: [bite new.yml](n) (not on a desk yet" in md
-    again, _ = fd.office_block(None, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
+    again, _ = fd.office_block(room, room, False, [{}], waits, {}, slow, NOW, NOW, {"office": saved})
     assert len(room.puts) == 1 and again == md  # nothing changed: nothing stored again
-    md3, _ = fd.office_block(None, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
+    md3, _ = fd.office_block(room, room, False, [], [], {}, {}, NOW, NOW, {"office": saved})
     assert len(room.puts) == 2 and room.puts[1][2]["sha"] == "old"  # repos unreadable: a new NO DATA picture
     assert "couldn't read everything" in md3 and "**For CH: ?**" in md3
 
@@ -1039,7 +1041,7 @@ def test_a_picture_that_couldnt_be_stored_is_marked_as_an_earlier_one():
         def call(self, method, path, body=None):
             raise OSError("HTTP 403")
     slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
-    md, saved = fd.office_block(None, Room(), False, [{}], [], {}, slow, NOW, NOW, {"office": ["b0", "old-url"]})
+    md, saved = fd.office_block(Room(), Room(), False, [{}], [], {}, slow, NOW, NOW, {"office": ["b0", "old-url"]})
     assert "couldn't be redrawn" in md and "(old-url)" in md and saved == ["b0", "old-url"]
 
 

@@ -565,7 +565,8 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     made = [(p, b) for m, p, b in room.posted if m == "POST"]
     assert (f"/repos/{fd.ROOM}/issues", {"title": fd.ROOM_TITLE, "body": body}) in made  # the board, left open
     assert not [b for p, b in made if b.get("assignees")]  # tonight's note waits until the public board says moved
-    assert [p for p in public.posted if p[0] != "GET"] == [
+    # the office picture is the one public write by design (CH 12-12: it loads on his phone), on the team branch
+    assert [p for p in public.posted if p[0] != "GET" and "/contents/office/" not in p[1]] == [
         ("PATCH", "/repos/connabyss/bite/issues/407", {"body": fd.MOVED, "state": "closed"})]
     public, room = moved(Board()), Room()
     room.call = lambda method, path, body=None: (room.posted.append((method, path, body)) or {
@@ -577,7 +578,7 @@ def test_the_board_and_tonights_note_move_to_the_private_room():
     assert note[0]["assignees"] == ["connabyss"] and "@connabyss" not in note[0]["body"]
     assert note[0]["title"] == "Tonight: one thing needs you" and "bite issue 9" in note[0]["body"]
     assert "One thing needs you tonight" in note[0]["body"] and f"https://github.com/{fd.ROOM}/issues" in note[0]["body"]
-    assert not [p for p in public.posted if p[0] != "GET"]  # nothing new in public
+    assert not [p for p in public.posted if p[0] != "GET" and "/contents/office/" not in p[1]]  # nothing new in public
     assert team.lint(BOT, fd.MOVED) == []
 
 

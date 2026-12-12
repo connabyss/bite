@@ -97,6 +97,7 @@ MOVED = ("<!-- front-desk -->\n" + MOVED_MARK + "\n"  # the marks keep it findab
          "Questions or a pull request waiting on us? Comment on it and a person answers.")
 NOTE_HOUR = 22  # 10 PM in New York: CH gets off work then (12-09)
 DOORBELL_TITLE = "Front desk doorbell"
+TEAM_BRANCH, OFFICE_PNG = "team", "office/office.png"  # the office picture, public so it loads on a phone
 MARK = "<!-- front-desk -->"
 RING_MARK = "<!-- front-desk-ring -->"
 STATE_RE = re.compile(r"<!-- front-desk-state (.*?) -->", re.S)
@@ -474,12 +475,16 @@ def office_block(desk, room, dry, repos, ordered, rows, slow, read_at, now, stat
     old = state.get("office") or [None, None]
     url = old[1]
     if blob != old[0] and not dry:
-        got = room.safely("office file", lambda: room.file_or_none(f"/repos/{ROOM}/contents/office.png"), None)
-        made = room.safely("office picture", lambda: room.call("PUT", f"/repos/{ROOM}/contents/office.png", {
+        # CH 12-12: a private repo's picture doesn't load in the GitHub phone app, so the picture (made only from
+        # public data: robot states of public repos, public issue numbers, counts) lives on bite's `team` branch
+        # beside the team log; the board's text stays in the private room
+        got = desk.safely("office file", lambda: desk.file_or_none(f"/repos/{HOME}/contents/{OFFICE_PNG}?ref={TEAM_BRANCH}"),
+                          None)
+        made = desk.safely("office picture", lambda: desk.call("PUT", f"/repos/{HOME}/contents/{OFFICE_PNG}", {
             "message": "The office picture, redrawn", "content": base64.b64encode(png).decode(),
-            **({"sha": got["sha"]} if got and got.get("sha") else {})}), None)
+            "branch": TEAM_BRANCH, **({"sha": got["sha"]} if got and got.get("sha") else {})}), None)
         commit = ((made or {}).get("commit") or {}).get("sha")
-        url = f"https://github.com/{ROOM}/blob/{commit}/office.png?raw=true" if commit else url
+        url = f"https://raw.githubusercontent.com/{HOME}/{commit}/{OFFICE_PNG}" if commit else url
         blob = blob if commit else old[0]
     behind = bool(url) and blob != hashlib.sha1(b"blob %d\0" % len(png) + png).hexdigest()  # the upload failed
     said = {"broke": "broken", "late": "late", "busy": "working", "asleep": "asleep", "nodata": "not readable"}
