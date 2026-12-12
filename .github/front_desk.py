@@ -102,6 +102,7 @@ TEAM_BRANCH, OFFICE_PNG = "team", "office/office.png"  # the office picture, pub
 MARK = "<!-- front-desk -->"
 RING_MARK = "<!-- front-desk-ring -->"
 NOBODY = "- Nobody is waiting right now."  # a ring with only rows to tidy starts with this
+TIDY_HEAD = "Low priority, Claude's to tidy"
 # 12-12 (CH: "what about these"): a robot slip stays on the board for a day after its last post, even once its
 # robot is fixed. The room's tidied.json ([{"robot", "what", "until", "why"}]) says "fixed, posts up to `until` are
 # old news": matching slips from before then leave the board at once. "what" is a piece of the board's wording.
@@ -1250,10 +1251,15 @@ class Desk(cd.GitHub):
     def ring(self, pr, lines, board_url, home=HOME):
         # a ring with only rows to tidy never retires an earlier ring: that one may hold a wait still open
         # (CodeRabbit on PR 450), so only a ring that carries waits clears the old ones
-        old = [] if lines and lines[0] == NOBODY else [
-            c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
-            if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") in RINGERS]
-        body = "\n".join([RING_MARK, "Someone is waiting on us:", ""] + lines + ["", f"Full board: {board_url}"])
+        # a tidy-only ring replaces only earlier tidy-only rings, so they don't pile up either
+        tidy_only = bool(lines) and lines[0] == NOBODY
+        old = [c for c in self.pages(f"/repos/{home}/issues/{pr}/comments")
+               if RING_MARK in (c.get("body") or "") and (c.get("user") or {}).get("login") in RINGERS
+               and (not tidy_only or (c.get("body") or "").startswith(f"{RING_MARK}\n{TIDY_HEAD}"))]
+        # a tidy-only ring leads with its own low-priority heading, never "Someone is waiting on us"
+        head = [RING_MARK] if lines and lines[0] == NOBODY else [RING_MARK, "Someone is waiting on us:", ""]
+        rest = lines[2:] if lines and lines[0] == NOBODY else lines
+        body = "\n".join(head + rest + ["", f"Full board: {board_url}"])
         self.call("POST", f"/repos/{home}/issues/{pr}/comments", {"body": body})
         for c in old:
             self.safely("delete old ring", lambda: self.call("DELETE", f"/repos/{home}/issues/comments/{c['id']}"),
@@ -1330,7 +1336,7 @@ def run(desk, full, dry, now=None, fixer=None, ring_on=False, nudge=None, ping_o
                 or minutes(now, parse(tidy_rung[f"{t[0]}|{t[1]}"])) >= TIDY_EVERY_HOURS * 60]
     if tidy_due:
         lines = (lines or [NOBODY]) + [
-            "", "Low priority, Claude's to tidy (rings once a day while it's listed):"] + [
+            "", TIDY_HEAD + " (rings once a day while it's listed):"] + [
             f"- [{label}]({url}): {what}" for label, url, what in tidy_due]
     if (ring_keys or tidy_due) and not dry and (issue is False or (room and not issue and public is not None and (
             public is False or MOVED_MARK in (public.get("body") or "")))):
