@@ -40,3 +40,24 @@ def test_or_passes_when_any_option_is_allowed():
 def test_and_needs_every_part_allowed():
     bad, unknown = lc.judge({"a": "MIT AND GPL-3.0"})
     assert bad == ["a"]
+
+
+def test_the_license_expression_field_wins():
+    meta = {"expression": "Apache-2.0", "license": "MIT", "classifiers": []}
+    assert lc.license_from_metadata(meta) == "Apache-2.0"
+
+
+def test_the_license_field_is_used_when_there_is_no_expression():
+    meta = {"expression": None, "license": "MIT", "classifiers": []}
+    assert lc.license_from_metadata(meta) == "MIT"
+
+
+def test_a_whole_license_text_is_ignored_and_the_classifier_is_used():
+    meta = {"expression": None, "license": "Permission is hereby granted, free of charge, to any person " * 5,
+            "classifiers": ["License :: OSI Approved :: MIT License"]}
+    assert lc.license_from_metadata(meta) == "MIT"
+
+
+def test_no_license_information_gives_none():
+    meta = {"expression": None, "license": None, "classifiers": []}
+    assert lc.license_from_metadata(meta) is None
