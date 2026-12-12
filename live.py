@@ -5,7 +5,6 @@ Bite live: checks a coding AI's "fixed" the moment it says it, before the person
     bite live --since REF check the changes since REF (a commit or branch) instead
     bite live --hook      Claude Code's Stop hook: reads the hook's JSON on stdin, answers in JSON on stdout
     bite live --no-mutate skip the small breaks in the changed lines (mutate = off in .bite.ini does it always)
-    bite live --staged    check only the commit you're about to make (the pre-commit hook runs this)
 
 Exit codes: 0 a test noticed (or nothing to check), 1 no test noticed, 2 a usage error, 3 Bite couldn't check
 (no test command, the tests already fail, pytest missing...), so a hook or script never reads "couldn't" as a pass.
@@ -28,9 +27,7 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,57 +78,13 @@ def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
 def snapshot(root: Path, cfg) -> Path:
     """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top."""
     folder = recent.export(root, "HEAD", cfg)
-    pointers = []  # a changed Git LFS file can be a bare pointer (say, in a staged check's copy): put it back
     for n in changed(root, "HEAD"):
         src, dst = root / n, folder / n
         if src.is_file():
-            held = src.read_bytes()
-            bite.safe_write(folder, dst, held)
-            if len(held) < 1024 and held.startswith(recent.LFS_HEAD):
-                pointers.append((n, held))
+            bite.safe_write(folder, dst, src.read_bytes())
         elif dst.is_file():
             dst.unlink()
-    if pointers:
-        import io
-        import tarfile
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as t:
-            for n, held in pointers:
-                info = tarfile.TarInfo(n)
-                info.size = len(held)
-                t.addfile(info, io.BytesIO(held))
-        recent.lfs_fill(root, folder, buf.getvalue())
     return folder
-
-
-def staged_check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict:
-    """The check on the commit about to be made, and nothing else in the folder: a throwaway worktree at HEAD with
-    only the staged changes applied, checked as the project (its settings, its runner guess, its files). Nothing
-    untracked, unstaged or swapped for a folder in your working tree can answer for it (CodeRabbit on PR 451).
-    Your own box stays: a contain_command from your .bite.ini or BITE_CONFIG is kept even if the commit drops it."""
-    try:
-        local = repo.load_cfg(root)
-    except repo.ConfigError:
-        local = None
-    tmp = Path(tempfile.mkdtemp(prefix="bite_staged_")) / root.name
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
-
-    def git(*a, cwd=root, data=None):
-        return subprocess.run(["git", *a], cwd=cwd, input=data, capture_output=True, env=env)
-    try:
-        diff = git("diff", "--cached", "--binary", "--no-renames", "HEAD")
-        if diff.returncode != 0:
-            return {"status": "cant", "why": "git couldn't read what's staged"}
-        if git("worktree", "add", "--detach", "-q", str(tmp), "HEAD").returncode != 0:
-            return {"status": "cant", "why": "git couldn't make a copy of the commit to check"}
-        if diff.stdout and git("apply", "--index", "--binary", "-", cwd=tmp, data=diff.stdout).returncode != 0:
-            return {"status": "cant", "why": "git couldn't lay the staged changes onto a copy of the last commit"}
-        box = {"contain": local.contain, "box": local.box_test_cmd} if local and local.contain else None
-        return check(tmp, base, breaks, log, box=box)
-    finally:
-        git("worktree", "remove", "--force", str(tmp))
-        git("worktree", "prune")
-        shutil.rmtree(tmp.parent, ignore_errors=True)
 
 
 def turn_base(root: Path, started: float) -> str:
@@ -149,7 +102,7 @@ def turn_base(root: Path, started: float) -> str:
     return base
 
 
-def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, box=None) -> dict:
+def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict:
     """Take the change since base out of a copy and run the tests. status is one of: nothing (no code the tests
     run changed), cant (the tests can't say: see why), guarded, unguarded, tests_blind (the tests that came with
     the change still pass without it), or survivors (a test noticed the change, but some small breaks in its lines
@@ -160,8 +113,6 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, box=Non
         cfg = repo.load_cfg(root)
     except repo.ConfigError as e:
         return {"status": "cant", "why": str(e)}
-    if box and not cfg.contain:  # the person's own sandbox: a staged edit never takes it away
-        cfg.contain, cfg.box_test_cmd = box["contain"], cfg.box_test_cmd or box["box"]
     covers = recent.extras(root, cfg)
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
@@ -363,7 +314,7 @@ def main(argv: list) -> int:
     # ignored typo (e.g. --sinse) would otherwise run the check on the
     # wrong base while looking like it succeeded. Usage errors exit 2,
     # like the rest of the CLI (see recent.py).
-    known = {"--hook", "--since", "--no-mutate", "--staged"}
+    known = {"--hook", "--since", "--no-mutate"}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -402,8 +353,7 @@ def main(argv: list) -> int:
         return 1
     print("Bite: taking the changes since " + ("the last commit" if base == "HEAD" else base)
           + " out of a copy and running the tests...", flush=True)
-    run = staged_check if "--staged" in argv else check
-    r = run(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
+    r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
     print(say(r))
     if r["status"] == "cant":  # not a pass: a hook or script must never let it through as checked
         return CANT
