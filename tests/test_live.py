@@ -117,18 +117,51 @@ def test_staged_counts_only_what_the_commit_holds(tmp_path, monkeypatch):
     git(root, "add", "cart.py")
     (root / "test_new.py").write_text("from cart import total\n\n\ndef test_d():\n    assert total([200], 10) == 180\n")
     assert live.check(root, breaks=False)["status"] == "guarded"  # the working folder: the new test counts
-    assert live.check(root, breaks=False, staged=True)["status"] == "unguarded"  # the commit: it doesn't
+    assert live.staged_check(root, breaks=False)["status"] == "unguarded"  # the commit: it doesn't
     git(root, "add", "test_new.py")
-    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
+    assert live.staged_check(root, breaks=False)["status"] == "guarded"
     (root / "cart.py").write_text(CODE)  # an unstaged edit that undoes the fix: the commit still holds the fix
-    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
+    assert live.staged_check(root, breaks=False)["status"] == "guarded"
     monkeypatch.chdir(root)
     assert live.main(["--staged", "--no-mutate"]) == 0
+    assert not list((tmp_path).glob("bite_staged_*")) and "bite_staged" not in subprocess.run(
+        ["git", "worktree", "list"], cwd=root, capture_output=True, text=True).stdout  # the throwaway copy is gone
 
 
-def test_staged_uses_the_staged_settings_and_puts_lfs_files_back(tmp_path, monkeypatch):
-    # CodeRabbit on PR 451: an unstaged .bite.ini edit could hide the staged code, and a staged Git LFS fixture came
-    # out of the index as a pointer, so the tests failed on the copy and a good commit got "couldn't check"
+def test_staged_ignores_a_working_tree_that_lies_three_ways(tmp_path):
+    # CodeRabbit on PR 451, twice: staged mode still read the working tree. An untracked Cargo.toml (a cargo guess),
+    # an unstaged .bite.ini that hides the code, and a folder where the staged file is: the commit is still checked
+    root = make(tmp_path)
+    (root / ".bite.ini").unlink()
+    git(root, "rm", "-q", "--cached", ".bite.ini")
+    (root / "cart.py").write_text(FIXED)
+    (root / "test_cart.py").write_text(GOOD)
+    git(root, "add", "-A")
+    (root / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
+    (root / ".bite.ini").write_text("[bite]\ntest_command = cargo test\ntest_covers = nothing/*\n")
+    (root / "cart.py").unlink()
+    (root / "cart.py").mkdir()
+    r = live.staged_check(root, breaks=False)
+    assert r["status"] == "guarded" and "pytest" in r["cmd"] and r["code"] == ["cart.py"]
+
+
+def test_staged_keeps_your_own_box_even_if_the_commit_drops_it(tmp_path, monkeypatch):
+    # CodeRabbit on PR 451 (security): tests meant to run in a box must not run on the host because a staged
+    # .bite.ini left contain_command out
+    root = make(tmp_path)
+    ini = (root / ".bite.ini").read_text()
+    (root / "cart.py").write_text(FIXED)
+    git(root, "add", "cart.py")
+    (root / ".bite.ini").write_text(ini + "contain_command = docker run --rm box sh -c {cmd}\n")  # local, unstaged
+    seen = []
+    monkeypatch.setattr(live, "check", lambda root, base="HEAD", breaks=True, log=None, box=None: seen.append(box) or
+                        {"status": "nothing"})
+    live.staged_check(root, breaks=False)
+    assert seen == [{"contain": "docker run --rm box sh -c {cmd}", "box": ""}]
+
+
+def test_staged_puts_lfs_files_back(tmp_path):
+    # CodeRabbit on PR 451: a staged Git LFS fixture came out as a pointer, so a good commit got "couldn't check"
     import hashlib
     root = make(tmp_path)
     data = b"200\n"
@@ -141,21 +174,7 @@ def test_staged_uses_the_staged_settings_and_puts_lfs_files_back(tmp_path, monke
     (root / "test_cart.py").write_text(TEST + "\n\ndef test_discount():\n    p = int(open('price.txt').read())\n"
                                         "    assert total([p], 10) == 180\n")
     git(root, "add", "-A")
-    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"
-    ini = (root / ".bite.ini").read_text()
-    (root / ".bite.ini").write_text(ini.replace("[kit]", "[kit]\ntest_covers = nothing/*"))  # unstaged edit
-    assert live.check(root, breaks=False, staged=True)["status"] == "guarded"  # the commit's settings count
-    assert live.check(root, breaks=False)["status"] == "nothing"  # the folder's settings, for plain bite live
-
-
-def test_staged_says_it_couldnt_check_when_git_cant_list_the_index(tmp_path, monkeypatch):
-    root = make(tmp_path)
-    (root / "cart.py").write_text(FIXED)
-    git(root, "add", "cart.py")
-    real = live.repo.git
-    monkeypatch.setattr(live.repo, "git", lambda r, *a, **k: None if a[:2] == ("diff", "--cached") else real(r, *a, **k))
-    r = live.check(root, breaks=False, staged=True)
-    assert r["status"] == "cant" and "list what's staged" in r["why"]
+    assert live.staged_check(root, breaks=False)["status"] == "guarded"
 
 
 def test_the_hook_never_breaks_the_session(tmp_path, capsys):

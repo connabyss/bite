@@ -5,7 +5,7 @@ Bite live: checks a coding AI's "fixed" the moment it says it, before the person
     bite live --since REF check the changes since REF (a commit or branch) instead
     bite live --hook      Claude Code's Stop hook: reads the hook's JSON on stdin, answers in JSON on stdout
     bite live --no-mutate skip the small breaks in the changed lines (mutate = off in .bite.ini does it always)
-    bite live --staged    check only what's staged for the next commit (the pre-commit hook runs this)
+    bite live --staged    check only the commit you're about to make (the pre-commit hook runs this)
 
 Exit codes: 0 a test noticed (or nothing to check), 1 no test noticed, 2 a usage error, 3 Bite couldn't check
 (no test command, the tests already fail, pytest missing...), so a hook or script never reads "couldn't" as a pass.
@@ -28,7 +28,9 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,24 +40,13 @@ import recent  # noqa: E402
 import repo  # noqa: E402
 
 
-class StagedUnreadable(Exception):
-    """Git couldn't say what's staged, or couldn't hand over a staged file: that's "couldn't check", never a pass."""
-
-
 CANT = 3  # the exit code for "Bite couldn't check this change" (robot-room issue 1, from CodeRabbit on bite PR 430)
 
 
-def changed(root: Path, base: str, staged: bool = False) -> list:
-    """Files that differ from base in the working tree: committed since, staged, unstaged or new (not ignored).
-    staged: only what's staged for the next commit; a new file nobody added isn't part of it, so it isn't evidence."""
-    if staged:
-        got = repo.git(root, "diff", "--cached", "--name-only", "--no-renames", base)
-        if got is None:  # a failed listing is not an empty commit (CodeRabbit on PR 451)
-            raise StagedUnreadable("git couldn't list what's staged")
-        names = got.split("\n")
-    else:
-        names = (repo.git(root, "diff", "--name-only", "--no-renames", base) or "").split("\n")
-        names += (repo.git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
+def changed(root: Path, base: str) -> list:
+    """Files that differ from base in the working tree: committed since, staged, unstaged or new (not ignored)."""
+    names = (repo.git(root, "diff", "--name-only", "--no-renames", base) or "").split("\n")
+    names += (repo.git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
     # A symbolic link holds a path, not code: copying it would write through the link in the copy. A submodule
     # (another repository inside this one) shows up as a folder.
     return list(dict.fromkeys(n for n in names if n and not (root / n).is_symlink() and not (root / n).is_dir()))
@@ -87,48 +78,17 @@ def fingerprint(root: Path, base: str, names: list, how: str = "") -> str:
     return h.hexdigest()[:16]
 
 
-def staged_cfg(root: Path):
-    """The settings the commit will hold: the staged .bite.ini, not an unstaged edit of it (CodeRabbit on PR 451).
-    A BITE_CONFIG set from outside still wins."""
-    if os.environ.get("BITE_CONFIG"):
-        cfg = repo.load_cfg(root)
-        cfg.covers = recent.extras(root, cfg)
-        return cfg
-    held = repo.git(root, "show", ":.bite.ini", raw=True)
-    ini = repo.state_dir(root) / "staged.ini"  # no staged .bite.ini: a path with no file, so Bite guesses as usual
-    if held is not None:
-        ini.write_bytes(held)
-    elif ini.exists():
-        ini.unlink()
-    os.environ["BITE_CONFIG"] = str(ini)
-    try:
-        cfg = repo.load_cfg(root)
-        cfg.covers = recent.extras(root, cfg)  # test_covers and the other recent-only settings, from the same file
-        return cfg
-    finally:
-        os.environ.pop("BITE_CONFIG", None)
-
-
-def snapshot(root: Path, cfg, staged: bool = False) -> Path:
-    """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top (staged:
-    HEAD plus only what's staged, as the commit will hold it)."""
+def snapshot(root: Path, cfg) -> Path:
+    """A copy of the project as it is right now: HEAD, plus every uncommitted change and new file on top."""
     folder = recent.export(root, "HEAD", cfg)
-    pointers = []  # staged Git LFS files come out of the index as pointers: put the real content back (PR 451)
-    for n in changed(root, "HEAD", staged):
+    pointers = []  # a changed Git LFS file can be a bare pointer (say, in a staged check's copy): put it back
+    for n in changed(root, "HEAD"):
         src, dst = root / n, folder / n
-        if staged:
-            held = repo.git(root, "show", f":{n}", raw=True)  # the staged copy
-            if held is None and repo.git(root, "ls-files", "--cached", "--", n):
-                shutil.rmtree(folder.parent, ignore_errors=True)
-                raise StagedUnreadable(f"git couldn't read the staged copy of {n}")
-            if held is not None:
-                bite.safe_write(folder, dst, held)
-                if held.startswith(recent.LFS_HEAD):
-                    pointers.append((n, held))
-            elif dst.is_file():  # the commit deletes it
-                dst.unlink()
-        elif src.is_file():
-            bite.safe_write(folder, dst, src.read_bytes())
+        if src.is_file():
+            held = src.read_bytes()
+            bite.safe_write(folder, dst, held)
+            if len(held) < 1024 and held.startswith(recent.LFS_HEAD):
+                pointers.append((n, held))
         elif dst.is_file():
             dst.unlink()
     if pointers:
@@ -142,6 +102,36 @@ def snapshot(root: Path, cfg, staged: bool = False) -> Path:
                 t.addfile(info, io.BytesIO(held))
         recent.lfs_fill(root, folder, buf.getvalue())
     return folder
+
+
+def staged_check(root: Path, base: str = "HEAD", breaks: bool = True, log=None) -> dict:
+    """The check on the commit about to be made, and nothing else in the folder: a throwaway worktree at HEAD with
+    only the staged changes applied, checked as the project (its settings, its runner guess, its files). Nothing
+    untracked, unstaged or swapped for a folder in your working tree can answer for it (CodeRabbit on PR 451).
+    Your own box stays: a contain_command from your .bite.ini or BITE_CONFIG is kept even if the commit drops it."""
+    try:
+        local = repo.load_cfg(root)
+    except repo.ConfigError:
+        local = None
+    tmp = Path(tempfile.mkdtemp(prefix="bite_staged_")) / root.name
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+
+    def git(*a, cwd=root, data=None):
+        return subprocess.run(["git", *a], cwd=cwd, input=data, capture_output=True, env=env)
+    try:
+        diff = git("diff", "--cached", "--binary", "--no-renames", "HEAD")
+        if diff.returncode != 0:
+            return {"status": "cant", "why": "git couldn't read what's staged"}
+        if git("worktree", "add", "--detach", "-q", str(tmp), "HEAD").returncode != 0:
+            return {"status": "cant", "why": "git couldn't make a copy of the commit to check"}
+        if diff.stdout and git("apply", "--index", "--binary", "-", cwd=tmp, data=diff.stdout).returncode != 0:
+            return {"status": "cant", "why": "git couldn't lay the staged changes onto a copy of the last commit"}
+        box = {"contain": local.contain, "box": local.box_test_cmd} if local and local.contain else None
+        return check(tmp, base, breaks, log, box=box)
+    finally:
+        git("worktree", "remove", "--force", str(tmp))
+        git("worktree", "prune")
+        shutil.rmtree(tmp.parent, ignore_errors=True)
 
 
 def turn_base(root: Path, started: float) -> str:
@@ -159,7 +149,7 @@ def turn_base(root: Path, started: float) -> str:
     return base
 
 
-def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged: bool = False) -> dict:
+def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, box=None) -> dict:
     """Take the change since base out of a copy and run the tests. status is one of: nothing (no code the tests
     run changed), cant (the tests can't say: see why), guarded, unguarded, tests_blind (the tests that came with
     the change still pass without it), or survivors (a test noticed the change, but some small breaks in its lines
@@ -167,17 +157,16 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged:
     if repo.git(root, "rev-parse", "--verify", "-q", "HEAD") is None:
         return {"status": "cant", "why": "this repository has no commit yet, so there's nothing to compare with"}
     try:
-        cfg = staged_cfg(root) if staged else repo.load_cfg(root)
+        cfg = repo.load_cfg(root)
     except repo.ConfigError as e:
         return {"status": "cant", "why": str(e)}
-    covers = cfg.covers if staged else recent.extras(root, cfg)
+    if box and not cfg.contain:  # the person's own sandbox: a staged edit never takes it away
+        cfg.contain, cfg.box_test_cmd = box["contain"], cfg.box_test_cmd or box["box"]
+    covers = recent.extras(root, cfg)
     if not cfg.test_cmd:
         return {"status": "cant", "why": "Bite found no test command; set test_command in .bite.ini"}
-    try:
-        names = changed(root, base, staged)
-    except StagedUnreadable as e:
-        return {"status": "cant", "why": str(e)}
-    key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-") + ("s" if staged else "")
+    names = changed(root, base)
+    key = fingerprint(root, base, names, policy(root, cfg)) + ("" if breaks else "-")
     # The commit base names right now: the take-out and the small breaks both use it, even if a branch moves.
     base = (repo.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or base).strip() or base
     tests = [n for n in names if bite.is_test_file(n, cfg)]
@@ -193,10 +182,7 @@ def check(root: Path, base: str = "HEAD", breaks: bool = True, log=None, staged:
     missing = recent.preflight(cfg)
     if missing:
         return {**r, "status": "cant", "why": missing}
-    try:
-        folder = snapshot(root, cfg, staged)
-    except StagedUnreadable as e:
-        return {**r, "status": "cant", "why": str(e)}
+    folder = snapshot(root, cfg)
     fcfg = recent.at(cfg, folder)
     if cfg.free_cmd:  # the faster subset, as in the free pass
         fcfg.test_cmd, fcfg.box_test_cmd = cfg.free_cmd, ""
@@ -416,8 +402,8 @@ def main(argv: list) -> int:
         return 1
     print("Bite: taking the changes since " + ("the last commit" if base == "HEAD" else base)
           + " out of a copy and running the tests...", flush=True)
-    r = check(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True),
-              staged="--staged" in argv)
+    run = staged_check if "--staged" in argv else check
+    r = run(root, base, breaks="--no-mutate" not in argv, log=lambda s: print(s, flush=True))
     print(say(r))
     if r["status"] == "cant":  # not a pass: a hook or script must never let it through as checked
         return CANT
