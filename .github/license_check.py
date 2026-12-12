@@ -1,5 +1,6 @@
 """License check: lists the license of every dependency and fails on one that isn't allowed.
 No AI involved. Set the repository variable LICENSE_CHECK_OFF to true to stop it.
+It checks the packages installed where it runs (in CI: Ubuntu, Python 3.13). Built by mohamednabel91 (bite PR 455).
 """
 
 import argparse
@@ -47,35 +48,80 @@ TEXT_START = 500
 GNU_LICENSE = re.compile(r"GNU (?:Affero |Lesser |Library )?General Public License", re.IGNORECASE)
 
 
-def split_outside_parens(expression, word):
-    """Splits on a word like 'or', but leaves anything inside parentheses in one piece."""
-    parts = [[]]
-    depth = 0
-    for token in expression.split():
-        if depth == 0 and token.lower() == word:
-            parts.append([])
-        else:
-            parts[-1].append(token)
-            depth += token.count("(") - token.count(")")
+TOKEN = re.compile(r"\(|\)|[^\s()]+")
 
-    return [" ".join(part) for part in parts]
+
+class Malformed(ValueError):
+    """An expression with an empty side ("MIT OR ") or unmatched parentheses: never allowed."""
+
+
+def parse(expression):
+    """'(MIT OR ISC) AND BSD-3-Clause' -> ("and", [("or", ["MIT", "ISC"]), "BSD-3-Clause"]). Parentheses are their
+    own tokens, so "(MIT)OR(Apache-2.0)" parses too. A name can be several words ("Apache Software License")."""
+    tokens = TOKEN.findall(expression or "")
+    at = 0
+
+    def peek():
+        return tokens[at] if at < len(tokens) else None
+
+    def word(t):
+        return t is not None and t not in ("(", ")") and t.lower() not in ("and", "or")
+
+    def factor():
+        nonlocal at
+        if peek() == "(":
+            at += 1
+            inner = either()
+            if peek() != ")":
+                raise Malformed("a ( with no )")
+            at += 1
+            return inner
+        name = []
+        while word(peek()):
+            name.append(peek())
+            at += 1
+        if not name:
+            raise Malformed("an empty side")
+        return " ".join(name)
+
+    def joined(op, part):
+        nonlocal at
+        items = [part()]
+        while peek() is not None and peek().lower() == op:
+            at += 1
+            items.append(part())
+        return items[0] if len(items) == 1 else (op, items)
+
+    def both():
+        return joined("and", factor)
+
+    def either():
+        return joined("or", both)
+
+    tree = either()
+    if at != len(tokens):
+        raise Malformed("something left over")
+    return tree
 
 
 def is_allowed(expression, allowed=ALLOWED):
-    """Checks compound license expressions like 'MIT OR Apache-2.0' or '(MIT OR ISC) AND BSD-3-Clause'."""
-    choices = split_outside_parens(expression, "or")
-    if len(choices) > 1:
-        return any(is_allowed(choice, allowed) for choice in choices)
+    """Checks compound license expressions like 'MIT OR Apache-2.0' or '(MIT OR ISC) AND BSD-3-Clause'. A malformed
+    one ("MIT OR ", "OR MIT", unmatched parentheses) is never allowed."""
+    # a known name that carries its own parentheses ("ISC License (ISCL)") becomes its short id before parsing
+    for alias in sorted((k for k in ALIASES if "(" in k), key=len, reverse=True):
+        expression = re.sub(re.escape(alias).replace(r"\ ", r"\s+"), ALIASES[alias], expression or "", flags=re.IGNORECASE)
+    try:
+        tree = parse(expression)
+    except Malformed:
+        return False
+    names = {item.lower() for item in allowed}
 
-    parts = split_outside_parens(expression, "and")
-    if len(parts) > 1:
-        return all(is_allowed(part, allowed) for part in parts)
-
-    name = parts[0]
-    if name.startswith("(") and name.endswith(")"):
-        return is_allowed(name[1:-1], allowed)
-
-    return ALIASES.get(name.lower(), name).lower() in {item.lower() for item in allowed}
+    def ok(node):
+        if isinstance(node, str):
+            return ALIASES.get(node.lower(), node).lower() in names
+        op, items = node
+        return any(map(ok, items)) if op == "or" else all(map(ok, items))
+    return ok(tree)
 
 
 def license_from_metadata(meta):
@@ -85,14 +131,6 @@ def license_from_metadata(meta):
         return expr.strip()
 
     lic = meta.get("license")
-    if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
-        return ALIASES.get(lic.strip().lower(), lic.strip())
-
-    # A whole GNU license text wins over the classifiers, or an MIT classifier would hide it.
-    gnu = GNU_LICENSE.search(" ".join((lic or "").split())[:TEXT_START])
-    if gnu:
-        return gnu.group()
-
     names = []
     for classifier in meta.get("classifiers") or []:
         if classifier.startswith("License :: "):
@@ -100,6 +138,17 @@ def license_from_metadata(meta):
             name = ALIASES.get(name.lower(), name)
             if name != "OSI Approved" and name not in names:
                 names.append(name)
+
+    if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
+        short = ALIASES.get(lic.strip().lower(), lic.strip())
+        # a short License field never hides a classifier that says something else: both must be allowed
+        others = [n for n in names if n.lower() != short.lower()]
+        return " AND ".join(f"({n})" if " " in n else n for n in [short] + others)
+
+    # A whole GNU license text wins over the classifiers, or an MIT classifier would hide it.
+    gnu = GNU_LICENSE.search(" ".join((lic or "").split())[:TEXT_START])
+    if gnu:
+        return gnu.group()
 
     # Several classifiers don't say "and" or "or", so every one of them must be allowed.
     return " AND ".join(names) or None
@@ -187,13 +236,15 @@ def write_badge(path, data):
 
 def main(argv=None):
     """Runs the license check CLI and returns an exit code."""
-    if os.environ.get("LICENSE_CHECK_OFF", "").strip().lower() == "true":
-        print("LICENSE_CHECK_OFF is true: doing nothing.")
-        return 0
-
     parser = argparse.ArgumentParser(description="Check dependency licenses.")
     parser.add_argument("--badge", metavar="PATH", help="Write Shields.io badge JSON to PATH")
     args = parser.parse_args(argv)
+
+    if os.environ.get("LICENSE_CHECK_OFF", "").strip().lower() == "true":
+        print("LICENSE_CHECK_OFF is true: doing nothing.")
+        if args.badge and Path(args.badge).exists():
+            Path(args.badge).unlink()  # no scan, no badge: an old file would vouch for a scan that didn't run
+        return 0
 
     found = installed_licenses()
     bad, unknown = judge(found)
