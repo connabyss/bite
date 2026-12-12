@@ -470,13 +470,50 @@ def test_a_robot_cron_skipped_is_started_here_and_reported_elsewhere():
     assert nudged == ["connabyss/bite", "connabyss/trawl"]
     assert [f[0] for f in fixed] == ["bite welcome"] and "started a run itself" in fixed[0][2]
     assert len(rows) == 1 and rows[0][0] == "trawl welcome" and "last ran 6 h 40 min ago" in rows[0][2]
-    assert "every 1 h 00 min" in rows[0][2] and cache["7"] == ["u1", ["17 * * * *"], True]
+    assert "every 1 h 00 min" in rows[0][2] and cache["7"] == ["u1", ["17 * * * *"], True, {}, []]
     # ran 2 hours ago: an hourly robot that's late but under 3 hours is ordinary GitHub lateness, no row
     Fake.call = lambda self, m, p, b=None: ({"workflow_runs": [{"created_at": at(120).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
                                              if "/runs?" in p else {"workflows": []} if False else
                                              {"workflows": [{"id": 7, "name": "welcome", "state": "active",
                                                              "path": ".github/workflows/w.yml", "updated_at": "u1"}]})
     assert Fake(None).overdue(repos, NOW, cache, None)[0] == []
+
+
+def test_a_daily_job_inside_an_hourly_workflow_is_started_alone_when_its_slot_is_missed():
+    # 12-12: the Greeter runs every hour, so the whole-workflow check never saw its daily stale-claims job miss a day
+    import base64
+    flow = ("on:\n  schedule:\n    - cron: \"17 * * * *\"\n    - cron: \"23 15 * * *\"\n  workflow_dispatch:\n"
+            "    inputs:\n      job:\n        description: \"Which job\"\n        type: choice\n"
+            "        default: hello\n        options: [all, hello, stale-claims]\n\njobs:\n"
+            "  hello:\n    if: github.event.schedule == '17 * * * *'\n    runs-on: ubuntu-latest\n"
+            "  stale-claims:\n    if: github.event.schedule == '23 15 * * *'\n    runs-on: ubuntu-latest\n")
+    ran = {"stale": "skipped"}
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 5, "name": "Greeter", "state": "active", "path": ".github/workflows/w.yml",
+                                       "updated_at": "u1", "html_url": "https://github.com/x/g"}]}
+            if "/contents/" in path:
+                return {"content": base64.b64encode(flow.encode()).decode()}
+            if "/runs?" in path:  # an hourly run 20 minutes ago, so the workflow as a whole looks fine
+                return {"workflow_runs": [{"id": 1, "created_at": at(20).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+            if path.endswith("/runs/1/jobs?per_page=100"):
+                return {"jobs": [{"name": "hello", "conclusion": "success"},
+                                 {"name": "stale-claims", "conclusion": ran["stale"]}]}
+            raise AssertionError(path)
+
+    repos = [{"name": "bite", "full_name": "connabyss/bite"}]
+    started = []
+    rows, fixed, _ = Fake(None).overdue(repos, NOW, {}, lambda r, w, b, inputs=None: started.append(inputs) or True)
+    assert started == [{"job": "stale-claims"}] and rows == []
+    assert fixed[0][0] == "bite Greeter stale-claims" and "started that job itself" in fixed[0][2]
+    ran["stale"] = "success"  # it ran in that run: nothing to start
+    started.clear()
+    assert Fake(None).overdue(repos, NOW, {}, lambda r, w, b, inputs=None: started.append(inputs) or True)[:2] == ([], [])
+    assert started == []
+    assert fd.slot_jobs(flow) == ({"17 * * * *": ["hello"], "23 15 * * *": ["stale-claims"]},
+                                  ["all", "hello", "stale-claims"])
 
 
 def test_a_deleted_workflow_github_still_lists_is_skipped_not_an_error():
