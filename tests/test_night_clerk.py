@@ -385,6 +385,16 @@ def test_a_code_only_deploy_stays_muted_toward_outside_contributors(tmp_path):
     assert gh.writes == []  # a stranger's issue gets no robot label while muted
 
 
+def test_an_issue_skipped_while_muted_is_labeled_after_an_unmute():
+    st = state()
+    gh = FakeGitHub(issues=[issue()])
+    clerk(gh, FakeBrain(local={"labels": ["bug"]}), st=st).run()
+    assert gh.writes == [] and st["labeled"] == []
+    gh2 = FakeGitHub(issues=[issue()])
+    clerk(gh2, FakeBrain(local={"labels": ["bug"]}), st=st, outside_comments=True).run()
+    assert gh2.writes == [("POST", "/repos/connabyss/bite/issues/9/labels", {"labels": ["bug"]})]
+
+
 def test_labeled_issues_old_issues_and_prs_are_left_alone():
     gh = FakeGitHub(issues=[issue(1, labels=[{"name": "bug"}]), issue(2, created=OLD), issue(3, pull=True)])
     clerk(gh, FakeBrain(local={"labels": ["bug"]}), jobs={"explain": False, "label": True, "digest": False}).run()
