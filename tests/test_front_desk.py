@@ -1039,3 +1039,17 @@ def test_a_picture_that_couldnt_be_stored_is_marked_as_an_earlier_one():
     slow = {"desks": [["connabyss/bite", "tests.yml", "busy", "u"]]}
     md, saved = fd.office_block(None, Room(), False, [{}], [], {}, slow, NOW, NOW, {"office": ["b0", "old-url"]})
     assert "couldn't be redrawn" in md and "(old-url)" in md and saved == ["b0", "old-url"]
+
+
+def test_a_big_state_is_squeezed_so_the_board_fits_in_one_issue():
+    # 12-12 live: the room's first board (office rows on a 58,000-character state) came to over GitHub's 65,536
+    # character limit, and GitHub refused it with a 422
+    big = {"cache": {f"connabyss/bite#{n}": ["2026-12-12T00:00:00Z", "someone waited on a reply " * 4] for n in range(600)},
+           "note": "<!-- not a second block -->"}
+    text = fd.pack_state(big)
+    assert text.startswith("z:") and len(text) < 20000 and "<" not in text and ">" not in text
+    assert fd.unpack_state(text) == big
+    body = fd.render({"waiting": []}, big, NOW)
+    assert len(body) < 65536 and fd.unpack_state(fd.STATE_RE.findall(body)[-1]) == big
+    small = {"noted": "2026-12-12"}
+    assert fd.pack_state(small) == '{"noted": "2026-12-12"}' and fd.unpack_state("z:not base64!") == {}

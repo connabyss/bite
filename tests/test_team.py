@@ -568,7 +568,7 @@ def test_a_note_github_left_unassigned_gets_ch_assigned_on_the_same_issue():
         "number": 5, "html_url": "r", "assignees": []})
     fd.run(public, True, False, now=datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc), ping_on=True, room=room)
     assert ("POST", f"/repos/{fd.ROOM}/issues/5/assignees", {"assignees": ["connabyss"]}) in room.posted
-    assert len([p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]) == 2  # board + note
+    assert len([p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]) == 1  # the note
 
 
 def test_once_the_board_moved_a_run_without_the_room_writes_nothing_in_public(capsys):
@@ -783,3 +783,44 @@ def test_the_rooms_first_board_waits_for_the_public_boards_history():
     room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
     fd.run(public, True, False, now=datetime(2026, 12, 11, 17, 0, tzinfo=timezone.utc), ping_on=False, room=room)
     assert not [p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]
+
+
+def test_a_missed_room_board_never_becomes_a_second_board_or_a_ring():
+    # CodeRabbit on bite PR 437: the public board already points to the room, so a lookup that missed the room's
+    # board must not open a second one; and with no board to remember rings, no ring either
+    now = datetime(2026, 12, 12, 3, 5, tzinfo=timezone.utc)
+
+    class Ringing(Board):
+        rang = None
+
+        def waiting(self, now_, cache):
+            return {"bite PR 5": (("bite PR 5", "u", "amy has waited 2 h"), now - timedelta(hours=2))}, {}
+
+        def doorbell(self):
+            return 77
+
+        def ring(self, pr, lines, board_url):
+            self.rang = board_url
+    public, room = moved(Ringing()), Room()
+    room.call = lambda method, path, body=None: room.posted.append((method, path, body)) or {"number": 1}
+    fd.run(public, True, False, now=now, ring_on=True, ping_on=False, room=room)
+    assert not [p for m, p, b in room.posted if m == "POST" and p == f"/repos/{fd.ROOM}/issues"]
+    assert public.rang is None
+    gone = Ringing()  # and the same with the public board unreadable on a first move
+
+    def broken():
+        raise OSError("HTTP 502")
+    gone.board_issue = broken
+    fd.run(gone, True, False, now=now, ring_on=True, ping_on=False, room=Room())
+    assert gone.rang is None
+
+
+def test_the_room_board_is_looked_up_oldest_first_on_one_page():
+    seen = []
+
+    class Look(fd.Desk):
+        def pages(self, path, cap=5, strict=False):
+            seen.append((path, cap))
+            return []
+    Look(None, fd.ROOM).room_board()
+    assert "sort=created&direction=asc" in seen[0][0] and seen[0][1] == 1
