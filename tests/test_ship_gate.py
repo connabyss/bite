@@ -131,6 +131,15 @@ def test_a_picture_that_didnt_load_is_checked_whatever_its_size():
     assert gate.picture_counts({**pic, "broken": False, "rect": [0, 0, 300, 100]})
 
 
+def test_contributors_profile_photos_are_not_read_for_text():
+    # 12-12, bite PR 430: OCR read "ty" in a contributor's photo on the README's thank-you table and blocked an
+    # outside pull request that only added a README section; the photo is live and not ours to fix
+    pic = {"src": "https://avatars.githubusercontent.com/u/237350863?v=4&size=80", "rect": [0, 0, 80, 80]}
+    assert not gate.picture_counts(pic)
+    assert not gate.picture_counts({**pic, "broken": True}), "a photo GitHub was slow to serve isn't our page's fault"
+    assert gate.picture_counts({**pic, "src": "https://raw.githubusercontent.com/o/r/main/avatar.png"})
+
+
 def test_hidden_pictures_dont_push_real_ones_off_the_page_text():
     hidden = [{"src": f"icon{n}.png", "alt": "", "opacity": 1, "drawn": False, "broken": False, "rect": [0, 0, 300, 100]}
               for n in range(25)]
