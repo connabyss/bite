@@ -6,36 +6,76 @@ import argparse
 import importlib.metadata
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
-ALLOWED = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0", "MPL-2.0"}
+ALLOWED = {"MIT", "BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0", "MPL-2.0"}
 
 ALIASES = {
+    "apache 2": "Apache-2.0",
+    "apache-2": "Apache-2.0",
     "apache 2.0": "Apache-2.0",
+    "apache 2.0 license": "Apache-2.0",
     "apache license 2.0": "Apache-2.0",
+    "apache license version 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
     "apache software license": "Apache-2.0",
     "mit license": "MIT",
+    "the mit license": "MIT",
+    "the mit license (mit)": "MIT",
+    "bsd license": "BSD",
+    "bsd 2-clause": "BSD-2-Clause",
+    "bsd 2-clause license": "BSD-2-Clause",
+    "2-clause bsd license": "BSD-2-Clause",
+    "bsd 3-clause": "BSD-3-Clause",
+    "bsd 3-clause license": "BSD-3-Clause",
+    "3-clause bsd license": "BSD-3-Clause",
+    "new bsd": "BSD-3-Clause",
+    "new bsd license": "BSD-3-Clause",
     "isc license (iscl)": "ISC",
+    "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
+    "mpl 2.0": "MPL-2.0",
+    "psf": "PSF-2.0",
+    "psf license": "PSF-2.0",
     "python software foundation license": "PSF-2.0",
 }
 
 
+# Only the start of a license text says which license it is: the MPL's own text mentions the GPL further down.
+TEXT_START = 500
+GNU_LICENSE = re.compile(r"GNU (?:Affero |Lesser |Library )?General Public License", re.IGNORECASE)
+
+
+def split_outside_parens(expression, word):
+    """Splits on a word like 'or', but leaves anything inside parentheses in one piece."""
+    parts = [[]]
+    depth = 0
+    for token in expression.split():
+        if depth == 0 and token.lower() == word:
+            parts.append([])
+        else:
+            parts[-1].append(token)
+            depth += token.count("(") - token.count(")")
+
+    return [" ".join(part) for part in parts]
+
+
 def is_allowed(expression, allowed=ALLOWED):
-    """Checks compound license expressions like 'MIT OR Apache-2.0' or 'MIT AND ISC'."""
-    allowed_lower = {item.lower() for item in allowed}
-    expr_lower = expression.lower()
+    """Checks compound license expressions like 'MIT OR Apache-2.0' or '(MIT OR ISC) AND BSD-3-Clause'."""
+    choices = split_outside_parens(expression, "or")
+    if len(choices) > 1:
+        return any(is_allowed(choice, allowed) for choice in choices)
 
-    for choice in expr_lower.split(" or "):
-        parts = [
-            (ALIASES.get(p) or p).lower()
-            for part in choice.split(" and ")
-            if (p := part.strip())
-        ]
-        if all(part in allowed_lower for part in parts):
-            return True
+    parts = split_outside_parens(expression, "and")
+    if len(parts) > 1:
+        return all(is_allowed(part, allowed) for part in parts)
 
-    return False
+    name = parts[0]
+    if name.startswith("(") and name.endswith(")"):
+        return is_allowed(name[1:-1], allowed)
+
+    return ALIASES.get(name.lower(), name).lower() in {item.lower() for item in allowed}
 
 
 def license_from_metadata(meta):
@@ -48,15 +88,22 @@ def license_from_metadata(meta):
     if lic and lic.strip() and lic.strip().lower() != "unknown" and len(lic.strip()) < 100:
         return ALIASES.get(lic.strip().lower(), lic.strip())
 
-    prefix = "License :: OSI Approved :: "
-    for classifier in meta.get("classifiers") or []:
-        if classifier.startswith(prefix):
-            name = classifier[len(prefix):].strip()
-            mapped = ALIASES.get(name.lower())
-            if mapped is not None:
-                return mapped
+    # A whole GNU license text wins over the classifiers, or an MIT classifier would hide it.
+    gnu = GNU_LICENSE.search(" ".join((lic or "").split())[:TEXT_START])
+    if gnu:
+        return gnu.group()
 
-    return None
+    names = []
+    for classifier in meta.get("classifiers") or []:
+        if classifier.startswith("License :: "):
+            name = classifier.split(" :: ")[-1].strip()
+            name = ALIASES.get(name.lower(), name)
+            if name != "OSI Approved" and name not in names:
+                names.append(name)
+
+    # Several classifiers don't say "and" or "or", so every one of them must be allowed.
+    return " AND ".join(names) or None
+
 
 def judge(found, allowed=ALLOWED):
     """found is a dict like {"requests": "Apache-2.0"}. Returns (bad, unknown)."""
@@ -78,8 +125,8 @@ def installed_licenses(dists=None):
         dists = importlib.metadata.distributions()
 
     result = {}
-    for dist in dists:
-        name = dist.metadata["Name"]
+    for number, dist in enumerate(dists, 1):
+        name = dist.metadata.get("Name") or f"package {number} (no name)"
         meta = {
             "expression": dist.metadata.get("License-Expression"),
             "license": dist.metadata.get("License"),

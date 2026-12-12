@@ -13,7 +13,8 @@ spec.loader.exec_module(lc)
 
 def fake_dist(name, license=None, classifiers=()):
     msg = Message()
-    msg["Name"] = name
+    if name:
+        msg["Name"] = name
     if license:
         msg["License"] = license
     for c in classifiers:
@@ -184,3 +185,106 @@ def test_the_badge_argument_writes_the_file(monkeypatch, tmp_path):
 def test_a_license_field_spelling_is_turned_into_the_standard_name():
     meta = {"expression": None, "license": "Apache 2.0", "classifiers": []}
     assert lc.license_from_metadata(meta) == "Apache-2.0"
+
+
+def test_a_classifier_not_on_the_list_is_bad_not_unknown():
+    for name in ("OSI Approved :: GNU General Public License v3 (GPLv3)", "Other/Proprietary License"):
+        found = lc.installed_licenses([fake_dist("a", classifiers=["License :: " + name])])
+        assert lc.judge(found) == (["a"], [])
+
+
+def test_an_allowed_classifier_does_not_hide_a_bad_one():
+    mit = "License :: OSI Approved :: MIT License"
+    gpl = "License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)"
+    for classifiers in ([mit, gpl], [gpl, mit]):
+        found = lc.installed_licenses([fake_dist("a", classifiers=classifiers)])
+        assert lc.judge(found) == (["a"], [])
+
+
+def test_bsd_and_mozilla_classifiers_are_allowed():
+    found = lc.installed_licenses([
+        fake_dist("a", classifiers=["License :: OSI Approved :: BSD License"]),
+        fake_dist("b", classifiers=["License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"]),
+    ])
+    assert found == {"a": "BSD", "b": "MPL-2.0"}
+    assert lc.judge(found) == ([], [])
+
+
+def test_bsd_and_mozilla_names_in_the_license_field_are_allowed():
+    assert lc.judge({"a": "BSD", "b": "BSD License", "c": "MPL 2.0"}) == ([], [])
+
+
+def test_a_classifier_that_names_no_license_is_unknown():
+    found = lc.installed_licenses([fake_dist("a", classifiers=["License :: OSI Approved"])])
+    assert found == {"a": None}
+
+
+def test_parentheses_pass_when_what_is_inside_is_allowed():
+    for expr in ("(MIT)", "(MIT OR Apache-2.0)", "(MIT OR GPL-3.0) AND BSD-3-Clause",
+                 "MIT AND (ISC OR (GPL-3.0 AND MIT))"):
+        assert lc.is_allowed(expr), expr
+
+
+def test_parentheses_do_not_let_a_bad_license_through():
+    for expr in ("(GPL-3.0)", "(MIT AND GPL-3.0)", "(MIT OR ISC) AND GPL-3.0", "GPL-3.0 AND (GPL-3.0 OR MIT)",
+                 "(MIT OR GPL-3.0", "()"):
+        assert not lc.is_allowed(expr), expr
+
+
+def test_a_name_with_its_own_parentheses_still_works_inside_an_expression():
+    assert lc.is_allowed("ISC License (ISCL) AND (MIT OR GPL-3.0)")
+
+
+def test_an_expression_split_over_lines_is_understood():
+    assert lc.is_allowed("MIT\n  OR GPL-3.0")
+
+
+def test_an_empty_side_of_an_expression_is_not_allowed():
+    assert not lc.is_allowed("GPL-3.0 OR ")
+    assert not lc.is_allowed("GPL-3.0 OR  AND ")
+
+
+def test_more_spellings_get_their_standard_name():
+    spellings = {
+        "Apache License, Version 2.0": "Apache-2.0", "Apache 2": "Apache-2.0", "The MIT License": "MIT",
+        "The MIT License (MIT)": "MIT", "BSD 2-Clause": "BSD-2-Clause", "BSD 3-Clause": "BSD-3-Clause",
+        "3-Clause BSD License": "BSD-3-Clause", "New BSD": "BSD-3-Clause", "PSF": "PSF-2.0",
+    }
+    for spelling, name in spellings.items():
+        assert lc.installed_licenses([fake_dist("a", spelling)]) == {"a": name}
+
+
+def test_every_spelling_points_to_an_allowed_license():
+    for spelling, name in lc.ALIASES.items():
+        assert spelling == spelling.lower()
+        assert name in lc.ALLOWED
+
+
+def test_a_whole_gnu_license_text_is_bad_even_with_an_mit_classifier():
+    texts = [
+        "GNU GENERAL PUBLIC LICENSE\n   Version 3, 29 June 2007\n" + "Everyone is permitted to copy. " * 20,
+        "GNU LESSER GENERAL PUBLIC LICENSE\n   Version 3, 29 June 2007\n" + "Everyone is permitted to copy. " * 20,
+        "Copyright (C) 2020 Someone\n\nThis program is free software: you can redistribute it and/or modify\n"
+        "it under the terms of the GNU Affero General\nPublic License as published by the Free Software Foundation.",
+    ]
+    for text in texts:
+        for classifiers in ([], ["License :: OSI Approved :: MIT License"]):
+            meta = {"expression": None, "license": text, "classifiers": classifiers}
+            assert lc.judge({"a": lc.license_from_metadata(meta)}) == (["a"], []), text
+
+
+def test_a_text_that_mentions_the_gpl_further_down_still_uses_the_classifier():
+    text = "Mozilla Public License Version 2.0 " + "Definitions. " * 100 + "means the GNU General Public License"
+    meta = {"expression": None, "license": text,
+            "classifiers": ["License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"]}
+    assert lc.license_from_metadata(meta) == "MPL-2.0"
+
+
+def test_packages_without_a_name_are_each_reported():
+    found = lc.installed_licenses([fake_dist(None, "GPL-3.0"), fake_dist(None), fake_dist("a", "MIT")])
+    bad, unknown = lc.judge(found)
+    assert bad == ["package 1 (no name)"]
+    assert unknown == ["package 2 (no name)"]
+    text = lc.build_report(found, bad, unknown)
+    assert "package 1 (no name) (GPL-3.0)" in text
+    assert "package 2 (no name)" in text
