@@ -209,7 +209,23 @@ def cron_gap(crons):
 
 
 CRON_RE = re.compile(r"""^\s*-\s*cron:\s*["']([^"']+)["']""", re.M)
+JOB_GATE_RE = re.compile(r"\n  ([\w-]+):\n    if: ([^\n]+)")
+
+
+def slot_jobs(text):
+    """{cron: [job, ...]} for jobs that run only on one schedule line (the Greeter's stale claims run once a day,
+    inside a workflow that also runs hourly), and the names a hand start may pick (inputs.job's options)."""
+    slots = {}
+    for job, gate in JOB_GATE_RE.findall(text):
+        for cron in re.findall(r"github\.event\.schedule == '([^']+)'", gate):
+            slots.setdefault(cron, []).append(job)
+    m = re.search(r"\n {6}job:\n(?: {8}[^\n]*\n)*? {8}options: \[([^\]]*)\]", text)
+    options = [o.strip() for o in m.group(1).split(",")] if m else []
+    return slots, options
 DRY_RE = re.compile(r"(?i)\bdry[ _-]?run\b|\bdry:")
+# a hand start that is a dry run unless told otherwise (bite's bot.yml): the desk asks for the real run, the same as
+# the timed run it stands in for. Only this exact shape: a boolean input named dry_run.
+LIVE_RE = re.compile(r"\n      dry_run:\n(?:        [^\n]*\n)*?        type: boolean\n")
 OVERDUE_MIN_MINUTES = 180  # under this, GitHub's ordinary cron lateness is no news
 
 
@@ -729,7 +745,7 @@ class Desk(cd.GitHub):
                     continue
                 key = str(wf["id"])
                 hit = crons.get(key)
-                if hit and hit[0] == wf.get("updated_at"):
+                if hit and hit[0] == wf.get("updated_at") and len(hit) >= 6:
                     cache[key] = hit
                 else:
                     import base64
@@ -739,8 +755,11 @@ class Desk(cd.GitHub):
                         continue
                     text = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
                     # a hand start of a robot whose manual run is a dry run would only look like a fix: report it
-                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text),
-                                        "workflow_dispatch" in text and not DRY_RE.search(text)]
+                    slots, options = slot_jobs(text)
+                    live = {"dry_run": "false"} if LIVE_RE.search(text) else None
+                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text), "workflow_dispatch" in text and (
+                        live is not None or not DRY_RE.search(text)), slots, options, live]
+                self.missed_slots(r, wf, hit, now, nudge, rows, fixed)
                 gap = cron_gap(hit[1]) if hit[1] else None
                 if not gap:
                     continue
@@ -750,24 +769,93 @@ class Desk(cd.GitHub):
                     continue
                 last = (runs.get("workflow_runs") or [None])[0]
                 since = minutes(now, parse(last["created_at"])) if last else None
-                if since is not None and since <= max(2 * gap, OVERDUE_MIN_MINUTES):
+                # missed = one whole turn plus GitHub's usual lateness gone by (the watchdog in connabyss used the same
+                # rule before restarts moved here); a frequent robot still gets at least 3 hours
+                wait = max(min(2 * gap, gap + OVERDUE_MIN_MINUTES), OVERDUE_MIN_MINUTES)
+                if since is not None and since <= wait:
                     continue
-                # a new weekly robot hasn't missed anything yet: "never run" counts only once it's had two turns
-                if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= max(
-                        2 * gap, OVERDUE_MIN_MINUTES):
+                # a new robot hasn't missed anything yet: "never run" counts only once it's had its turn
+                if since is None and wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= wait:
                     continue
                 said = "has never run" if since is None else f"last ran {age(since)} ago"
                 what = f"the \"{wf.get('name')}\" robot {said}; its schedule says every {age(gap)}"
                 # only robots due at least daily: a weekly one (CodeQL, scorecard) is reported, since a hand start
                 # could cancel a scan already running; it starts on the branch whose file and history were checked
                 if hit[2] and nudge and gap <= 1440 and self.safely(
-                        f"start {wf.get('name')}", lambda wf=wf: nudge(repo, wf["id"], branch), False):
+                        f"start {wf.get('name')}", lambda wf=wf, hit=hit: nudge(repo, wf["id"], branch, *(
+                            [hit[5]] if len(hit) > 5 and hit[5] else [])), False):
                     fixed.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or "",
                                   what + ", so it started a run itself"))
                     continue
                 rows.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or f"https://github.com/{repo}/actions",
                              what + ". Owner: check-in (start it, or fix its schedule)"))
         return rows, fixed, cache
+
+    def missed_slots(self, r, wf, hit, now, nudge, rows, fixed):
+        """A job that runs on one schedule line of a busier workflow (the Greeter's daily stale claims, its 3-hourly
+        first-reply clock) can miss its slot while the workflow itself runs every hour, so the whole-workflow check
+        never sees it. Each such job is checked on its own: missed when no run in the last turn plus 3 hours really
+        ran it (skipped doesn't count). Then a hand start picks just that job, and only when the workflow offers that
+        exact choice (inputs.job), so nothing else runs twice."""
+        repo, branch = r["full_name"], r.get("default_branch") or "main"
+        slots, options = (hit[3], hit[4]) if len(hit) >= 5 else ({}, [])
+        for cron, jobs in sorted(slots.items()):
+            gap = cron_gap([cron])
+            if not gap or gap < OVERDUE_MIN_MINUTES:  # an hourly slot is the whole-workflow check's job
+                continue
+            window = gap + OVERDUE_MIN_MINUTES
+            if wf.get("created_at") and minutes(now, parse(wf["created_at"])) <= window:
+                continue  # a new robot hasn't had its turn yet
+            for job in jobs:
+                got = self.safely(f"{r['name']} {wf.get('name')} {job} last run",
+                                  lambda job=job: self.job_since(repo, wf["id"], branch, job, now, window), None)
+                if got in (None, "ran", "pending"):  # unknown history is never a miss; a start in flight is enough
+                    continue
+                name, link = f"{r['name']} {wf.get('name')} {job}", wf.get("html_url") or f"https://github.com/{repo}/actions"
+                what = f"the \"{wf.get('name')}\" robot's {job} job hasn't run in {age(window)}; its slot says every {age(gap)}"
+                if got == "skipped":  # it was started by hand and still didn't run: a switch or a gate keeps it off
+                    rows.append((name, link, what + ". A hand start ran but skipped it, so check its off switch "
+                                 "(repo variables) or its if: line. Owner: check-in"))
+                    continue
+                if hit[2] and nudge and job in options and gap <= 1440 and self.safely(
+                        f"start {wf.get('name')} {job}", lambda job=job: nudge(repo, wf["id"], branch, {"job": job}),
+                        False):
+                    fixed.append((name, link, what + ", so it asked GitHub to start just that job (the next hourly "
+                                  "check sees whether it ran)"))
+                    continue
+                rows.append((name, link, what + ". Owner: check-in (start it, or fix its schedule)"))
+
+    def job_since(self, repo, workflow_id, branch, job, now, window):
+        """Whether this job really ran (not skipped) in a timed or hand-started run of the last `window` minutes:
+        "ran", "pending" (a hand start is still queued or running), "skipped" (a hand start ran without it), or
+        "missed". None when the history can't be read in full: missing history is never a miss."""
+        since = (now - timedelta(minutes=window)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state = "missed"
+        for event in ("workflow_dispatch", "schedule"):
+            got = self.call("GET", f"/repos/{repo}/actions/workflows/{workflow_id}/runs?branch={branch}&event={event}"
+                                   f"&created=%3E%3D{since}&per_page=100")
+            if not isinstance(got, dict):
+                return None
+            runs = got.get("workflow_runs") or []
+            if got.get("total_count", len(runs)) > len(runs):  # more than one page: too many to read, so unknown
+                return None
+            for run in runs:
+                if run.get("status") != "completed":
+                    if event == "workflow_dispatch":
+                        state = "pending"
+                    continue
+                done = (self.call("GET", f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs")
+                for j in done or []:
+                    if j.get("name") != job:
+                        continue
+                    if j.get("conclusion") not in (None, "skipped", "cancelled"):
+                        return "ran"
+                    # a hand start where every job skipped: ours was asked for and a switch kept it off (a hand
+                    # start of another job runs that one, so it doesn't count here)
+                    if event == "workflow_dispatch" and state == "missed" and all(
+                            x.get("conclusion") in ("skipped", None) for x in done):
+                        state = "skipped"
+        return state
 
     # ---- robots and slips ----
     def robot_issues(self, fixer=None):
@@ -1039,13 +1127,14 @@ def main(argv=None):
     fix = os.environ.get("FIX_TOKEN")  # the bots app's token: write on the repos it's installed on
     own, other = os.environ.get("GITHUB_TOKEN"), os.environ.get("NUDGE_TOKEN")  # NUDGE: the app with actions write
 
-    def nudge(repo, workflow_id, branch):
-        """Start one run of a robot GitHub's cron skipped. Here with this job's token; elsewhere only if the bots
-        app may run Actions there (no NUDGE_TOKEN: it reports instead)."""
+    def nudge(repo, workflow_id, branch, inputs=None):
+        """Start one run of a robot GitHub's cron skipped (inputs: which job, for a workflow that runs several). Here
+        with this job's token; elsewhere only if the bots app may run Actions there (no NUDGE_TOKEN: it reports)."""
         token = own if repo == HOME else other
         if not token:
             return False
-        Desk(token).call("POST", f"/repos/{repo}/actions/workflows/{workflow_id}/dispatches", {"ref": branch})
+        body = {"ref": branch, **({"inputs": inputs} if inputs else {})}
+        Desk(token).call("POST", f"/repos/{repo}/actions/workflows/{workflow_id}/dispatches", body)
         return True
 
     run(Desk(own), a.full, a.dry, fixer=cd.GitHub(fix, HOME) if fix else None,

@@ -46,6 +46,16 @@ from datetime import datetime, timedelta, timezone
 
 import night_suggest
 
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.append(str(_Path(__file__).resolve().parent.parent / ".github"))  # in the repo; on the PC it sits next to this
+try:
+    from robot_rules import maintainer_spoke  # every robot's shared rule: a person's word beats the robot's (12-12)
+except ImportError:  # an older PC copy without it: say nothing to outside contributors rather than talk over anyone
+    def maintainer_spoke(comments, owner, since=0):
+        return True
+
 SORT_MARK = "<!-- night-shift:outside -->"
 PING_MARK = "<!-- night-shift:ping -->"
 OUR_BOTS = night_suggest.OUR_BOTS | {"dependabot[bot]"}
@@ -420,9 +430,38 @@ def greeted(rows, repo, pr, hours=24, now=None):
                and r.get("when", "") >= since for r in rows)
 
 
+# Checks that judge our own pages and robots (the Ship gate's "look"), not a contributor's code: a red one there is
+# ours to fix, so it's never put on the contributor (bite PR 430, 12-12).
+HOUSE_CHECKS = {"look"}
+
+
+def red_on_main(gh, repo, branch="main"):
+    """Names of checks that are red on the default branch too: those failures are ours, not the contributor's."""
+    try:
+        got = gh.get(f"/repos/{repo}/commits/{branch}/check-runs?per_page=100") or {}
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    return {r.get("name") for r in got.get("check_runs") or [] if r.get("conclusion") in ("failure", "timed_out")}
+
+
 def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
-    """One comment on an outside pull request that needs its author, edited in place; never twice for one commit."""
+    """One comment on an outside pull request that needs its author, edited in place; never twice for one commit.
+    Quiet when a maintainer has spoken since their newest commit (a person's word beats the robot's), when every red
+    check is ours (a house check, or red on main too), and when our robots already used the comment budget."""
     repo, pr = f["repo"], f["pr"]
+    talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
+    if maintainer_spoke(talk, repo.split("/")[0], f.get("pushed") or 0):
+        log(f"night shift: a maintainer has spoken on {repo}#{pr} since its newest commit, so no note")
+        return False
+    state, red = f.get("checks") or ("green", [])
+    if state == "red" and " is red" in verdict["why"]:
+        main = red_on_main(gh, repo, f.get("default_branch") or "main")
+        if main is None:
+            return False  # can't tell whose failure it is: say nothing rather than blame them
+        theirs = [n for n in red if n not in HOUSE_CHECKS and n not in main]
+        if not theirs:
+            return False
+        verdict = {**verdict, "why": f"the check named \"{theirs[0]}\" failed on your newest commit"}
     notes = "".join(f"\n- {n['title']}" + (f" (`{n['file']}`)" if n["file"] else "")
                     for n in (f.get("notes") or [])[:5] if "CodeRabbit" in verdict["why"])
     if notes:
@@ -430,11 +469,12 @@ def outside_note(gh, f, verdict, dry_run, log, stopped=lambda: False):
                  "leave one reply here saying what you fixed and why you skipped any: the reply is what counts, a "
                  "push alone doesn't.")
     why = plain_why(verdict["why"])
-    body = (f"Hi @{f['author']}! Quick heads-up from the bot that sorts the maintainer's pull requests: {why} on "
-            f"`{f['sha'][:7]}`. Nothing is merged while that's open. Once it's sorted, a person reviews it.{notes}\n\n"
-            f"<sub>Plain code on the maintainer's PC, no AI judging your code.</sub>\n\n{SORT_MARK} {f['sha']}")
-    talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
+    body = (f"Hi @{f['author']}! Quick heads-up: {why}. Nothing is merged while that's open. Once it's sorted, "
+            f"a person reviews it.{notes}\n\n(This note comes from a plain script on the maintainer's PC, not an AI.)"
+            f"\n\n{SORT_MARK} {f['sha']}")
     mine = [c for c in talk if SORT_MARK in (c.get("body") or "") and (c.get("user") or {}).get("type") == "Bot"]
+    if not mine and robot_count(talk) >= BUDGET:
+        return False  # the 2-comment budget for a newcomer's pull request is spent
     if mine and f["sha"] in mine[-1]["body"] and why in mine[-1]["body"]:
         return False
     if dry_run:
@@ -475,6 +515,9 @@ def outside_hello(gh, f, verdict, dry_run, log, stopped=lambda: False):
     mark = f"{HELLO_MARK} {verdict['kind']}"
     talk = gh.pages(f"/repos/{repo}/issues/{pr}/comments")
     if any(mark in (c.get("body") or "") for c in talk):
+        return False
+    if maintainer_spoke(talk, repo.split("/")[0], f.get("pushed") or 0):
+        log(f"night shift: a maintainer has spoken on {repo}#{pr} since its newest commit, so no holding reply")
         return False
     welcomed = any("<!-- welcome:first-pr -->" in (c.get("body") or "")  # live, before the log has it; only the
                    and (c.get("user") or {}).get("login") == "github-actions[bot]" for c in talk)  # welcome bot's own
@@ -607,7 +650,8 @@ def run(cfg, st, now, log, gh_for, fixer, stopped, never, owner, testable=lambda
                 elif v["needs"] in ("ch", "claude") and cfg.get("outside_comments", True) and not f["ours"] \
                         and v["bucket"] == "hold":
                     outside_hello(gh, f, v, dry_run, log, stopped)
-                elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green":
+                elif v["bucket"] == "wait" and f.get("stale_review") and f["checks"][0] == "green" and (
+                        f["ours"] or cfg.get("outside_comments", True)):
                     ask_review(gh, f, dry_run, log, stopped)
                 tidy_review_asks(gh, f, dry_run, log, stopped)
             except (urllib.error.URLError, OSError, ValueError, KeyError, PermissionError) as e:
@@ -784,6 +828,8 @@ def nudge(cfg, st, now, log, gh_for, owner, stopped=lambda: False, public=None):
     if not isinstance(done, dict):  # {"repo#pr": last time it was a candidate}; an old list carries over
         done = st["nudged"] = {k: now for k in done or []}
     where = cfg.get("ping_issue") or cfg.get("night_shift_issue") or {}
+    if not cfg.get("outside_comments", True):  # muted (CH 12-12): the Robot manager's daily note lists these instead
+        return out
     for b in held + watched:
         key = f"{b['repo']}#{b['pr']}"
         if key in done:

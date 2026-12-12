@@ -320,3 +320,19 @@ if __name__ == "__main__":
             fn()
             print("ok", name)
     sys.exit(0)
+
+
+def test_muted_robots_send_no_next_issue_note():
+    # CH 12-12 "ok mute": robots say nothing to outside contributors while ROBOTS_QUIET is "true"
+    import os
+    os.environ["ROBOTS_QUIET"] = "true"
+    try:
+        assert run_nudge_everywhere({}) == []
+    finally:
+        os.environ.pop("ROBOTS_QUIET", None)
+
+
+def test_no_next_issue_note_after_a_maintainer_wrote_to_them_after_the_merge():
+    said = {("connabyss/trawl", 49): [{"user": {"login": "connabyss", "type": "User"}, "author_association": "OWNER",
+                                        "created_at": "2026-11-29T00:00:00Z", "body": "Thanks! Want another one?"}]}
+    assert run_nudge_everywhere(said) == []

@@ -8,6 +8,10 @@ Plain code, no AI, no key. The Manager (.github/front_desk.py) uses it every hou
 - repeats(posts): the same robot saying the same thing twice on one item.
 - over_budget(comments): a stranger's pull request gets at most BUDGET comments from our robots. CodeRabbit is
   someone else's robot, so it doesn't count.
+- maintainer_spoke(comments, owner, since): the rule every robot that talks to an outside contributor calls first.
+  Once a maintainer (or check-in, which posts as the owner) has commented on a pull request or issue since its
+  newest commit or event, our robots stay quiet toward the contributor: a person's word beats the robot's, and
+  robot status goes on the Manager's board instead (bite issue 87 and PR 430, 12-12).
 - The team log: log.jsonl on the orphan `team` branch of connabyss/bite, one JSON line per robot post the Manager
   has seen: {"when", "robot", "repo", "item", "kind", "link"}. read_log() and append() read and write it, and
   seen() is the read before a robot posts: did another robot already post this kind of thing on this item lately?
@@ -17,6 +21,8 @@ import json
 import re
 import urllib.error
 from datetime import datetime, timedelta, timezone
+
+from robot_rules import maintainer_spoke  # noqa: F401  (the shared rule lives with every repo's robots)
 
 BRANCH = "team"
 LOG_FILE = "log.jsonl"

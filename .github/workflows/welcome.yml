@@ -64,6 +64,9 @@ env:
   # Insights run in connabyss/connabyss (the marker finds this comment); nobody is ever asked twice.
   ASK: "One question, only if you feel like it: what brought you here? A search, a link, a post, a friend, an AI agent? A few words help me learn how people find this project. Skipping it is totally fine."
   ASK_MARK: "<!-- welcome:asked-door -->"
+  # CH 12-12 "ok mute": no robot hello on an outside contributor's first issue or pull request; check-in's note
+  # in the maintainer's voice is the one that reaches them. The merge thank-you stays. "false" turns hellos back on.
+  ROBOTS_QUIET: "true"
 
 jobs:
   first-issue:
@@ -92,6 +95,7 @@ jobs:
           said=$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
             --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
           if grep -qF "$ASK_MARK" <<<"$said"; then echo "#$NUMBER: already greeted"; exit 0; fi
+          if [ "${ROBOTS_QUIET:-}" = "true" ]; then echo "#$NUMBER: robots are muted toward outside contributors"; exit 0; fi
           body="Hi @$AUTHOR, thanks for opening your first issue on Bite! 🐾 I'll take a look soon.
 
           Questions and ideas are welcome in [Discussions]($DISCUSS) too.
@@ -267,6 +271,7 @@ jobs:
               # a failed lookup posts nothing (no marker), so the next run tries again
               body=$(thank_you "$number" "$author" "$merged" "$title" "$closes") || { echo "#$number: lookup failed, will retry"; continue; }
             elif [ "$state" = "open" ]; then
+              if [ "${ROBOTS_QUIET:-}" = "true" ]; then echo "#$number: robots are muted toward outside contributors"; continue; fi
               if grep -qF -e "$hi_mark" -e "thanks for your first pull request to Bite" <<<"$said"; then continue; fi
               # first-timer = nothing by them here before this PR (later PRs don't count against it)
               issues=$(gh api -X GET search/issues -f q="repo:$REPO author:$author is:issue created:<$created" --jq .total_count)

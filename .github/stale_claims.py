@@ -11,6 +11,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from robot_rules import maintainer_spoke, muted  # noqa: E402  a person's word beats the robot's (12-12)
 
 NUDGE_DAYS = 7
 FREE_DAYS = 10
@@ -43,7 +47,7 @@ def parse(ts):
     return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def decide(events, who, now):
+def decide(events, who, now, owner="connabyss"):
     """What to do about who's claim, from the issue's timeline: (action, days, marker), action None, "nudge" or
     "free". Pure: no network, so the tests can feed it made-up timelines."""
     comments = [e for e in events if e.get("event") == "commented"]
@@ -62,13 +66,20 @@ def decide(events, who, now):
         pr = src.get("pull_request") or {}
         if (e.get("event") == "cross-referenced" and src.get("pull_request")
                 and (parse(src.get("created_at") or "1970-01-01T00:00:00Z") >= since
-                     or (src.get("number") in desk and src.get("state") == "open"))
+                     or (src.get("state") == "open" and (src.get("number") in desk
+                         # opened before a maintainer assigned them by hand (then the desk posts no note of its
+                         # own, trawl PR 173): it counts while it's still being worked on since this claim
+                         or parse(src.get("updated_at") or "1970-01-01T00:00:00Z") >= since)))
                 and (src.get("user") or {}).get("login") == who
                 and (src.get("state") == "open" or pr.get("merged_at"))):
             return None, 0, ""
     # Their own comment after the assignment also counts as still working on it.
     last_word = max([since] + [parse(c["created_at"]) for c in comments
                                if (c.get("user") or c.get("actor") or {}).get("login") == who])
+    # A maintainer's word since then restarts the robot's clock: the robot doesn't talk over a person (12-12).
+    talk = [{**c, "user": c.get("user") or c.get("actor")} for c in comments]
+    if maintainer_spoke(talk, owner, max(last_word, now - dt.timedelta(days=NUDGE_DAYS)).isoformat()):
+        return None, (now - last_word).days, ""
     days = (now - last_word).days
     marker = f"<!-- stale-claims:nudge:{who}:{last_word.date()} -->"
     # Only a nudge the workflow itself posted counts, so nobody can fake one by pasting the marker.
@@ -90,7 +101,7 @@ def check(repo, now, dry):
         n = issue["number"]
         events = list(pages(f"repos/{repo}/issues/{n}/timeline"))
         for who in [a["login"] for a in issue["assignees"]]:
-            what, days, marker = decide(events, who, now)
+            what, days, marker = decide(events, who, now, repo.split("/")[0])
             if what == "free":
                 if not dry:
                     # Look again right before acting: a new comment, pull request or reassignment since the first
@@ -125,6 +136,9 @@ def main():
     if os.environ.get("STARTER_SHELF_OFF", "").lower() == "true":
         print("STARTER_SHELF_OFF is true: doing nothing.")
         return 0
+    if muted():  # robots are quiet toward contributors: say what it would do in the log, post nothing
+        print("robots are muted toward outside contributors (ROBOTS_QUIET): dry run only")
+        dry = True
     repo = os.environ["GITHUB_REPOSITORY"]
     now = parse(os.environ["STALE_NOW"]) if os.environ.get("STALE_NOW") else dt.datetime.now(dt.timezone.utc)
     actions = check(repo, now, dry)

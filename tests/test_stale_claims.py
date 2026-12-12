@@ -152,3 +152,34 @@ if __name__ == "__main__":
 def test_the_footer_names_the_robot_a_stranger_can_find():
     # 12-11: the stale-claims workflow became the Greeter, so the old name would point at nothing
     assert "stale-claims workflow" not in sc.FOOTER and "greeter" in sc.FOOTER
+
+
+def test_an_older_pull_request_a_maintainer_assigned_them_for_counts_while_it_moves():
+    # trawl PR 173: the desk posts no "Taken" note when a maintainer already assigned them, so an open pull request
+    # opened before that assignment counts while it's still being worked on (updated since the claim)
+    moving = pr_event("2026-11-25")
+    moving["source"]["issue"]["updated_at"] = "2026-12-15T00:00:00Z"
+    assert what([moving], 20) is None
+    idle = pr_event("2026-11-25")
+    idle["source"]["issue"]["updated_at"] = "2026-11-26T00:00:00Z"
+    assert what([idle], 20) == "nudge"  # nothing since the claim: the normal rules
+
+
+def test_a_maintainers_word_restarts_the_robots_clock():
+    # 12-12 rule for every robot: no robot talks over a person. A maintainer wrote on day 6, so no nudge on day 8
+    said = {"event": "commented", "actor": {"login": "connabyss", "type": "User"}, "author_association": "OWNER",
+            "body": "How's it going? Happy to help", "created_at": "2026-12-06T00:00:00Z"}
+    assert what([said], 8) is None
+    assert what([said], 14) == "nudge"  # a week after the maintainer's word, the normal rules again
+    bot = {**said, "actor": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE"}
+    assert what([bot], 8) == "nudge"  # a robot's comment is never a maintainer's word
+
+
+def test_muted_robots_only_say_what_they_would_do(monkeypatch):
+    acted = []
+    monkeypatch.setenv("ROBOTS_QUIET", "true")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
+    monkeypatch.delenv("STARTER_SHELF_OFF", raising=False)
+    monkeypatch.setattr(sc, "check", lambda repo, now, dry: acted.append(dry) or [])
+    sc.main()
+    assert acted == [True]
