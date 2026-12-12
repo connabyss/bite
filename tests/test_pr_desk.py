@@ -401,3 +401,27 @@ def test_no_taken_note_when_a_maintainer_already_gave_them_the_issue():
     gh = FakeGH([pr()], {31: issue})
     desk.sweep(gh, "connabyss", NOW)
     assert gh.said.get(31, []) == [] and issue["assignees"] == [{"login": "amy"}]
+
+
+OWNER_SAID = {"user": {"login": "connabyss", "type": "User"}, "author_association": "OWNER",
+              "created_at": "2026-12-19T01:00:00Z", "body": "Thanks! One thing to change: ..."}
+
+
+def test_no_robot_note_once_a_maintainer_is_talking_to_them():
+    # 12-12 rule for every robot (bite PR 430): a person's word beats the robot's
+    gh = FakeGH([pr(title="Update the README", body=TEMPLATE)])
+    gh.said[7] = [dict(OWNER_SAID, id=90)]
+    desk.sweep(gh, "connabyss", NOW)
+    assert note(gh) == [] and ("post", 7) not in gh.log
+    gh = FakeGH([pr()], {31: starter()})
+    gh.said[31] = [dict(OWNER_SAID, id=91)]  # answered on the issue after the pull request opened
+    desk.sweep(gh, "connabyss", NOW)
+    assert [c for c in gh.said[31] if "Taken" in c["body"]] == []
+
+
+def test_muted_robots_post_nothing_and_assign_nobody(monkeypatch):
+    # CH 12-12 "ok mute": the Greeter sets ROBOTS_QUIET while robots stay quiet toward outside contributors
+    monkeypatch.setenv("ROBOTS_QUIET", "true")
+    gh = FakeGH([pr(title="Update the README", body=TEMPLATE)], {31: starter()})
+    desk.sweep(gh, "connabyss", NOW)
+    assert [x for x in gh.log if x[0] in ("post", "edit", "unassign")] == [] and gh.issues[31]["assignees"] == []

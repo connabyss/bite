@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import file_issue  # noqa: E402  every robot opens its issues through the same door
+from robot_rules import maintainer_spoke, muted  # noqa: E402  a person's word beats the robot's (12-12)
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / ".github" / "seats.json").read_text(encoding="utf-8"))
@@ -353,6 +354,9 @@ def nudge(argv):
     if off("nudge"):
         print("SEATS_OFF says nudge is off")
         return 0
+    if muted():
+        print("robots are muted toward outside contributors (ROBOTS_QUIET): no next-issue notes")
+        return 0
     repo = os.environ["GITHUB_REPOSITORY"]
     now = parse(os.environ["SEATS_NOW"]) if os.environ.get("SEATS_NOW") else dt.datetime.now(dt.timezone.utc)
     lo, hi = (now - dt.timedelta(days=14)).date(), (now - dt.timedelta(days=7)).date()
@@ -370,6 +374,9 @@ def nudge(argv):
         if first_merge(merged) != (repo, pr["number"]):
             continue  # not their first merged pull request in any of the repos: that one's run nudges, once
         if nudged_before(merged, lambda r, n: pages(f"repos/{r}/issues/{n}/comments")):
+            continue
+        if maintainer_spoke(list(pages(f"repos/{repo}/issues/{pr['number']}/comments")), OWNER, p["merged_at"]):
+            print(f"#{pr['number']} {login}: a maintainer already wrote to them after the merge, so no robot note")
             continue
         if issues is None:
             issues = list(pages(f"repos/{repo}/issues?state=open&labels={STARTER.replace(' ', '%20')}"))

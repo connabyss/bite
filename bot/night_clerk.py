@@ -1082,6 +1082,9 @@ class Clerk:
 
     def referee(self, repo, pr):
         key, head = f"{repo}#{pr['number']}", pr["head"]["sha"]
+        if not self.cfg.get("outside_comments", True) and (pr.get("user") or {}).get("login", "").lower() != str(
+                self.cfg.get("owner", "")).lower():
+            return False  # muted toward outside contributors (CH 12-12): no robot card on their pull request
         shas = self.state.setdefault("refereed_sha", {})
         talk = self.gh.pages(f"/repos/{repo}/issues/{pr['number']}/comments")
         # its section of the card, never other jobs' text; a card without one may sit beside an older one-job verdict

@@ -1454,3 +1454,15 @@ def test_clearing_never_points_an_old_note_at_a_deleted_card():
     clerk(gh).post_or_edit("connabyss/bite", 7, "", nc.explain_back.MARK)
     assert gh.writes == [("DELETE", "/repos/connabyss/bite/issues/comments/80", None),
                          ("DELETE", "/repos/connabyss/bite/issues/comments/81", None)]
+
+
+def test_muted_night_clerk_puts_no_card_on_an_outside_contributors_pull_request():
+    # CH 12-12 "ok mute": with outside_comments off, nothing from Night Clerk lands on an outsider's pull request
+    def run(login, outside):
+        gh = ReviewGitHub(pulls=[pr(login=login)], files={7: [f("recent.py")]}, reviews=[rabbit_review()],
+                          inline=[copilot_inline()],
+                          comments={7: [{"id": 3, "user": BITE, "updated_at": NEW, "body": "Bite: no test noticed"}]})
+        clerk(gh, RefBrain(), jobs=REF, outside_comments=outside).run()
+        return gh.writes
+    assert run("aaqib", False) == []
+    assert run("connabyss", False)  # the maintainer's own pull request still gets it

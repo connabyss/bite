@@ -1615,8 +1615,9 @@ def test_a_newcomers_pr_with_two_robot_comments_gets_no_third():
     gh = GH({}, comments={f["pr"]: full})
     assert not so.outside_hello(gh, f, v, False, print)  # a courtesy hello waits for room
     assert not [c for c in gh.calls if c[0] in ("POST", "PATCH")]
-    # ... but a note telling the author what to fix still goes out: not every hold shows as a red check
-    assert so.outside_note(gh, f, {"why": "the base branch is wrong", "bucket": "fix"}, False, print)
+    # ... and so does a note telling the author what to fix (12-12, CH: three robot slips on bite PR 430): the
+    # budget holds for every robot; what's wrong shows on the Robot manager's board instead
+    assert not so.outside_note(gh, f, {"why": "the base branch is wrong", "bucket": "fix"}, False, print)
     gh = GH({}, comments={f["pr"]: full[1:]})  # one of ours plus CodeRabbit: room for one more
     assert so.outside_hello(gh, f, v, False, print)
 
@@ -1651,3 +1652,56 @@ def test_a_welcome_posted_minutes_ago_counts_before_the_log_has_it():
     # ... but only the welcome bot's own: anyone can paste the marker into a comment
     fake = [{"id": 2, "user": {"login": "someone", "type": "User"}, "body": "<!-- welcome:first-pr -->"}]
     assert so.outside_hello(GH({}, comments={f["pr"]: fake}), f, so.sort(f, CFG), False, print)
+
+
+def _outside(red, comments=(), main_red=()):
+    class Main(GH):
+        def get(self, path):
+            if "/commits/main/check-runs" in path:
+                return {"check_runs": [{"name": n, "conclusion": "failure"} for n in main_red]}
+            return super().get(path)
+    f = {**facts(author="aaqib", ours=False, checks=("red", list(red))), "pushed": so.stamp("2026-12-12T02:20:00Z")}
+    gh = Main({}, comments={f["pr"]: list(comments)})
+    v = {"why": f"outside contributor: {red[0]} is red", "bucket": "hold"}
+    return gh, f, v
+
+
+def test_no_note_to_a_contributor_once_a_maintainer_spoke_after_their_newest_commit():
+    # 12-12, bite PR 430: check-in told Aaqib the red check was our bug; one minute later Night Clerk told him to fix it
+    said = [{"id": 5, "user": {"login": "connabyss", "type": "User"}, "author_association": "OWNER",
+             "created_at": "2026-12-12T02:35:19Z", "body": "Thanks for this, the red check is our bug"}]
+    gh, f, v = _outside(["test (ubuntu-latest, 3.10)"], said)
+    assert not so.outside_note(gh, f, v, False, print) and gh.calls == []
+    # a maintainer's word from before their newest commit doesn't silence a note about the new commit
+    said[0]["created_at"] = "2026-12-12T02:00:00Z"
+    gh, f, v = _outside(["test (ubuntu-latest, 3.10)"], said)
+    assert so.outside_note(gh, f, v, False, print)
+    # a robot is never a maintainer, even one that says the owner's name
+    bot = [{"id": 6, "user": {"login": "night-clerk-bite[bot]", "type": "Bot"}, "created_at": "2026-12-12T02:40:00Z",
+            "body": "connabyss says hi"}]
+    gh, f, v = _outside(["test (ubuntu-latest, 3.10)"], bot)
+    assert so.outside_note(gh, f, v, False, print)
+
+
+def test_a_red_check_that_is_ours_is_never_put_on_the_contributor():
+    # the Ship gate's "look" judges our own pages; a check red on main is red for everyone
+    for red, main in ((["look"], ()), (["docs"], ("docs",))):
+        gh, f, v = _outside(red, main_red=main)
+        assert not so.outside_note(gh, f, v, False, print) and gh.calls == []
+    # their own red check is still named, in plain words: no board label, no raw commit id in the sentence
+    gh, f, v = _outside(["look", "test (ubuntu-latest, 3.10)"])
+    assert so.outside_note(gh, f, v, False, print)
+    body = gh.calls[0][2]["body"]
+    seen = body.split("<!--")[0]
+    assert 'the check named "test (ubuntu-latest, 3.10)" failed on your newest commit' in seen
+    assert "look" not in seen and SHA[:7] not in seen and "<sub>" not in body
+
+
+def test_muted_night_shift_sends_no_nudge_and_no_review_ask_on_outside_prs():
+    gh = GH({382: pr(382, author="someone")})
+    held = {"repo": REPO, "pr": 382, "title": "ci", "url": "u", "bucket": "hold", "needs": "ch",
+            "why": "touches .github/", "opened": NOW - 2 * 3600, "author": "someone"}
+    st = {"sorted": {"board": [held]}, "issues": {"prs": []}}
+    cfg = {**CFG, "ping_issue": {"repo": REPO, "number": 380}, "outside_comments": False}
+    assert so.nudge(cfg, st, NOW, print, lambda r: gh, "connabyss", lambda: False, OpenPRs()) == []
+    assert gh.calls == []

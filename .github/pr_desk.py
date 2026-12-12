@@ -20,6 +20,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from robot_rules import maintainer_spoke, muted  # noqa: E402  a person's word beats the robot's (12-12)
 
 CHECK = "<!-- pr-desk:check -->"
 END = "<!-- /pr-desk:check -->"  # closes the note when it sits inside the welcome bot's hello
@@ -190,7 +194,7 @@ def friendly_check(gh, pr, owner, now):
     """One note at most. On a first pull request it goes inside the welcome bot's hello (which the welcome bot later
     edits into the thank-you), so a stranger sees one robot comment, not three (fluff audit 12-11)."""
     who = pr["user"]["login"]
-    if pr["user"].get("type") == "Bot" or who == owner or pr.get("state") != "open":
+    if pr["user"].get("type") == "Bot" or who == owner or pr.get("state") != "open" or muted():
         return
     if now - parse(pr["created_at"]) < GRACE:
         return  # give the welcome bot's hello time to land first, so the note can ride along inside it
@@ -209,6 +213,8 @@ def friendly_check(gh, pr, owner, now):
     elif mine:
         if mine[0].get("body") != text:
             gh.edit(mine[0]["id"], text)
+    elif left and maintainer_spoke(said, owner, pr["created_at"]):
+        return  # a maintainer is already talking to them: no new robot note (bite PR 430)
     elif left and hello:
         body = (gh.comment(hello[0]["id"]) or {}).get("body", "")  # read it again right before the edit
         if THANKED in body or HELLO not in body:
@@ -221,8 +227,8 @@ def friendly_check(gh, pr, owner, now):
 
 def claims(gh, pr, state, now):
     who, n = pr["user"]["login"], pr["number"]
-    if pr["user"].get("type") == "Bot":
-        return
+    if pr["user"].get("type") == "Bot" or muted():
+        return  # muted: no claim notes, assignments or releases while robots stay quiet toward contributors
     for ref in fix_refs(pr.get("title"), pr.get("body")):
         if ref == n:
             continue
@@ -263,6 +269,8 @@ def claims(gh, pr, state, now):
         assigned = made or (already and any(ASSIGNED in c["body"] for c in their_other_claims(said, who, n)))
         if already and not assigned:
             continue  # a maintainer already gave it to them (and said so): a "Taken" note is only noise (bite 87)
+        if maintainer_spoke(said, gh.repo.split("/")[0], pr["created_at"]):
+            continue  # a maintainer answered on the issue since this pull request opened: their word stands
         try:
             gh.post(ref, f"{claim_mark(n) + (ASSIGNED if assigned else '')}\nTaken: @{who} is fixing this in #{n}. "
                          f"Looking for one of your own? The other [good first issues]"
