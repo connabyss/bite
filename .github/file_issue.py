@@ -1,6 +1,7 @@
 """Every robot that opens an issue in this repo opens it through here, so the issue list stays short and readable.
 
-- Never twice: an open issue with the same title means nothing new is opened.
+- Never twice: an open robot issue with the same title means nothing new is opened. (A person's issue with that
+  title doesn't block a robot, so nobody can silence a robot by opening a look-alike.)
 - At most CAP (2) open starter issues from robots that nobody has taken yet. A third finding waits until one is
   taken, fixed or closed (the robot finds it again on its next run). Issues for the maintainer have no cap.
 - Each issue says who it's for, in one plain line near the top.
@@ -49,18 +50,24 @@ def robot_starters(issues):
             continue
         if not any((lb.get("name") if isinstance(lb, dict) else lb) == STARTER for lb in i.get("labels") or []):
             continue
-        user = i.get("user") or {}
-        if user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]") \
-                or MARK.format("contributor") in (i.get("body") or ""):
+        if by_robot(i):
             out.append(i)
     return out
 
 
+def by_robot(issue):
+    user = issue.get("user") or {}
+    return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]") \
+        or any(MARK.format(w) in (issue.get("body") or "") for w in WHO)
+
+
 def decide(issues, title, who):
-    """(True, "") when the issue may be opened, else (False, the reason in plain words)."""
+    """(True, "") when the issue may be opened, else (False, the reason in plain words).
+    The limit is checked when a robot files; two robots filing in the same minute can go one over, and a claim
+    that's let go puts its issue back in the count. The next filing waits until the count is under the limit."""
     if who not in WHO:
         raise ValueError(f"who must be one of {sorted(WHO)}, not {who!r}")
-    same = next((i for i in issues if "pull_request" not in i and i.get("state", "open") == "open"
+    same = next((i for i in issues if "pull_request" not in i and i.get("state", "open") == "open" and by_robot(i)
                  and (i.get("title") or "").strip().lower() == title.strip().lower()), None)
     if same:
         return False, f"an open issue already has this title (number {same.get('number')})"
@@ -87,7 +94,10 @@ def open_issue(repo, title, body, labels=(), who="maintainer", get=None, post=No
     get, post = get or gh_get, post or gh_post
     if issues is None:
         issues = []
-        for page in range(1, 6):
+        for page in range(1, 7):
+            if page == 6:  # over 500 open: the count can't be trusted, so file nothing rather than guess
+                note(f"Not opening \"{title}\": the repo has over 500 open issues, too many to count.")
+                return None
             got = get(f"repos/{repo}/issues?state=open&per_page=100&page={page}")
             got = got if isinstance(got, list) else []
             issues += [i for i in got if isinstance(i, dict)]

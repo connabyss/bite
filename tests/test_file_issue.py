@@ -40,9 +40,18 @@ def test_a_third_robot_starter_waits_but_a_persons_or_a_taken_one_does_not_count
     assert fi.decide(two, "A new one", "maintainer") == (True, "")  # a broken thing for the maintainer always goes in
 
 
-def test_the_same_title_is_never_opened_twice():
+def test_the_same_title_is_never_opened_twice_but_a_persons_look_alike_does_not_block_a_robot():
     ok, why = fi.decide([bot_starter(7, title="Fix the docs robot")], "fix the docs robot ", "maintainer")
     assert not ok and "number 7" in why
+    person = bot_starter(7, title="Fix the docs robot", user={"login": "someone", "type": "User"})
+    assert fi.decide([person], "Fix the docs robot", "maintainer") == (True, "")
+
+
+def test_too_many_open_issues_to_count_files_nothing():
+    posts = []
+    full = [{"number": n, "title": f"t{n}", "state": "open"} for n in range(100)]
+    assert fi.open_issue("o/r", "New", "b", (), "maintainer", get=lambda path: full,
+                         post=lambda p, d: posts.append(d)) is None and posts == []
 
 
 def test_a_held_issue_posts_nothing_and_says_why_in_the_run_summary(tmp_path, monkeypatch):
@@ -86,14 +95,19 @@ def test_the_tech_debt_scout_holds_its_issue_when_two_robot_starters_wait(monkey
 NOT_FINDINGS = {
     ".github/front_desk.py": "the robot manager's own board issue",
     ".github/night-shift/night_shift.py": "a copy of the night-shift kit, kept as its upstream wrote it",
-    ".github/welcome_keeper.py": "one report about pinned Discussions, rewritten in place",
     ".github/stranger_sweep.py": "folded into the robot manager's board",
     "bot/hunt_status.py": "the a(13) hunt's live log, a showcase",
     "bot/scout.py": "a weekly OEIS showcase post",
     "bot/siege_house.py": "a game post",
     "bot/welcome.py": "a one-time hello on someone else's repo that installed the Bite app",
 }
-CREATES = re.compile(r"""(POST|post)\b[^\n]{0,60}/issues["'`]|/issues["'`], *(data=|\{)|gh issue create""")
+CREATES = re.compile(r"""(POST|post)\b[^\n]{0,60}/issues["'`]|/issues["'`], *(data=|\{|"-X", *"POST")|gh issue create""")
+# Shell steps that open a maintainer issue with gh directly. Each already finds its own open issue first and
+# prints the who-it's-for line; a new one must be added here on purpose, with its reason.
+DIRECT = {
+    ".github/workflows/fuzz.yml": "one crash issue at a time, found by its label",
+    ".github/workflows/findability.yml": "one README issue, found by its label and marker, edited in place",
+}
 
 
 def test_every_robot_that_files_an_issue_goes_through_the_one_door():
@@ -105,7 +119,7 @@ def test_every_robot_that_files_an_issue_goes_through_the_one_door():
         text = path.read_text(encoding="utf-8")
         if not CREATES.search(text):
             continue
-        if "file_issue" in text or fi.WHO["maintainer"] in text:
+        if "file_issue" in text or (rel in DIRECT and fi.WHO["maintainer"] in text):
             continue
         loose.append(rel)
     assert loose == []
