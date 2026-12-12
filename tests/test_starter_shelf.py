@@ -312,3 +312,10 @@ def test_shelf_waits_when_two_robot_starters_are_already_untaken(tmp_path):
     c.shelf_all(ss.TRAWL, clone_for=lambda r: repo(tmp_path))
     (path, data), = c.gh.writes
     assert "**Who this is for:**" in data["body"]
+
+
+def test_a_pc_copy_without_file_issue_keeps_running_and_only_the_shelf_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(nc, "file_issue", None)
+    c, logs = clerk(tmp_path, [starter(1)], [PERFECT])
+    c.shelf_all(ss.TRAWL, clone_for=lambda r: repo(tmp_path))
+    assert c.gh.writes == [] and any("file_issue.py" in line for line in logs)

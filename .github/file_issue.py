@@ -56,9 +56,9 @@ def robot_starters(issues):
 
 
 def by_robot(issue):
+    """Opened by a robot account. Only the author counts: anyone can paste the robot mark into an issue body."""
     user = issue.get("user") or {}
-    return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]") \
-        or any(MARK.format(w) in (issue.get("body") or "") for w in WHO)
+    return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]")
 
 
 def decide(issues, title, who):

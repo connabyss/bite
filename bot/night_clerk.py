@@ -57,7 +57,10 @@ import ch_sim  # noqa: E402  (lives next to this file)
 import hiring  # noqa: E402  (lives next to this file)
 import scout  # noqa: E402  (lives next to this file)
 sys.path.append(str(Path(__file__).resolve().parent.parent / ".github"))  # in the repo; on the PC it sits next to this file
-import file_issue  # noqa: E402  every robot opens its issues through the same rules
+try:
+    import file_issue  # noqa: E402  every robot opens its issues through the same rules
+except ImportError:  # an older PC copy without it: every other job still runs, only the starter shelf waits
+    file_issue = None
 
 HERE = Path(__file__).resolve().parent
 API = "https://api.github.com"
@@ -1255,6 +1258,9 @@ class Clerk:
             return
         if len(starter_shelf.unassigned_starters([i for i in issues if i.get("state") == "open"])) \
                 >= starter_shelf.KEEP_OPEN:
+            return
+        if file_issue is None:
+            self.log(f"{repo}: file_issue.py isn't next to night_clerk.py, so the starter shelf waits")
             return
         # the rule every robot shares: at most file_issue.CAP robot starter issues open and untaken per repo
         if len(file_issue.robot_starters([i for i in issues if i.get("state") == "open"])) >= file_issue.CAP:

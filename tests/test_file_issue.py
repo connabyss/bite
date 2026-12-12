@@ -35,7 +35,9 @@ def test_a_third_robot_starter_waits_but_a_persons_or_a_taken_one_does_not_count
     taken = [bot_starter(1), bot_starter(2, assignees=[{"login": "someone"}])]
     person = [bot_starter(1), bot_starter(2, user={"login": "connabyss", "type": "User"})]
     game = [bot_starter(1), bot_starter(2, labels=[{"name": "fresh-catch"}])]
-    for issues in (taken, person, game):
+    pasted = [bot_starter(1), bot_starter(2, user={"login": "someone", "type": "User"},
+                                         body=fi.MARK.format("contributor"))]  # a pasted mark isn't a robot
+    for issues in (taken, person, game, pasted):
         assert fi.decide(issues, "A new one", "contributor") == (True, "")
     assert fi.decide(two, "A new one", "maintainer") == (True, "")  # a broken thing for the maintainer always goes in
 
