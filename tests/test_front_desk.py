@@ -1086,8 +1086,14 @@ def test_a_new_ring_deletes_only_the_desks_own_old_rings():
     assert sorted(p for m, p in calls if m == "DELETE") == [f"/repos/{fd.ROOM}/issues/comments/{i}" for i in (1, 2)]
     # CodeRabbit on PR 450: a ring with only rows to tidy keeps the older rings, which may hold a wait still open
     calls.clear()
-    desk.ring(6, [fd.NOBODY, "", "Low priority, Claude's to tidy:", "- a row"], "board", fd.ROOM)
-    assert [m for m, _p in calls] == ["POST"]
+    posted = []
+    desk.call = lambda method, path, body=None: calls.append((method, path)) or posted.append(body)
+    old.append({"id": 5, "body": fd.RING_MARK + "\n" + fd.TIDY_HEAD + ":\n- old row", "user": {"login": "connabyss-bots[bot]"}})
+    desk.ring(6, [fd.NOBODY, "", fd.TIDY_HEAD + ":", "- a row"], "board", fd.ROOM)
+    assert calls == [("POST", f"/repos/{fd.ROOM}/issues/6/comments"),
+                     ("DELETE", f"/repos/{fd.ROOM}/issues/comments/5")]  # only the older tidy-only ring goes
+    text = posted[0]["body"]  # no "Someone is waiting on us" over "Nobody is waiting" (first live ring, 12-12)
+    assert "waiting" not in text and text.split("\n")[1].startswith("Low priority")
 
 
 def test_a_slip_marked_tidied_in_the_room_leaves_the_board_and_a_newer_one_comes_back():
