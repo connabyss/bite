@@ -391,3 +391,13 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"ok: pr desk, {len(tests)} checks")
+
+
+def test_no_taken_note_when_a_maintainer_already_gave_them_the_issue():
+    # 12-12, bite issue 87: check-in assigned and welcomed a contributor, then their pull request got a robot
+    # "Taken: ... is fixing this" on top: noise aimed at someone already greeted
+    issue = starter()
+    issue["assignees"] = [{"login": "amy"}]
+    gh = FakeGH([pr()], {31: issue})
+    desk.sweep(gh, "connabyss", NOW)
+    assert gh.said.get(31, []) == [] and issue["assignees"] == [{"login": "amy"}]

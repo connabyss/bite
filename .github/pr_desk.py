@@ -261,6 +261,8 @@ def claims(gh, pr, state, now):
         made = not already and gh.assign(ref, who)
         # a second pull request for the same issue shares the desk's assignment, so it ends with the last one
         assigned = made or (already and any(ASSIGNED in c["body"] for c in their_other_claims(said, who, n)))
+        if already and not assigned:
+            continue  # a maintainer already gave it to them (and said so): a "Taken" note is only noise (bite 87)
         try:
             gh.post(ref, f"{claim_mark(n) + (ASSIGNED if assigned else '')}\nTaken: @{who} is fixing this in #{n}. "
                          f"Looking for one of your own? The other [good first issues]"
