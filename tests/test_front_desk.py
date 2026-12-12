@@ -889,3 +889,22 @@ def test_a_robot_whose_hand_start_is_a_dry_run_by_default_is_started_for_real():
     rows, fixed, _ = Fake(None).overdue([{"name": "bite", "full_name": fd.HOME}], NOW, {},
                                         lambda r, w, b, inputs=None: started.append(inputs) or True)
     assert started == [{"dry_run": "false"}] and rows == [] and "started a run itself" in fixed[0][2]
+
+
+def test_a_game_issue_is_not_someone_waiting_and_the_room_is_never_searched():
+    # 12-12: Fresh Catch's daily challenge (trawl 175) showed as "nobody has picked it up" 4 minutes after it opened
+    game = {"user": {"login": "github-actions[bot]"}, "state": "open", "labels": [{"name": "fresh-catch"}],
+            "title": "Fresh Catch 2026-12-12-1: out-fish the robot",
+            "created_at": at(4).strftime("%Y-%m-%dT%H:%M:%SZ"), "body": "Today's sequence"}
+    assert not fd.robot_opened(game, NOW) and fd.robot_opened(dict(game, labels=[]), NOW)
+
+    class Reader(fd.Desk):
+        def __init__(self):
+            self.asked = []
+
+        def pages(self, path, cap=5, strict=False):
+            self.asked.append(path)
+            return []
+    desk = Reader()
+    desk.search("user:connabyss is:issue is:open")
+    assert "-repo%3Aconnabyss/robot-room" in desk.asked[0]  # its board and nightly notes never count as waits

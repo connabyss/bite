@@ -20,13 +20,13 @@ EYE, WHITE, DIM, SWEAT = (22, 14, 26), (255, 255, 255), (127, 174, 152), (150, 2
 VISIT, VISIT2 = (120, 150, 170), (80, 104, 122)
 INK = (196, 214, 205)
 
-STATES = ("busy", "asleep", "late", "broke")
+STATES = ("busy", "asleep", "late", "broke", "nodata")
 COLS = (4, 46, 88, 130)      # desk x, two rows of four
 ROWS = (38, 72)
 
 # 3x5 capitals, enough for the crew names
 FONT = {
-    "A": "010101111101101", "B": "110101110101110", "C": "011100100100011", "D": "110101101101110",
+    "A": "010101111101101", "B": "110101110101110", "C": "011100100100011", "D": "110101101101110", "?": "110001010000010", "d": "001001111101111", "h": "100100111101101", "-": "000000111000000",
     "E": "111100110100111", "F": "111100110100100", "G": "011100101101011", "H": "101101111101101",
     "I": "111010010010111", "K": "101101110101101", "L": "100100100100111", "M": "1000111011101011000110001",
     "N": "110101101101101", "O": "010101101101010", "P": "110101110100100", "R": "110101110101101",
@@ -53,8 +53,8 @@ class Pic:
                 self.px[y][x] = c
 
     def text(self, x, y, s, c=INK):
-        for ch in s.upper():
-            bits = FONT.get(ch, FONT[" "])
+        for ch in s:
+            bits = FONT.get(ch) or FONT.get(ch.upper(), FONT[" "])  # "d" and "h" have their own shapes
             w = len(bits) // 5  # 3 wide, or 5 for W and M
             for i, b in enumerate(bits):
                 if b == "1":
@@ -78,7 +78,7 @@ class Pic:
 
 
 def text_width(s):
-    return sum(len(FONT.get(ch, FONT[" "])) // 5 + 1 for ch in s.upper()) - 1
+    return sum(len(FONT.get(ch) or FONT.get(ch.upper(), FONT[" "])) // 5 + 1 for ch in s) - 1
 
 
 PAL = {"o": OUT, "p": CRAB, "P": CRAB2, "q": CRAB3, "r": LEG, "k": EYE, "w": WHITE, "c": CASE, "C": CASE2}
@@ -122,6 +122,8 @@ def bubble(p, x, y, mark, c):
     if mark == "!":
         p.rect(x + 3, y + 1, x + 3, y + 4, ink)
         p.set(x + 3, y + 6, ink)
+    elif mark == "?":
+        p.text(x + 2, y + 1, "?", ink)
     else:
         for yy, row in enumerate(Z):
             for xx, b in enumerate(row):
@@ -143,7 +145,11 @@ def desk(p, x, y, name, state, shell=0):
     """One crew: crab behind a desk with a monitor; the name under it."""
     body, dark, light = SHELLS[shell % len(SHELLS)]
     pal = {**PAL, "p": body, "P": dark, "q": light}
-    if state == "broke":
+    if state not in STATES:
+        state = "broke"  # a state word we don't know is never shown as fine
+    if state == "nodata":
+        bubble(p, x + 30, y - 4, "?", DIM)  # nobody at the desk: the manager couldn't read these robots
+    elif state == "broke":
         p.sprite(x + 12, y + 4, CRAB_HIDE, pal)
         bubble(p, x + 30, y - 4, "!", RED)
     elif state == "asleep":
@@ -163,7 +169,7 @@ def desk(p, x, y, name, state, shell=0):
     p.rect(x + 1, y + 1, x + 9, y + 8, CASE)
     p.rect(x + 9, y + 2, x + 9, y + 8, CASE2)
     p.rect(x + 4, y + 9, x + 6, y + 9, CASE2)
-    screen = {"busy": MINT, "asleep": SCR, "late": AMBER, "broke": RED}[state]
+    screen = {"busy": MINT, "asleep": SCR, "late": AMBER, "broke": RED, "nodata": SCR}[state]
     p.rect(x + 2, y + 2, x + 8, y + 7, SCR if state != "broke" else (90, 20, 32))
     if state == "busy":
         for i, ln in enumerate((5, 3, 6, 2)):
@@ -177,8 +183,8 @@ def desk(p, x, y, name, state, shell=0):
         for k in range(5):
             p.set(x + 3 + k, y + 3 + k * 4 // 5, screen)
             p.set(x + 7 - k, y + 3 + k * 4 // 5, screen)
-    p.set(x + 8, y + 8, {"busy": MINT, "asleep": (40, 70, 56), "late": AMBER, "broke": RED}[state])  # power light
-    p.text(x + (32 - text_width(name)) // 2, y + 21, name, RED if state == "broke" else INK)
+    p.set(x + 8, y + 8, {"busy": MINT, "asleep": (40, 70, 56), "late": AMBER, "broke": RED, "nodata": OUT}[state])  # power light
+    p.text(x + (32 - text_width(name)) // 2, y + 21, name, {"broke": RED, "late": AMBER, "nodata": DIM}.get(state, INK))
 
 
 MANAGER = [
@@ -194,15 +200,27 @@ MANAGER = [
 ]
 
 
-def manager(p, x, y, state="busy"):
+def manager(p, x, y, state="busy", age=0.0):
+    """The manager. state: the worst of its own robots. age: hours since it last read everything; over half an
+    hour it's asleep at its desk and its label says how old the picture is. age None: it couldn't read at all."""
     p.sprite(x, y, MANAGER, PAL)
-    if state in ("late", "broke"):  # one of the manager's own robots is in trouble
-        bubble(p, x - 9, y - 6, "!", AMBER if state == "late" else RED)
+    if age is None:
+        bubble(p, x + 18, y - 6, "?", RED)
+    elif age > 0.5:
+        bubble(p, x + 18, y - 6, "Z", DIM)
+    elif state in ("late", "broke") or state not in STATES:  # one of the manager's own robots is in trouble
+        bubble(p, x + 18, y - 6, "!", AMBER if state == "late" else RED)
     p.rect(x + 11, y + 2, x + 16, y + 9, CASE)  # clipboard
     p.rect(x + 13, y + 1, x + 14, y + 2, CASE2)
     for i in range(3):
         p.rect(x + 12, y + 4 + i * 2, x + 15, y + 4 + i * 2, CASE2)
-    p.text(x - 7, y + 12, "MANAGER", INK)
+    if age is None:
+        p.text(x - 7, y + 12, "NO DATA", RED)
+    elif age > 0.5:
+        old = f"{int(age)}H OLD" if age < 48 else f"{min(int(age // 24), 99)}D OLD"
+        p.text(x + 8 - text_width(old) // 2, y + 12, old, AMBER)
+    else:
+        p.text(x - 7, y + 12, "MANAGER", INK)
 
 
 GUEST = ["..ooo..", ".ohhho.", "ohwhwho", "ohhhhho", ".ohhho.", "..ooo..", ".ovvvo.", "ovvvvvo"]
@@ -216,6 +234,10 @@ def your_desk(p, x, y, needs):
     p.rect(x + 1, y + 12, x + 40, y + 16, DESK2)
     p.rect(x + 2, y + 17, x + 3, y + 19, DESK2)
     p.rect(x + 38, y + 17, x + 39, y + 19, DESK2)
+    if needs is None:  # the manager couldn't read: never say "all clear"
+        p.text(x + (42 - text_width("YOU: ?")) // 2, y + 21, "YOU: ?", RED)
+        return
+    needs = max(0, needs)
     if needs:
         for k in range(min(needs, 3)):  # a short stack of glowing tickets
             tx, ty = x + 8 + k * 9, y + 1 - (k % 2)
@@ -233,90 +255,117 @@ def your_desk(p, x, y, needs):
     p.text(x + (42 - text_width(label)) // 2, y + 21, label, AMBER if needs else MINT)
 
 
-def doorway(p, x0, guests):
-    """Whoever is waiting on a reply from us. guests: [(number, hours waited)], or bare numbers. The three who
-    waited longest stand in the doorway, oldest first, each with how long they've waited on a tag ("5H", "2D";
-    amber after a day). More than three: the line spills out the door and a "+N" sign says how many more. Their
-    numbers and links are in the text under the picture."""
-    guests = [g if isinstance(g, (tuple, list)) else (g, 0) for g in guests]
-    guests.sort(key=lambda g: -(g[1] or 0))
+def doorway(p, x0, guests, known=True):
+    """Whoever is waiting on a reply from us. guests: [(number, hours waited)]; hours None = not known. The three
+    who waited longest stand in the doorway, oldest first (not known counts as oldest), each with how long on a
+    tag ("5h", "2d", "?"; amber from a day). Past three, up to two more stand outside the door and a "+N" sign
+    counts the rest, so every person is either drawn or in N. Numbers and links are in the text under it."""
+    guests = [g if isinstance(g, (tuple, list)) else (g, None) for g in guests]
+    guests.sort(key=lambda g: -(1e9 if g[1] is None else g[1]))
     p.rect(x0, 2, x0 + 47, 29, (14, 20, 16))
     p.rect(x0, 0, x0 + 47, 1, CASE2)
     p.rect(x0, 0, x0 + 1, 29, CASE2)
     p.rect(x0 + 46, 0, x0 + 47, 29, CASE2)
-    for i, (tag, hours) in enumerate(guests[:3]):
-        hours = hours or 0
-        tag = f"{min(int(hours // 24), 99)}D" if hours >= 24 else f"{int(hours)}H"
+    for i, (_, hours) in enumerate(guests[:3]):
+        tag = wait_tag(hours)
         gx = x0 + 3 + i * 15 + (13 - text_width(tag)) // 2
         p.sprite(x0 + 6 + i * 15, 10, GUEST, GPAL)
-        late = hours > 24
+        late = hours is None or hours >= 24
         p.rect(gx - 1, 20, gx + text_width(tag), 26, AMBER if late else CASE3)
         p.text(gx, 21, tag, OUT if late else EYE)
-    extra = len(guests) - 3
-    if extra > 0:
-        for k in range(min(extra, 2)):  # the line spills out the door, toward the manager
-            p.sprite(x0 - 10 - k * 9, 18 + k, GUEST, GPAL)
-        sign = f"+{extra}"
+    outside = guests[3:5]
+    for k in range(len(outside)):  # the line spills out the door, toward the manager
+        p.sprite(x0 - 10 - k * 9, 18 + k, GUEST, GPAL)
+    rest = len(guests) - 3 - len(outside)
+    if rest > 0:
+        sign = f"+{rest}"
         sx = x0 - 4 - text_width(sign)
         p.rect(sx - 1, 4, sx + text_width(sign), 10, AMBER)
         p.text(sx, 5, sign, OUT)
-    label = "PEOPLE WAITING" if guests else "NOBODY WAITING"
-    p.text(min(x0 + (48 - text_width(label)) // 2, W - 1 - text_width(label)), 31, label, INK if guests else DIM)
+    label = f"WAITING: {len(guests)}" if known else "WAITING: ?"
+    p.text(x0 + (48 - text_width(label)) // 2, 31, label, INK if guests else DIM)
+
+
+def wait_tag(hours):
+    """How long someone has waited, in 3 letters at most: "5h", "2d", "?" when not known, "99+" past 99 days."""
+    if hours is None:
+        return "?"
+    if hours < 24:
+        return f"{int(hours)}h"
+    days = int(hours // 24)
+    return f"{days}d" if days < 100 else "99+"
+
 
 # Every robot job sits at exactly one desk (CH 12-12: "what if one breaks that isn't there"). A workflow file name
 # counts in every repo it's in; Night Clerk's jobs on the PC are "clerk:<job>". A job that isn't listed here still
 # gets watched: it lands on the manager's desk as "not on a desk yet", so nothing goes unseen.
 DESKS = {
-    "GREETER": "Says hello and thanks to people (muted for outside contributors)",
-    "CHECKS": "Tests, safety scans and the checks on every pull request",
-    "DOCS": "Keeps READMEs and docs readable",
+    "GREETER": "Talks to people: hellos, thanks, labels, outreach (muted for outside contributors)",
+    "CHECKS": "Tests, safety scans, code starter issues and the checks on every pull request",
+    "DOCS": "Keeps READMEs, docs and listings readable and right",
     "PAGES": "Builds the pictures, pages and games people look at",
     "RELEASES": "Ships new versions",
-    "CLERK": "Night Clerk, on CH's PC",
-    "MANAGER": "Watches every other robot and writes the board",
+    "CLERK": "Night Clerk's night shift on CH's PC: sorts pull requests, files starter issues",
+    "MANAGER": "Watches every other robot, restarts missed ones and writes the board",
 }
+# GitHub's own robots (no workflow file) are "github:<name>", from their dynamic/... path; see job_name().
 JOBS = {
     "GREETER": "welcome.yml welcome-keeper.yml doorbell.yml bot.yml clerk:label clerk:teammate clerk:trawl_teammate",
     "CHECKS": "tests.yml test.yml codeql.yml scorecard.yml ship-gate.yml dependabot-auto-merge.yml links.yml "
-              "fuzz.yml self-check.yml bite.yml readme-smoke.yml flaky-hunter.yml room-phone.yml",
-    "DOCS": "docs-keeper.yml copy-desk.yml findability.yml stranger-sweep.yml tech-debt-scout.yml clerk:explain_back",
+              "fuzz.yml self-check.yml bite.yml readme-smoke.yml flaky-hunter.yml room-phone.yml lessons.yml "
+              "tech-debt-scout.yml github:dependabot-updates github:dependency-graph github:codeql",
+    "DOCS": "docs-keeper.yml copy-desk.yml findability.yml stranger-sweep.yml desk.yml clerk:explain_back",
     "PAGES": "pages.yml playground.yml speed.yml fresh-catch.yml demos.yml rosetta.yml census.yml siege.yml art.yml "
              "fan-radar.yml insights.yml refresh.yml room.yml wall.yml company.yml repairs.yml sitemap.yml "
-             "lessons.yml clerk:siege clerk:hunt",
+             "clerk:siege clerk:hunt github:pages-build-deployment",
     "RELEASES": "publish.yml release.yml release-drafter.yml sign.yml",
-    "CLERK": "clerk:night_shift clerk:night_sort clerk:shelf clerk:scout clerk:wake",
-    "MANAGER": "front-desk.yml watchdog.yml heartbeat.yml desk.yml room-issue.yml",
+    "CLERK": "clerk:night_shift clerk:night_sort clerk:shelf clerk:scout",
+    "MANAGER": "front-desk.yml watchdog.yml heartbeat.yml room-issue.yml clerk:wake",
 }
 DESK_OF = {job: desk for desk, jobs in JOBS.items() for job in jobs.split()}
-WORST = {"broke": 3, "late": 2, "busy": 1, "asleep": 0}
+WORST = {"broke": 4, "late": 3, "busy": 1, "asleep": 0}
+
+
+def job_name(path):
+    """A workflow's job name for JOBS: ".github/workflows/x.yml" -> "x.yml"; GitHub's own
+    "dynamic/dependabot/dependabot-updates" -> "github:dependabot-updates"."""
+    name = path.rstrip("/").split("/")[-1]
+    return f"github:{name}" if path.startswith("dynamic/") else name
 
 
 def sort_robots(rows):
     """rows: [(repo, job, state, url)] for EVERY robot the manager read this pass, not just the ones shown.
-    Returns (crews, trouble): crews = [(desk, worst state of its jobs)] for draw(), the manager's own desk left
-    out (it's the sprite in the middle); trouble = [(desk, repo, job, state, url)] for each late or broken job,
-    to list under the picture by name with a link to its run. A job not in JOBS goes on the manager's desk."""
-    worst, trouble = {d: "asleep" for d in DESKS}, []
+    Returns (crews, boss, trouble):
+    - crews = [(desk, worst state of its jobs)] for draw(), 6 desks; a desk with no rows is "nodata";
+    - boss = the worst state of the manager's own desk (where jobs not in JOBS land too);
+    - trouble = [(desk, repo, job, state, url)] for each late or broken job, any state word we don't know
+      (counted as broke), and any job not on a desk, worst first, to list under the picture by name with a link."""
+    worst, trouble = {d: "nodata" for d in DESKS}, []
     for repo, job, state, url in rows:
         desk = DESK_OF.get(job, "MANAGER")
-        if WORST.get(state, 0) > WORST[worst[desk]]:
+        if state not in WORST:
+            state = "broke"
+        if worst[desk] == "nodata" or WORST[state] > WORST[worst[desk]]:
             worst[desk] = state
         if state in ("late", "broke") or job not in DESK_OF:
             trouble.append((desk, repo, job if job in DESK_OF else f"{job} (not on a desk yet)", state, url))
-    trouble.sort(key=lambda t: -WORST.get(t[3], 0))
-    return [(d, worst[d]) for d in DESKS if d != "MANAGER"], trouble
+    trouble.sort(key=lambda t: -WORST[t[3]])
+    return [(d, worst[d]) for d in DESKS if d != "MANAGER"], worst["MANAGER"], trouble
 
 
-def draw(crews, guests=(), needs=0, boss="busy"):
+def draw(crews, guests=(), needs=0, boss="busy", age=0.0):
     """crews: [(desk, state)] from sort_robots(), 6 desks. guests: see doorway(). needs: how many things only CH
-    can do. boss: the worst state of the manager's own robots."""
+    can do. boss: the worst state of the manager's own robots. age: hours since the manager last read
+    everything (None: it couldn't). Exactly 6 desks."""
+    if len(crews) != 6:
+        raise ValueError(f"the office has 6 desks, got {len(crews)}")
     p = Pic()
     for y in range(H):
         for x in range(W):
             p.px[y][x] = FLOOR2 if ((x // 8) + (y // 8)) % 2 else FLOOR
-    your_desk(p, 4, 8, needs)
-    manager(p, 56, 16, boss)
-    doorway(p, 100, list(guests))
-    for i, (name, state) in enumerate(crews[:6]):
-        desk(p, 4 + (i % 3) * 49, 50 + (i // 3) * 31, name, state if state in STATES else "asleep", i)
+    your_desk(p, 4, 8, None if age is None else needs)
+    manager(p, 56, 16, boss, age)
+    doorway(p, 100, list(guests), known=age is not None)
+    for i, (name, state) in enumerate(crews):
+        desk(p, 4 + (i % 3) * 49, 50 + (i // 3) * 31, name, state, i)
     return p

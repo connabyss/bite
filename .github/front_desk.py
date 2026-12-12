@@ -135,6 +135,13 @@ def is_outside(login):
 # robot issues that are logs a robot keeps editing, not asks: nobody needs to pick them up (12-11, the night shift
 # kit trial's report sat at the top of the board in all three repos)
 QUIET_TITLES = {"Night shift report (kit trial)"}
+# robot issues that are games for people to play, not asks (12-12: Fresh Catch's daily challenge showed as
+# "nobody has picked it up" 4 minutes after it opened)
+QUIET_LABELS = {"fresh-catch"}
+
+
+def quiet_label(item):
+    return any((lab.get("name") if isinstance(lab, dict) else lab) in QUIET_LABELS for lab in item.get("labels") or [])
 
 
 def robot_opened(item, now):
@@ -143,7 +150,7 @@ def robot_opened(item, now):
     itself is left out."""
     who = (item.get("user") or {}).get("login")
     return (is_bot(who) and not item.get("pull_request") and item.get("state") == "open"
-            and item.get("title") != TITLE and item.get("title") not in OLD_TITLES and item.get("title") not in QUIET_TITLES and minutes(now, parse(item["created_at"])) <= RING_WITHIN_HOURS * 60)
+            and item.get("title") != TITLE and item.get("title") not in OLD_TITLES and item.get("title") not in QUIET_TITLES and not quiet_label(item) and minutes(now, parse(item["created_at"])) <= RING_WITHIN_HOURS * 60)
 
 
 def last_word(posts, closed=False, closed_at=None, close_answers=True):
@@ -536,7 +543,9 @@ class Desk(cd.GitHub):
                 and r["name"] not in SKIP_REPOS]
 
     def search(self, q):
+        """Issues and PRs across CH's repos, never the private robot room's own board and notes."""
         from urllib.parse import quote
+        q = f"{q} -repo:{ROOM}"
         return self.pages(f"/search/issues?q={quote(q)}&sort=updated&order=desc", cap=3)
 
     # ---- waiting ----
@@ -883,6 +892,7 @@ class Desk(cd.GitHub):
                 rows.append((label, i["html_url"], f"\"{i['title'][:60]}\" is assigned to CH and says only he can "
                              "do it. Owner: CH"))
             elif (i.get("user") or {}).get("login") in ROBOTS and i.get("created_at", "") <= six_ago \
+                    and not quiet_label(i) \
                     and ns.sort_issue(repo, i, {})[0] == "ch":  # what Night Clerk's 10 PM ping used to bring him
                 why = ns.sort_issue(repo, i, {})[1]
                 why = {"labeled for you": "is labeled for CH",
