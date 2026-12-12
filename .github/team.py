@@ -19,10 +19,13 @@ Plain code, no AI, no key. The Manager (.github/front_desk.py) uses it every hou
 import base64
 import json
 import re
+import sys
 import urllib.error
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from robot_rules import maintainer_spoke  # noqa: F401  (the shared rule lives with every repo's robots)
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # loaded by path from tests too, not only as a script
+from robot_rules import maintainer_spoke  # noqa: E402,F401  (the shared rule lives with every repo's robots)
 
 BRANCH = "team"
 LOG_FILE = "log.jsonl"

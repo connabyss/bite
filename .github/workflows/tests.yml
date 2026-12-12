@@ -73,3 +73,16 @@ jobs:
           python -m coverage report --skip-covered
           python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
 
+
+  # undoing the robot room move while the Robot manager runs would rebuild its board in public (.github/room_guard.py)
+  room-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          FRONT_DESK_OFF: ${{ vars.FRONT_DESK_OFF }}
+        run: python3 .github/room_guard.py
