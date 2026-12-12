@@ -1,0 +1,42 @@
+name: license-check
+
+# Lists the license of every dependency the tests install and fails the run on one that isn't allowed
+# (.github/license_check.py). It also writes a small shields.io badge file and keeps it as a run artifact.
+# Fixed rules, no AI. Stop it by setting the repository variable LICENSE_CHECK_OFF to true.
+on:
+  pull_request:
+    paths:
+      - ".github/requirements/**"
+      - "pyproject.toml"
+      - ".github/license_check.py"
+      - ".github/workflows/license-check.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.repository_owner == 'connabyss' && vars.LICENSE_CHECK_OFF != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --require-hashes -r .github/requirements/test.txt
+      - env:
+          LICENSE_CHECK_OFF: ${{ vars.LICENSE_CHECK_OFF }}
+        run: python .github/license_check.py --badge licenses-badge.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: licenses-badge
+          path: licenses-badge.json
+          if-no-files-found: ignore
