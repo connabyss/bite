@@ -470,7 +470,7 @@ def test_a_robot_cron_skipped_is_started_here_and_reported_elsewhere():
     assert nudged == ["connabyss/bite", "connabyss/trawl"]
     assert [f[0] for f in fixed] == ["bite welcome"] and "started a run itself" in fixed[0][2]
     assert len(rows) == 1 and rows[0][0] == "trawl welcome" and "last ran 6 h 40 min ago" in rows[0][2]
-    assert "every 1 h 00 min" in rows[0][2] and cache["7"] == ["u1", ["17 * * * *"], True, {}, []]
+    assert "every 1 h 00 min" in rows[0][2] and cache["7"] == ["u1", ["17 * * * *"], True, {}, [], None]
     # ran 2 hours ago: an hourly robot that's late but under 3 hours is ordinary GitHub lateness, no row
     Fake.call = lambda self, m, p, b=None: ({"workflow_runs": [{"created_at": at(120).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
                                              if "/runs?" in p else {"workflows": []} if False else
@@ -865,3 +865,27 @@ def test_a_robot_fixed_five_times_is_one_line_with_a_count():
     body = fd.render({"waiting": [], "ci": [], "fixed": [same] * 5 + [("trawl welcome", "u", "started")]}, {}, NOW)
     assert body.count("[bite trial]") == 1 and "(5 times)" in body and "[trawl welcome](u): started\n" in body
     assert "Fixed by itself in the last day: 6" in body
+
+
+def test_a_robot_whose_hand_start_is_a_dry_run_by_default_is_started_for_real():
+    # 12-12: bite's bot.yml (hourly) went from 12-11 10:10Z with no run: GitHub skipped its cron, and a plain hand
+    # start is only a dry run, so nobody restarted it. The desk now asks for the real run, like the timed one.
+    import base64
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "bot.yml").read_text(encoding="utf-8")
+
+    class Fake(fd.Desk):
+        def call(self, method, path, body=None):
+            if path.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": [{"id": 3, "name": "bot", "state": "active", "path": ".github/workflows/bot.yml",
+                                       "updated_at": "u1"}]}
+            if "/contents/" in path:
+                return {"content": base64.b64encode(text.encode()).decode()}
+            if "/runs?" in path:
+                return {"workflow_runs": [{"created_at": at(16 * 60).strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+            raise AssertionError(path)
+
+    started = []
+    rows, fixed, _ = Fake(None).overdue([{"name": "bite", "full_name": fd.HOME}], NOW, {},
+                                        lambda r, w, b, inputs=None: started.append(inputs) or True)
+    assert started == [{"dry_run": "false"}] and rows == [] and "started a run itself" in fixed[0][2]

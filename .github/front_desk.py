@@ -223,6 +223,9 @@ def slot_jobs(text):
     options = [o.strip() for o in m.group(1).split(",")] if m else []
     return slots, options
 DRY_RE = re.compile(r"(?i)\bdry[ _-]?run\b|\bdry:")
+# a hand start that is a dry run unless told otherwise (bite's bot.yml): the desk asks for the real run, the same as
+# the timed run it stands in for. Only this exact shape: a boolean input named dry_run.
+LIVE_RE = re.compile(r"\n      dry_run:\n(?:        [^\n]*\n)*?        type: boolean\n")
 OVERDUE_MIN_MINUTES = 180  # under this, GitHub's ordinary cron lateness is no news
 
 
@@ -742,7 +745,7 @@ class Desk(cd.GitHub):
                     continue
                 key = str(wf["id"])
                 hit = crons.get(key)
-                if hit and hit[0] == wf.get("updated_at") and len(hit) >= 5:
+                if hit and hit[0] == wf.get("updated_at") and len(hit) >= 6:
                     cache[key] = hit
                 else:
                     import base64
@@ -753,8 +756,9 @@ class Desk(cd.GitHub):
                     text = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
                     # a hand start of a robot whose manual run is a dry run would only look like a fix: report it
                     slots, options = slot_jobs(text)
-                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text),
-                                        "workflow_dispatch" in text and not DRY_RE.search(text), slots, options]
+                    live = {"dry_run": "false"} if LIVE_RE.search(text) else None
+                    cache[key] = hit = [wf.get("updated_at"), CRON_RE.findall(text), "workflow_dispatch" in text and (
+                        live is not None or not DRY_RE.search(text)), slots, options, live]
                 self.missed_slots(r, wf, hit, now, nudge, rows, fixed)
                 gap = cron_gap(hit[1]) if hit[1] else None
                 if not gap:
@@ -778,7 +782,8 @@ class Desk(cd.GitHub):
                 # only robots due at least daily: a weekly one (CodeQL, scorecard) is reported, since a hand start
                 # could cancel a scan already running; it starts on the branch whose file and history were checked
                 if hit[2] and nudge and gap <= 1440 and self.safely(
-                        f"start {wf.get('name')}", lambda wf=wf: nudge(repo, wf["id"], branch), False):
+                        f"start {wf.get('name')}", lambda wf=wf, hit=hit: nudge(repo, wf["id"], branch, *(
+                            [hit[5]] if len(hit) > 5 and hit[5] else [])), False):
                     fixed.append((f"{r['name']} {wf.get('name')}", wf.get("html_url") or "",
                                   what + ", so it started a run itself"))
                     continue
